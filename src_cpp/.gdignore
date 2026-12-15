@@ -1,0 +1,1 @@
+# Ignore C++ build intermediates (.obj, .res, godot-cpp sources) in Godot resource scanner

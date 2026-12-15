@@ -1,0 +1,50 @@
+# ==========================================
+# Godot 4 Engine Cache (keep *.import files!)
+# ==========================================
+.godot/
+
+# ==========================================
+# C++20 Build Artifacts & IDE Temp Files
+# ==========================================
+build/
+src_cpp/build/
+cmake-build-*/
+.vs/
+*.obj
+*.pdb
+*.lib
+*.exp
+*.ilk
+*.res
+bin/~*.dll
+bin/~*.pdb
+
+# Large external godot-cpp clone (see ARCHITECTURE.md to fetch branch 4.5 for C++ rebuilds)
+src_cpp/thirdparty/godot-cpp/
+
+# ==========================================
+# Local Saves, Logs & Machine-Specific Files
+# ==========================================
+saves/*.pwsave
+*.log
+*.tmp
+*.lnk
+
+# Raw downloaded GIS datasets (already baked into tracked data/world_map/)
+tools/map_data/*.geojson
+tools/map_data/*.txt
+tools/map_data/*.zip
+
+# Python cache
+__pycache__/
+*.pyc
+
+# ==========================================
+# Explicitly Tracked Required Deliverables
+# ==========================================
+!bin/libpixelwar_core.windows.*.dll
+!data/world_map/
+!data/world_map/**
+!.agent/
+!.agent/skills/
+!.agent/skills/**

@@ -1,0 +1,290 @@
+{
+  "technologies": [
+    {
+      "id": "ind_1",
+      "name": "Индустриализация I",
+      "branch": "industry",
+      "tier": 1,
+      "cost": 120,
+      "prereqs": [],
+      "effect_key": "industry_output",
+      "effect_val": 0.15,
+      "desc": "+15% к выпуску заводов и добыче ресурсов."
+    },
+    {
+      "id": "ind_2",
+      "name": "Автоматизация линий",
+      "branch": "industry",
+      "tier": 2,
+      "cost": 220,
+      "prereqs": ["ind_1"],
+      "effect_key": "build_cost_discount",
+      "effect_val": 0.14,
+      "desc": "-14% к стоимости строительства домов, заводов и бункеров."
+    },
+    {
+      "id": "ind_3",
+      "name": "Роботизированные мегафабрики",
+      "branch": "industry",
+      "tier": 3,
+      "cost": 360,
+      "prereqs": ["ind_2"],
+      "effect_key": "industry_output",
+      "effect_val": 0.25,
+      "desc": "+25% к промышленному потенциалу и росту ВВП."
+    },
+    {
+      "id": "elec_1",
+      "name": "Цифровая связь и РЭБ",
+      "branch": "electronics",
+      "tier": 1,
+      "cost": 130,
+      "prereqs": [],
+      "effect_key": "research_speed",
+      "effect_val": 0.45,
+      "desc": "+25% к скорости научных исследований."
+    },
+    {
+      "id": "elec_2",
+      "name": "Суперкомпьютеры и РЛС",
+      "branch": "electronics",
+      "tier": 2,
+      "cost": 240,
+      "prereqs": ["elec_1"],
+      "effect_key": "research_speed",
+      "effect_val": 0.65,
+      "desc": "+35% к скорости исследований и улучшение наведения ПВО."
+    },
+    {
+      "id": "elec_3",
+      "name": "Спутниковая разведка и ИИ-штаб",
+      "branch": "electronics",
+      "tier": 3,
+      "cost": 380,
+      "prereqs": ["elec_2"],
+      "effect_key": "unit_attack",
+      "effect_val": 0.16,
+      "desc": "+16% к точности и огневой мощи всех родов войск."
+    },
+    {
+      "id": "inf_1",
+      "name": "Модульная экипировка пехоты",
+      "branch": "infantry",
+      "tier": 1,
+      "cost": 110,
+      "prereqs": [],
+      "effect_key": "unit_defense",
+      "effect_val": 0.12,
+      "desc": "+12% к защите пехоты и мотострелковых дивизий."
+    },
+    {
+      "id": "inf_2",
+      "name": "Высокоточная артиллерия и РСЗО",
+      "branch": "infantry",
+      "tier": 2,
+      "cost": 210,
+      "prereqs": ["inf_1"],
+      "effect_key": "unit_attack",
+      "effect_val": 0.14,
+      "desc": "Открывает дальнобойные РСЗО и даёт +14% к огневой мощи."
+    },
+    {
+      "id": "inf_3",
+      "name": "Сетецентрическая пехота будущего",
+      "branch": "infantry",
+      "tier": 3,
+      "cost": 350,
+      "prereqs": ["inf_2"],
+      "effect_key": "unit_attack",
+      "effect_val": 0.18,
+      "desc": "+18% к штурмовому прорыву и эффективности захвата лассо."
+    },
+    {
+      "id": "arm_1",
+      "name": "Современные БМП, БТР и лёгкие танки",
+      "branch": "armor",
+      "tier": 1,
+      "cost": 120,
+      "prereqs": [],
+      "effect_key": "unit_speed",
+      "effect_val": 0.12,
+      "desc": "Открывает БМП/БТР и лёгкие танки; +12% к скорости дивизий."
+    },
+    {
+      "id": "arm_2",
+      "name": "Основные боевые танки (ОБТ)",
+      "branch": "armor",
+      "tier": 2,
+      "cost": 230,
+      "prereqs": ["arm_1"],
+      "effect_key": "armor_attack",
+      "effect_val": 0.20,
+      "desc": "Открывает средние и основные боевые танки; +20% к мощи бронетехники."
+    },
+    {
+      "id": "arm_3",
+      "name": "Бронетехника нового поколения с КАЗ",
+      "branch": "armor",
+      "tier": 3,
+      "cost": 370,
+      "prereqs": ["arm_2"],
+      "effect_key": "armor_attack",
+      "effect_val": 0.25,
+      "desc": "+25% к прорыву и живучести танковых клиньев."
+    },
+    {
+      "id": "air_1",
+      "name": "Армейская авиация, вертолёты и БПЛА",
+      "branch": "aviation",
+      "tier": 1,
+      "cost": 140,
+      "prereqs": [],
+      "effect_key": "air_attack",
+      "effect_val": 0.14,
+      "desc": "Открывает ударные/транспортные вертолёты и ударные БПЛА."
+    },
+    {
+      "id": "air_2",
+      "name": "Истребители 4++/5 поколения",
+      "branch": "aviation",
+      "tier": 2,
+      "cost": 260,
+      "prereqs": ["air_1"],
+      "effect_key": "air_attack",
+      "effect_val": 0.20,
+      "desc": "Открывает современные истребители; +20% к господству в воздухе."
+    },
+    {
+      "id": "air_3",
+      "name": "Стратегическая стелс-авиация",
+      "branch": "aviation",
+      "tier": 3,
+      "cost": 400,
+      "prereqs": ["air_2"],
+      "effect_key": "air_attack",
+      "effect_val": 0.28,
+      "desc": "Открывает стратегические бомбардировщики; +28% к авиаударам."
+    },
+    {
+      "id": "nav_1",
+      "name": "Надводный флот и эсминцы УРО",
+      "branch": "navy",
+      "tier": 1,
+      "cost": 140,
+      "prereqs": [],
+      "effect_key": "naval_attack",
+      "effect_val": 0.15,
+      "desc": "Открывает эсминцы и усиливает морские операции на 15%."
+    },
+    {
+      "id": "nav_2",
+      "name": "Атомные подлодки и крейсеры",
+      "branch": "navy",
+      "tier": 2,
+      "cost": 260,
+      "prereqs": ["nav_1"],
+      "effect_key": "naval_attack",
+      "effect_val": 0.20,
+      "desc": "Открывает атомные подводные лодки и ракетные крейсеры."
+    },
+    {
+      "id": "nav_3",
+      "name": "Авианосные ударные группы",
+      "branch": "navy",
+      "tier": 3,
+      "cost": 410,
+      "prereqs": ["nav_2"],
+      "effect_key": "naval_attack",
+      "effect_val": 0.28,
+      "desc": "Открывает тяжёлые авианосцы; абсолютный контроль морей."
+    },
+    {
+      "id": "fort_1",
+      "name": "Укрепрайоны и бетонные бункеры",
+      "branch": "fortifications",
+      "tier": 1,
+      "cost": 130,
+      "prereqs": [],
+      "effect_key": "bunker_cap",
+      "effect_val": 1.0,
+      "desc": "Увеличивает максимальный уровень бункеров и замедляет вражеское лассо."
+    },
+    {
+      "id": "fort_2",
+      "name": "Эшелонированная ПВО / ПРО",
+      "branch": "fortifications",
+      "tier": 2,
+      "cost": 250,
+      "prereqs": ["fort_1"],
+      "effect_key": "abm_intercept",
+      "effect_val": 0.18,
+      "desc": "+18% к вероятности перехвата ядерных ракет и авиации системами ПРО."
+    },
+    {
+      "id": "fort_3",
+      "name": "Подземные бункеры глубокого залегания",
+      "branch": "fortifications",
+      "tier": 3,
+      "cost": 390,
+      "prereqs": ["fort_2"],
+      "effect_key": "bunker_cap",
+      "effect_val": 2.0,
+      "desc": "Максимальный уровень бункеров 5 + максимальная защита войск и граждан."
+    },
+    {
+      "id": "nuc_physics",
+      "name": "Ядерная физика и реакторы",
+      "branch": "nuclear",
+      "tier": 1,
+      "cost": 220,
+      "prereqs": ["elec_1"],
+      "effect_key": "research_speed",
+      "effect_val": 0.25,
+      "desc": "Шаг 1 ядерной программы: теоретическая база и исследовательские реакторы."
+    },
+    {
+      "id": "nuc_enrichment",
+      "name": "Центрифужное обогащение урана",
+      "branch": "nuclear",
+      "tier": 2,
+      "cost": 340,
+      "prereqs": ["nuc_physics"],
+      "effect_key": "uranium_enrich",
+      "effect_val": 1.0,
+      "desc": "Шаг 2 ядерной программы: запускает автоматическое обогащение урана."
+    },
+    {
+      "id": "nuc_warheads",
+      "name": "Тактические ядерные боеголовки",
+      "branch": "nuclear",
+      "tier": 3,
+      "cost": 460,
+      "prereqs": ["nuc_enrichment"],
+      "effect_key": "unlock_tac_nuke",
+      "effect_val": 1.0,
+      "desc": "Шаг 3: открывает производство и применение тактического ядерного оружия."
+    },
+    {
+      "id": "nuc_icbm",
+      "name": "МБР и ракетные шахты",
+      "branch": "nuclear",
+      "tier": 4,
+      "cost": 600,
+      "prereqs": ["nuc_warheads"],
+      "effect_key": "unlock_strat_nuke",
+      "effect_val": 1.0,
+      "desc": "Шаг 4: открывает строительство ядерных шахт и стратегические удары по миру."
+    },
+    {
+      "id": "nuc_thermo",
+      "name": "Термоядерные разделяющиеся блоки",
+      "branch": "nuclear",
+      "tier": 5,
+      "cost": 780,
+      "prereqs": ["nuc_icbm"],
+      "effect_key": "nuke_yield",
+      "effect_val": 0.35,
+      "desc": "Финал ядерной ветки: максимальный радиус и разрушительность стратегических МБР."
+    }
+  ]
+}

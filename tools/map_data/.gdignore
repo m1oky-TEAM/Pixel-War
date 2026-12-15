@@ -1,0 +1,1 @@
+# Ignore raw 40MB GeoJSON/GeoNames source dumps in Godot resource scanner
