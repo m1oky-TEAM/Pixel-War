@@ -242,14 +242,16 @@ func refresh() -> void:
 	var gar_cnt := int(info.get("garrison_count", 0))
 	var cap := int(info.get("capacity", 15))
 
+	var built_by := str(info.get("built_by", ""))
+	var by_tag := (" | Построил: %s" % built_by) if built_by != "" else ""
 	_title_lbl.text = "%s (Ур. %d)" % [str(info.get("name", "Военная база")), lvl]
 	if b_left > 0:
-		_stats_lbl.text = "Строительство: осталось %d из %d дн. | Вместимость: %d див." % [
-			b_left, int(info.get("total_build_days", 5)), cap
+		_stats_lbl.text = "Строительство: осталось %d из %d дн. | Вместимость: %d див.%s" % [
+			b_left, int(info.get("total_build_days", 5)), cap, by_tag
 		]
 	else:
-		_stats_lbl.text = "Гарнизон: %d / %d див. | Укреп.: %d | ПВО: %d | Снабж.: %d%%" % [
-			gar_cnt, cap, int(info.get("fort_level", 1)), int(info.get("aa_level", 1)), int(info.get("supply_stock", 100))
+		_stats_lbl.text = "Гарнизон: %d / %d див. | Укреп.: %d | ПВО: %d | Снабж.: %d%%%s" % [
+			gar_cnt, cap, int(info.get("fort_level", 1)), int(info.get("aa_level", 1)), int(info.get("supply_stock", 100)), by_tag
 		]
 	_bonus_lbl.text = "Бонусы хранения: нет истощения | ремонт 3x | содержание -45%% | защита базы +%d%%" % [40 + lvl * 12]
 

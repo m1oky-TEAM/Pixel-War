@@ -17,7 +17,7 @@ namespace godot {
 namespace {
 
 constexpr uint32_t PWSV_MAGIC = 0x56535750u; // "PWSV"
-constexpr uint32_t PWSV_VERSION = 6u;
+constexpr uint32_t PWSV_VERSION = 7u;
 
 std::string format_date_ru(int32_t day, int32_t month, int32_t year) {
     char buf[32];
@@ -297,6 +297,10 @@ void PixelWarSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("is_initialized"), &PixelWarSim::is_initialized);
     ClassDB::bind_method(D_METHOD("set_human_country", "cid"), &PixelWarSim::set_human_country);
     ClassDB::bind_method(D_METHOD("set_human_countries", "cids"), &PixelWarSim::set_human_countries);
+    ClassDB::bind_method(D_METHOD("set_country_co_op_members", "country_id", "owner_peer", "member_peers"),
+                         &PixelWarSim::set_country_co_op_members);
+    ClassDB::bind_method(D_METHOD("is_peer_authorized_for_country", "country_id", "peer_id"),
+                         &PixelWarSim::is_peer_authorized_for_country);
     ClassDB::bind_method(D_METHOD("set_random_seed", "seed"), &PixelWarSim::set_random_seed);
     ClassDB::bind_method(D_METHOD("get_human_country"), &PixelWarSim::get_human_country);
     ClassDB::bind_method(D_METHOD("set_difficulty", "diff"), &PixelWarSim::set_difficulty);
@@ -327,11 +331,15 @@ void PixelWarSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("step_tick"), &PixelWarSim::step_tick);
     ClassDB::bind_method(D_METHOD("cmd_build_in_region", "country_id", "region_id", "building_type", "count"),
                          &PixelWarSim::cmd_build_in_region);
+    ClassDB::bind_method(D_METHOD("cmd_build_in_region_by", "country_id", "region_id", "building_type", "count", "by_nick"),
+                         &PixelWarSim::cmd_build_in_region_by);
     ClassDB::bind_method(D_METHOD("get_construction_queue", "country_id"),
                          &PixelWarSim::get_construction_queue);
     ClassDB::bind_method(D_METHOD("get_unit_production_queue", "country_id"),
                          &PixelWarSim::get_unit_production_queue);
     ClassDB::bind_method(D_METHOD("cmd_start_research", "country_id", "tech_id"), &PixelWarSim::cmd_start_research);
+    ClassDB::bind_method(D_METHOD("cmd_start_research_by", "country_id", "tech_id", "by_nick"), &PixelWarSim::cmd_start_research_by);
+    ClassDB::bind_method(D_METHOD("cmd_cancel_research", "country_id"), &PixelWarSim::cmd_cancel_research);
     ClassDB::bind_method(D_METHOD("cmd_train_unit", "country_id", "unit_type", "region_id", "variant_name"),
                          &PixelWarSim::cmd_train_unit);
     ClassDB::bind_method(D_METHOD("cmd_submit_lasso_order", "country_id", "polygon", "arrow_mode"),
@@ -422,6 +430,8 @@ void PixelWarSim::_bind_methods() {
 
     ClassDB::bind_method(D_METHOD("cmd_build_military_base", "country_id", "x", "y"),
                          &PixelWarSim::cmd_build_military_base);
+    ClassDB::bind_method(D_METHOD("cmd_build_military_base_by", "country_id", "x", "y", "by_nick"),
+                         &PixelWarSim::cmd_build_military_base_by);
     ClassDB::bind_method(D_METHOD("cmd_upgrade_military_base", "country_id", "base_id"),
                          &PixelWarSim::cmd_upgrade_military_base);
     ClassDB::bind_method(D_METHOD("cmd_garrison_units_to_base", "country_id", "unit_ids", "base_id"),
@@ -457,6 +467,29 @@ void PixelWarSim::set_human_countries(const PackedInt32Array &cids) {
         ckv.second.is_ai = (hum_set.find(ckv.first) == hum_set.end());
     }
     palette_dirty = true;
+}
+
+void PixelWarSim::set_country_co_op_members(int32_t country_id, int32_t owner_peer, const PackedInt32Array &member_peers) {
+    auto cit = countries.find(country_id);
+    if (cit == countries.end()) return;
+    CountryData &c = cit->second;
+    c.owner_peer_id = owner_peer;
+    c.co_op_peers.clear();
+    for (int i = 0; i < member_peers.size(); ++i) {
+        int32_t p = member_peers[i];
+        if (p >= 0 && std::find(c.co_op_peers.begin(), c.co_op_peers.end(), p) == c.co_op_peers.end()) {
+            c.co_op_peers.push_back(p);
+        }
+    }
+    if (owner_peer >= 0 || !c.co_op_peers.empty()) {
+        c.is_ai = false;
+    }
+}
+
+bool PixelWarSim::is_peer_authorized_for_country(int32_t country_id, int32_t peer_id) const {
+    auto cit = countries.find(country_id);
+    if (cit == countries.end()) return false;
+    return cit->second.has_co_op_member(peer_id);
 }
 
 void PixelWarSim::set_random_seed(int32_t seed) {
@@ -1964,10 +1997,16 @@ void PixelWarSim::apply_finished_building(CountryData &c, RegionData &r, const s
     else if (bt == "tungsten_mine") r.tungsten_mines += count;
     else if (bt == "uranium_mine") r.uranium_mines += count;
     else if (bt == "farm") r.farms += count;
+    net_dirty_regions.insert(r.id);
 }
 
 bool PixelWarSim::cmd_build_in_region(int32_t country_id, int32_t region_id,
                                       const String &building_type, int32_t count) {
+    return cmd_build_in_region_by(country_id, region_id, building_type, count, String(""));
+}
+
+bool PixelWarSim::cmd_build_in_region_by(int32_t country_id, int32_t region_id,
+                                         const String &building_type, int32_t count, const String &by_nick) {
     if (count <= 0) return false;
     auto cit = countries.find(country_id);
     auto rit = regions.find(region_id);
@@ -2020,6 +2059,7 @@ bool PixelWarSim::cmd_build_in_region(int32_t country_id, int32_t region_id,
     ord.country_id = country_id;
     ord.region_id = region_id;
     ord.building_type = bt;
+    ord.started_by = by_nick.utf8().get_data();
     ord.count = count;
     ord.days_left = total_days;
     ord.total_days = total_days;
@@ -2068,6 +2108,7 @@ Array PixelWarSim::get_construction_queue(int32_t country_id) const {
         d["city_name"] = (rit != regions.end()) ? String::utf8(rit->second.city_name.c_str()) : String("");
         d["building_type"] = String::utf8(ord.building_type.c_str());
         d["building_name"] = String::utf8(building_type_to_ru(ord.building_type).c_str());
+        d["started_by"] = String::utf8(ord.started_by.c_str());
         d["count"] = ord.count;
         d["days_left"] = ord.days_left;
         d["total_days"] = ord.total_days;
@@ -2081,6 +2122,10 @@ Array PixelWarSim::get_construction_queue(int32_t country_id) const {
 }
 
 bool PixelWarSim::cmd_start_research(int32_t country_id, const String &tech_id) {
+    return cmd_start_research_by(country_id, tech_id, String(""));
+}
+
+bool PixelWarSim::cmd_start_research_by(int32_t country_id, const String &tech_id, const String &by_nick) {
     auto cit = countries.find(country_id);
     if (cit == countries.end()) return false;
     std::string tid = tech_id.utf8().get_data();
@@ -2094,8 +2139,18 @@ bool PixelWarSim::cmd_start_research(int32_t country_id, const String &tech_id) 
     }
     if (c.active_research_id != tid) {
         c.active_research_id = tid;
+        c.active_research_by = by_nick.utf8().get_data();
         c.research_progress = 0.0;
     }
+    return true;
+}
+
+bool PixelWarSim::cmd_cancel_research(int32_t country_id) {
+    auto cit = countries.find(country_id);
+    if (cit == countries.end()) return false;
+    cit->second.active_research_id.clear();
+    cit->second.active_research_by.clear();
+    cit->second.research_progress = 0.0;
     return true;
 }
 
@@ -5865,6 +5920,7 @@ Dictionary PixelWarSim::get_country_info(int32_t country_id) const {
     d["can_nuke_tactical"] = has_tech(c, "nuc_warheads");
     d["can_nuke_strategic"] = has_tech(c, "nuc_icbm");
     d["active_research"] = String::utf8(c.active_research_id.c_str());
+    d["active_research_by"] = String::utf8(c.active_research_by.c_str());
     d["research_progress"] = c.research_progress;
     double req_cost = 100.0;
     if (!c.active_research_id.empty() && tech_index.count(c.active_research_id)) {
@@ -8082,6 +8138,10 @@ Dictionary PixelWarSim::cmd_alliance_charter_action(int32_t actor_id, const Stri
 }
 
 int32_t PixelWarSim::cmd_build_military_base(int32_t country_id, float x, float y) {
+    return cmd_build_military_base_by(country_id, x, y, String(""));
+}
+
+int32_t PixelWarSim::cmd_build_military_base_by(int32_t country_id, float x, float y, const String &by_nick) {
     auto cit = countries.find(country_id);
     if (cit == countries.end() || !cit->second.alive) return -1;
     CountryData &c = cit->second;
@@ -8143,6 +8203,7 @@ int32_t PixelWarSim::cmd_build_military_base(int32_t country_id, float x, float 
         if (bkv.second.owner_id == country_id) my_num++;
     }
     mb.name = "Военная база №" + std::to_string(my_num) + (loc_name.empty() ? "" : (" (" + loc_name + ")"));
+    mb.built_by = by_nick.utf8().get_data();
 
     int32_t bid = mb.id;
     military_bases[bid] = std::move(mb);
@@ -8295,6 +8356,7 @@ Dictionary PixelWarSim::get_military_base_info(int32_t base_id) const {
     d["host_country_id"] = mb.host_country_id;
     d["owner_name"] = String::utf8((countries.count(mb.owner_id) ? countries.at(mb.owner_id).name : "").c_str());
     d["name"] = String::utf8(mb.name.c_str());
+    d["built_by"] = String::utf8(mb.built_by.c_str());
     d["x"] = mb.x;
     d["y"] = mb.y;
     d["level"] = mb.level;
@@ -8433,6 +8495,7 @@ PackedByteArray PixelWarSim::pop_network_delta() {
         w.write_pod(mb.host_country_id);
         w.write_pod(mb.region_id);
         w.write_str(mb.name);
+        w.write_str(mb.built_by);
         w.write_pod(mb.x);
         w.write_pod(mb.y);
         w.write_pod(mb.level);
@@ -8460,6 +8523,7 @@ PackedByteArray PixelWarSim::pop_network_delta() {
         w.write_pod(ord.country_id);
         w.write_pod(ord.region_id);
         w.write_str(ord.building_type);
+        w.write_str(ord.started_by);
         w.write_pod(ord.count);
         w.write_pod(ord.days_left);
         w.write_pod(ord.total_days);
@@ -8477,6 +8541,7 @@ PackedByteArray PixelWarSim::pop_network_delta() {
         w.write_pod(c.political_power);
         w.write_pod(c.daily_income);
         w.write_str(c.active_research_id);
+        w.write_str(c.active_research_by);
         w.write_pod(c.research_progress);
         w.write_str_vec(c.completed_techs);
         w.write_pod(c.alliance_id);
@@ -8492,6 +8557,34 @@ PackedByteArray PixelWarSim::pop_network_delta() {
         w.write_f32_vec(o.poly_x);
         w.write_f32_vec(o.poly_y);
     }
+
+    // Dirty Regions Delta (syncs completed factories, housing, bunkers, AA, shelters, silos, mines immediately to co-op clients!)
+    w.write_pod(static_cast<uint32_t>(net_dirty_regions.size()));
+    for (int32_t rid : net_dirty_regions) {
+        auto rit = regions.find(rid);
+        if (rit == regions.end()) continue;
+        const RegionData &reg = rit->second;
+        w.write_pod(reg.id);
+        w.write_pod(reg.owner_id);
+        w.write_pod(reg.population);
+        w.write_pod(reg.housing_capacity);
+        w.write_pod(reg.housing_districts);
+        w.write_pod(reg.civ_factories);
+        w.write_pod(reg.mil_factories);
+        w.write_pod(reg.dockyards);
+        w.write_pod(reg.power_plants);
+        w.write_pod(reg.infrastructure);
+        w.write_pod(reg.bunkers);
+        w.write_pod(reg.aa_batteries);
+        w.write_pod(reg.shelters);
+        w.write_pod(reg.nuclear_silos);
+        w.write_pod(reg.oil_wells);
+        w.write_pod(reg.steel_mines);
+        w.write_pod(reg.tungsten_mines);
+        w.write_pod(reg.uranium_mines);
+        w.write_pod(reg.farms);
+    }
+    net_dirty_regions.clear();
 
     return zstd_compress_framed(w.buf.data(), w.buf.size());
 }
@@ -8622,6 +8715,7 @@ void PixelWarSim::apply_network_delta(const PackedByteArray &bytes) {
                 mb.host_country_id = r.read_pod<int32_t>();
                 mb.region_id = r.read_pod<int32_t>();
                 mb.name = r.read_str();
+                mb.built_by = r.read_str();
                 mb.x = r.read_pod<float>();
                 mb.y = r.read_pod<float>();
                 mb.level = r.read_pod<int32_t>();
@@ -8662,6 +8756,7 @@ void PixelWarSim::apply_network_delta(const PackedByteArray &bytes) {
                 ord.country_id = r.read_pod<int32_t>();
                 ord.region_id = r.read_pod<int32_t>();
                 ord.building_type = r.read_str();
+                ord.started_by = r.read_str();
                 ord.count = r.read_pod<int32_t>();
                 ord.days_left = r.read_pod<int32_t>();
                 ord.total_days = r.read_pod<int32_t>();
@@ -8682,6 +8777,7 @@ void PixelWarSim::apply_network_delta(const PackedByteArray &bytes) {
             double pp = r.read_pod<double>();
             double dinc = r.read_pod<double>();
             std::string arid = r.read_str();
+            std::string arby = r.read_str();
             double rprog = r.read_pod<double>();
             auto ctechs = r.read_str_vec();
             int32_t al_id = r.read_pod<int32_t>();
@@ -8697,6 +8793,7 @@ void PixelWarSim::apply_network_delta(const PackedByteArray &bytes) {
                 c.political_power = pp;
                 c.daily_income = dinc;
                 c.active_research_id = std::move(arid);
+                c.active_research_by = std::move(arby);
                 c.research_progress = rprog;
                 c.completed_techs = std::move(ctechs);
                 if (c.alliance_id != al_id || c.overlord_id != ov_id) palette_dirty = true;
@@ -8719,6 +8816,56 @@ void PixelWarSim::apply_network_delta(const PackedByteArray &bytes) {
                 o.poly_y = r.read_f32_vec();
                 lasso_orders[o.id] = std::move(o);
             }
+        }
+    }
+    if (r.ok && r.pos + 4 <= r.size) {
+        uint32_t drcnt = r.read_pod<uint32_t>();
+        bool any_reg_upd = false;
+        for (uint32_t i = 0; i < drcnt && r.ok; ++i) {
+            int32_t rid = r.read_pod<int32_t>();
+            int32_t own = r.read_pod<int32_t>();
+            int64_t pop = r.read_pod<int64_t>();
+            int64_t hcap = r.read_pod<int64_t>();
+            int32_t hdis = r.read_pod<int32_t>();
+            int32_t civ = r.read_pod<int32_t>();
+            int32_t mil = r.read_pod<int32_t>();
+            int32_t dock = r.read_pod<int32_t>();
+            int32_t pwr = r.read_pod<int32_t>();
+            int32_t inf = r.read_pod<int32_t>();
+            int32_t bnk = r.read_pod<int32_t>();
+            int32_t aa = r.read_pod<int32_t>();
+            int32_t shl = r.read_pod<int32_t>();
+            int32_t sil = r.read_pod<int32_t>();
+            int32_t oilw = r.read_pod<int32_t>();
+            int32_t stlm = r.read_pod<int32_t>();
+            int32_t tngm = r.read_pod<int32_t>();
+            int32_t urnm = r.read_pod<int32_t>();
+            int32_t frm = r.read_pod<int32_t>();
+            if (regions.count(rid)) {
+                RegionData &reg = regions[rid];
+                reg.owner_id = own;
+                reg.population = pop;
+                reg.housing_capacity = hcap;
+                reg.housing_districts = hdis;
+                reg.civ_factories = civ;
+                reg.mil_factories = mil;
+                reg.dockyards = dock;
+                reg.power_plants = pwr;
+                reg.infrastructure = inf;
+                reg.bunkers = bnk;
+                reg.aa_batteries = aa;
+                reg.shelters = shl;
+                reg.nuclear_silos = sil;
+                reg.oil_wells = oilw;
+                reg.steel_mines = stlm;
+                reg.tungsten_mines = tngm;
+                reg.uranium_mines = urnm;
+                reg.farms = frm;
+                any_reg_upd = true;
+            }
+        }
+        if (any_reg_upd) {
+            recompute_country_aggregates();
         }
     }
 }
@@ -8953,6 +9100,7 @@ PackedByteArray PixelWarSim::serialize_world_bytes() const {
         w.write_pod(ord.country_id);
         w.write_pod(ord.region_id);
         w.write_str(ord.building_type);
+        w.write_str(ord.started_by);
         w.write_pod(ord.count);
         w.write_pod(ord.days_left);
         w.write_pod(ord.total_days);
@@ -9026,7 +9174,7 @@ PackedByteArray PixelWarSim::serialize_world_bytes() const {
     for (const auto &bkv : military_bases) {
         const auto &mb = bkv.second;
         w.write_pod(mb.id); w.write_pod(mb.owner_id); w.write_pod(mb.host_country_id); w.write_pod(mb.region_id);
-        w.write_str(mb.name); w.write_pod(mb.x); w.write_pod(mb.y);
+        w.write_str(mb.name); w.write_str(mb.built_by); w.write_pod(mb.x); w.write_pod(mb.y);
         w.write_pod(mb.level); w.write_pod(mb.fort_level); w.write_pod(mb.aa_level);
         w.write_pod(mb.supply_stock); w.write_pod(mb.build_days_left); w.write_pod(mb.total_build_days);
     }
@@ -9046,6 +9194,7 @@ PackedByteArray PixelWarSim::serialize_world_bytes() const {
         w.write_pod(ckv.second.nato_sanctions_days);
         w.write_pod(ckv.second.csto_exercise_bonus_days);
         w.write_pod(ckv.second.lend_lease_received_count);
+        w.write_str(ckv.second.active_research_by);
     }
     w.write_pod(static_cast<uint32_t>(alliances.size()));
     for (const auto &akv : alliances) {
@@ -9314,6 +9463,7 @@ bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
         ord.country_id = r.read_pod<int32_t>();
         ord.region_id = r.read_pod<int32_t>();
         ord.building_type = r.read_str();
+        if (ver >= 7u) ord.started_by = r.read_str();
         ord.count = r.read_pod<int32_t>();
         ord.days_left = r.read_pod<int32_t>();
         ord.total_days = r.read_pod<int32_t>();
@@ -9420,7 +9570,9 @@ bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
             MilitaryBaseData mb;
             mb.id = r.read_pod<int32_t>(); mb.owner_id = r.read_pod<int32_t>();
             mb.host_country_id = r.read_pod<int32_t>(); mb.region_id = r.read_pod<int32_t>();
-            mb.name = r.read_str(); mb.x = r.read_pod<float>(); mb.y = r.read_pod<float>();
+            mb.name = r.read_str();
+            if (ver >= 7u) mb.built_by = r.read_str();
+            mb.x = r.read_pod<float>(); mb.y = r.read_pod<float>();
             mb.level = r.read_pod<int32_t>(); mb.fort_level = r.read_pod<int32_t>(); mb.aa_level = r.read_pod<int32_t>();
             mb.supply_stock = r.read_pod<float>(); mb.build_days_left = r.read_pod<int32_t>(); mb.total_build_days = r.read_pod<int32_t>();
             military_bases[mb.id] = std::move(mb);
@@ -9445,10 +9597,13 @@ bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
             int32_t nat = r.read_pod<int32_t>();
             int32_t cst = r.read_pod<int32_t>();
             int32_t llc = r.read_pod<int32_t>();
+            std::string arby;
+            if (ver >= 7u) arby = r.read_str();
             if (countries.count(cid)) {
                 auto &c = countries[cid];
                 c.aggression_infamy = inf; c.un_sanctions_days = uns; c.npt_isolation_days = npt;
                 c.nato_sanctions_days = nat; c.csto_exercise_bonus_days = cst; c.lend_lease_received_count = llc;
+                if (ver >= 7u) c.active_research_by = std::move(arby);
             }
         }
         uint32_t agcnt = r.read_pod<uint32_t>();

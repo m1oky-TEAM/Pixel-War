@@ -18,7 +18,12 @@ var military_base_dlg: MilitaryBaseDialog
 var peace_treaty_dlg: PeaceTreatyDialog
 var territory_deal_dlg: TerritoryDealDialog
 
-# Top bar widgets (clear labeled blocks + tooltips)
+# Top bar widgets (clear labeled blocks + tooltips + responsive layout refs)
+var _top_bar: PanelContainer
+var _top_hbox: HBoxContainer
+var _bot_bar: PanelContainer
+var _bot_hbox: HBoxContainer
+var _hover_pill: PanelContainer
 var _flag_btn: TextureButton
 var _country_name_lbl: Label
 var _treasury_box: HBoxContainer
@@ -46,6 +51,15 @@ var _inmatch_coop_modal: Control
 var _inmatch_coop_msg: Label
 var _inmatch_coop_req: Dictionary = {}
 var _speed_btns: Array[Button] = []
+var _qsave_btn: Button
+var _menu_btn: Button
+var _base_tool_btn: Button
+var _deal_tool_btn: Button
+var _bot_tool_btns: Array = [] # Array of {"btn": Button, "wide": String, "short": String}
+var _metric_boxes: Array[HBoxContainer] = []
+var _metric_prefixes: Array = [] # Array of {"lbl": Label, "wide": String, "med": String}
+var _metric_vals: Array[Label] = []
+var _layout_tier: int = -1 # 0=wide (>=1640), 1=medium (1360..1639), 2=compact (<1360)
 
 # Left icon rail + Tween slide-out drawer
 var _drawer_panel: PanelContainer
@@ -65,9 +79,11 @@ var _eco_region_stats: Label
 var _eco_queue_box: VBoxContainer
 var _eco_queue_sig: String = ""
 var _laws_synced_cid: int = -1
+var _last_regions_cid: int = -1
 
 # Tech tab controls
 var _tech_active_lbl: Label
+var _tech_cancel_btn: Button
 var _tech_progress: ProgressBar
 var _tech_branch_opt: OptionButton
 var _tech_list_box: VBoxContainer
@@ -187,12 +203,15 @@ func _ready() -> void:
 	_build_ui()
 	_build_coop_management_ui()
 	GameBridge.state_updated.connect(refresh_hud)
+	GameBridge.country_context_changed.connect(_on_country_context_changed)
 	GameBridge.event_received.connect(_on_structured_event)
 	GameBridge.notification_received.connect(_on_legacy_notification)
 	GameBridge.mp_speed_changed.connect(_on_mp_speed_changed)
 	GameBridge.mp_roster_changed.connect(_refresh_coop_members_panel)
 	GameBridge.coop_request_received.connect(_on_inmatch_coop_request)
 	GameBridge.coop_access_revoked.connect(_on_inmatch_coop_revoked)
+	get_viewport().size_changed.connect(_apply_responsive_layout)
+	call_deferred("_apply_responsive_layout")
 
 
 func bind_controllers(ctrl: WorldMapController, pdlg: CountryPassportDialog, adlg: CountryActionDialog = null,
@@ -274,49 +293,59 @@ func _style_btn(btn: Button, bg: Color, hover_bg: Color, border: Color) -> void:
 	btn.add_theme_stylebox_override("pressed", _make_card_style(bg.darkened(0.15), border, 8))
 
 
-func _make_top_metric(parent: Control, icon_name: String, label_prefix: String, val_col: Color) -> Array:
+func _make_top_metric(parent: Control, icon_name: String, label_wide: String, label_med: String, val_col: Color) -> Array:
 	var hb := HBoxContainer.new()
-	hb.add_theme_constant_override("separation", 5)
+	hb.add_theme_constant_override("separation", 4)
 	parent.add_child(hb)
+	_metric_boxes.append(hb)
 
 	var ic := TextureRect.new()
 	ic.texture = IconLibrary.get_icon(icon_name)
-	ic.custom_minimum_size = Vector2(16, 16)
+	ic.custom_minimum_size = Vector2(15, 15)
 	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	hb.add_child(ic)
 
-	if label_prefix != "":
+	if label_wide != "":
 		var pl := Label.new()
-		pl.text = label_prefix
+		pl.text = label_wide
 		pl.add_theme_font_size_override("font_size", 11)
 		pl.add_theme_color_override("font_color", Color(0.58, 0.68, 0.80))
 		hb.add_child(pl)
+		_metric_prefixes.append({"lbl": pl, "wide": label_wide, "med": label_med})
 
 	var vl := Label.new()
 	vl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
 	vl.add_theme_font_size_override("font_size", 13)
 	vl.add_theme_color_override("font_color", val_col)
 	hb.add_child(vl)
+	_metric_vals.append(vl)
 	return [hb, vl]
 
 
 func _build_ui() -> void:
-	# ==================== FLOATING GLASS TOP RESOURCE BAR ====================
-	var top_bar := PanelContainer.new()
-	top_bar.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	top_bar.offset_left = 10
-	top_bar.offset_top = 8
-	top_bar.offset_right = -10
-	top_bar.offset_bottom = 54
-	add_child(top_bar)
+	# ==================== FLOATING GLASS TOP RESOURCE BAR (FULL-VIEWPORT RESPONSIVE) ====================
+	_top_bar = PanelContainer.new()
+	_top_bar.anchor_left = 0.0
+	_top_bar.anchor_right = 1.0
+	_top_bar.anchor_top = 0.0
+	_top_bar.anchor_bottom = 0.0
+	_top_bar.offset_left = 0
+	_top_bar.offset_top = 0
+	_top_bar.offset_right = 0
+	_top_bar.offset_bottom = 46
+	_top_bar.clip_contents = true
+	_top_bar.add_theme_stylebox_override("panel", _make_compact_style(Color(0.052, 0.070, 0.106, 0.94), Color(0.18, 0.25, 0.36, 0.95), 0, 8.0, 5.0))
+	add_child(_top_bar)
 
-	var tb := HBoxContainer.new()
-	tb.add_theme_constant_override("separation", 12)
-	top_bar.add_child(tb)
+	_top_hbox = HBoxContainer.new()
+	_top_hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_top_hbox.add_theme_constant_override("separation", 8)
+	_top_bar.add_child(_top_hbox)
+	var tb := _top_hbox
 
 	_flag_btn = TextureButton.new()
-	_flag_btn.custom_minimum_size = Vector2(46, 30)
+	_flag_btn.custom_minimum_size = Vector2(40, 26)
 	_flag_btn.ignore_texture_size = true
 	_flag_btn.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
 	_flag_btn.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -327,14 +356,15 @@ func _build_ui() -> void:
 	tb.add_child(_flag_btn)
 
 	_country_name_lbl = Label.new()
-	_country_name_lbl.add_theme_font_size_override("font_size", 14)
+	_country_name_lbl.add_theme_font_size_override("font_size", 13)
 	_country_name_lbl.add_theme_color_override("font_color", Color(0.98, 0.96, 0.88))
+	_country_name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	tb.add_child(_country_name_lbl)
 
 	tb.add_child(VSeparator.new())
 
 	# 1. Казна (+доход/д)
-	var m_tr := _make_top_metric(tb, "coins", "Казна:", Color(0.98, 0.84, 0.30))
+	var m_tr := _make_top_metric(tb, "coins", "Казна:", "Казна", Color(0.98, 0.84, 0.30))
 	_treasury_box = m_tr[0]
 	_treasury_lbl = m_tr[1]
 	_income_lbl = Label.new()
@@ -343,32 +373,32 @@ func _build_ui() -> void:
 	_treasury_box.add_child(_income_lbl)
 
 	# 2. Население (точное)
-	var m_pop := _make_top_metric(tb, "users", "Нас.:", Color(0.38, 0.92, 0.58))
+	var m_pop := _make_top_metric(tb, "users", "Нас.:", "Нас.", Color(0.38, 0.92, 0.58))
 	_pop_box = m_pop[0]
 	_pop_lbl = m_pop[1]
 
 	# 3. Рекруты
-	var m_mp := _make_top_metric(tb, "military", "Рекруты:", Color(0.54, 0.82, 1.0))
+	var m_mp := _make_top_metric(tb, "military", "Рекруты:", "Рекр.", Color(0.54, 0.82, 1.0))
 	_mp_box = m_mp[0]
 	_mp_lbl = m_mp[1]
 
 	# 4. Стабильность
-	var m_st := _make_top_metric(tb, "stability", "Стаб.:", Color(0.42, 0.90, 0.84))
+	var m_st := _make_top_metric(tb, "stability", "Стаб.:", "Стаб.", Color(0.42, 0.90, 0.84))
 	_stab_box = m_st[0]
 	_stab_lbl = m_st[1]
 
 	# 5. Политическая власть
-	var m_pp := _make_top_metric(tb, "crown", "Власть:", Color(0.96, 0.78, 0.36))
+	var m_pp := _make_top_metric(tb, "crown", "Власть:", "Власть", Color(0.96, 0.78, 0.36))
 	_pp_box = m_pp[0]
 	_pp_lbl = m_pp[1]
 
 	# 6. Дивизии / Техника
-	var m_ar := _make_top_metric(tb, "shield", "Армия:", Color(0.82, 0.88, 0.96))
+	var m_ar := _make_top_metric(tb, "shield", "Армия:", "Армия", Color(0.82, 0.88, 0.96))
 	_army_box = m_ar[0]
 	_army_lbl = m_ar[1]
 
 	# 7. Активные войны (клик открывает «Анализатор войны»!)
-	var m_wr := _make_top_metric(tb, "lasso", "Войны:", Color(0.96, 0.44, 0.40))
+	var m_wr := _make_top_metric(tb, "lasso", "Войны:", "Войны", Color(0.96, 0.44, 0.40))
 	_wars_box = m_wr[0]
 	_wars_lbl = m_wr[1]
 	_wars_box.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -387,17 +417,17 @@ func _build_ui() -> void:
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tb.add_child(spacer)
 
-	var m_pg := _make_top_metric(tb, "network", "", Color(0.48, 0.86, 1.0))
+	var m_pg := _make_top_metric(tb, "network", "", "", Color(0.48, 0.86, 1.0))
 	_ping_box = m_pg[0]
 	_ping_lbl = m_pg[1]
 	_ping_box.visible = false
 
 	_coop_btn = Button.new()
-	_coop_btn.text = "Участники"
+	_coop_btn.text = "Страна (1)"
 	_coop_btn.icon = IconLibrary.get_icon("users")
 	_coop_btn.tooltip_text = "Участники совместного управления страной (лидер может отозвать доступ)"
 	_coop_btn.visible = false
-	_coop_btn.custom_minimum_size = Vector2(106, 28)
+	_coop_btn.custom_minimum_size = Vector2(0, 26)
 	_coop_btn.pressed.connect(func():
 		_coop_panel.visible = not _coop_panel.visible
 		if _coop_panel.visible:
@@ -408,22 +438,24 @@ func _build_ui() -> void:
 
 	_date_lbl = Label.new()
 	_date_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_date_lbl.add_theme_font_size_override("font_size", 13)
+	_date_lbl.add_theme_font_size_override("font_size", 12)
 	_date_lbl.add_theme_color_override("font_color", Color(0.96, 0.95, 0.86))
 	tb.add_child(_date_lbl)
 
 	var spd_box := HBoxContainer.new()
-	spd_box.add_theme_constant_override("separation", 3)
+	spd_box.add_theme_constant_override("separation", 2)
 	tb.add_child(spd_box)
 	var speed_labels := ["", "1x", "2x", "3x", "4x", "5x"]
 	for i in range(speed_labels.size()):
 		var sb := Button.new()
 		if i == 0:
 			sb.icon = IconLibrary.get_icon("pause")
+			sb.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			sb.tooltip_text = "Пауза (Пробел)"
 		else:
 			sb.text = speed_labels[i]
-		sb.custom_minimum_size = Vector2(30, 28)
+		sb.custom_minimum_size = Vector2(26, 26)
+		sb.add_theme_font_size_override("font_size", 11)
 		var spd_idx := i
 		sb.pressed.connect(func():
 			GameBridge.set_mp_game_speed(spd_idx)
@@ -434,25 +466,28 @@ func _build_ui() -> void:
 		_speed_btns.append(sb)
 	_update_speed_buttons()
 
-	var qsave_btn := Button.new()
-	qsave_btn.icon = IconLibrary.get_icon("save")
-	qsave_btn.tooltip_text = "Быстрое сохранение партии"
-	qsave_btn.pressed.connect(func(): _save_game("quicksave"))
-	tb.add_child(qsave_btn)
+	_qsave_btn = Button.new()
+	_qsave_btn.icon = IconLibrary.get_icon("save")
+	_qsave_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_qsave_btn.custom_minimum_size = Vector2(28, 26)
+	_qsave_btn.tooltip_text = "Быстрое сохранение партии"
+	_qsave_btn.pressed.connect(func(): _save_game("quicksave"))
+	tb.add_child(_qsave_btn)
 
-	var menu_btn := Button.new()
-	menu_btn.text = "Меню"
-	menu_btn.icon = IconLibrary.get_icon("menu")
-	menu_btn.pressed.connect(func(): return_to_menu_requested.emit())
-	tb.add_child(menu_btn)
+	_menu_btn = Button.new()
+	_menu_btn.text = "Меню"
+	_menu_btn.icon = IconLibrary.get_icon("menu")
+	_menu_btn.custom_minimum_size = Vector2(0, 26)
+	_menu_btn.pressed.connect(func(): return_to_menu_requested.emit())
+	tb.add_child(_menu_btn)
 
 	# ==================== LEFT COMPACT ICON RAIL + TWEEN SLIDE DRAWER ====================
 	var rail := PanelContainer.new()
 	rail.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
 	rail.offset_left = 10
-	rail.offset_top = 64
+	rail.offset_top = 54
 	rail.offset_right = 62
-	rail.offset_bottom = -64
+	rail.offset_bottom = -86
 	add_child(rail)
 
 	var rail_vb := VBoxContainer.new()
@@ -520,9 +555,9 @@ func _build_ui() -> void:
 	_drawer_panel.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
 	_drawer_panel.offset_left = -_drawer_width - 20.0
 	_drawer_panel.offset_right = -20.0
-	_drawer_panel.offset_top = 64
-	_drawer_panel.offset_bottom = -64
-	_drawer_panel.custom_minimum_size = Vector2(_drawer_width, 500.0)
+	_drawer_panel.offset_top = 54
+	_drawer_panel.offset_bottom = -86
+	_drawer_panel.custom_minimum_size = Vector2(_drawer_width, 460.0)
 	_drawer_panel.visible = false
 	add_child(_drawer_panel)
 
@@ -559,37 +594,44 @@ func _build_ui() -> void:
 	_build_diplomacy_tab()
 	_build_saves_net_tab()
 
-	# ==================== FLOATING GLASS BOTTOM TACTICAL BAR ====================
-	var bot_bar := PanelContainer.new()
-	bot_bar.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	bot_bar.offset_left = 10
-	bot_bar.offset_right = -10
-	bot_bar.offset_top = -54
-	bot_bar.offset_bottom = -8
-	add_child(bot_bar)
+	# ==================== FLOATING GLASS BOTTOM TACTICAL BAR (FULL-VIEWPORT RESPONSIVE) ====================
+	_bot_bar = PanelContainer.new()
+	_bot_bar.anchor_left = 0.0
+	_bot_bar.anchor_right = 1.0
+	_bot_bar.anchor_top = 1.0
+	_bot_bar.anchor_bottom = 1.0
+	_bot_bar.offset_left = 0
+	_bot_bar.offset_right = 0
+	_bot_bar.offset_top = -46
+	_bot_bar.offset_bottom = 0
+	_bot_bar.clip_contents = true
+	_bot_bar.add_theme_stylebox_override("panel", _make_compact_style(Color(0.052, 0.070, 0.106, 0.94), Color(0.18, 0.25, 0.36, 0.95), 0, 8.0, 5.0))
+	add_child(_bot_bar)
 
-	var bb := HBoxContainer.new()
-	bb.add_theme_constant_override("separation", 6)
-	bot_bar.add_child(bb)
+	_bot_hbox = HBoxContainer.new()
+	_bot_hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bot_hbox.add_theme_constant_override("separation", 5)
+	_bot_bar.add_child(_bot_hbox)
+	var bb := _bot_hbox
 
 	var tools := [
-		["Выбор", "select", "cursor", Color(0.88, 0.92, 0.98)],
-		["Лассо (захват)", "lasso_poly", "lasso", Color(0.98, 0.42, 0.38)],
-		["Стрела удара", "lasso_arrow", "arrow", Color(0.98, 0.76, 0.26)],
-		["Сброс лассо", "clear_lasso", "close", Color(0.72, 0.78, 0.86)],
-		["Такт. ЯО", "nuke_tac", "nuke", Color(0.98, 0.84, 0.24)],
-		["Страт. МБР", "nuke_strat", "nuke", Color(0.98, 0.32, 0.30)],
+		["Выбор", "Выбор", "select", "cursor", Color(0.88, 0.92, 0.98)],
+		["Лассо (захват)", "Лассо", "lasso_poly", "lasso", Color(0.98, 0.42, 0.38)],
+		["Стрела удара", "Стрела", "lasso_arrow", "arrow", Color(0.98, 0.76, 0.26)],
+		["Сброс лассо", "Сброс", "clear_lasso", "close", Color(0.72, 0.78, 0.86)],
+		["Такт. ЯО", "Такт.ЯО", "nuke_tac", "nuke", Color(0.98, 0.84, 0.24)],
+		["Страт. МБР", "МБР", "nuke_strat", "nuke", Color(0.98, 0.32, 0.30)],
 	]
 	for tdef in tools:
 		var b := Button.new()
 		b.text = tdef[0]
-		b.icon = IconLibrary.get_icon(tdef[2])
-		b.add_theme_color_override("font_color", tdef[3])
-		var tcode: String = tdef[1]
+		b.icon = IconLibrary.get_icon(tdef[3])
+		b.add_theme_color_override("font_color", tdef[4])
+		var tcode: String = tdef[2]
 		b.pressed.connect(func():
 			if tcode == "clear_lasso":
 				_hide_lasso_planner(false)
-				if GameBridge.sim: GameBridge.sim.call("cmd_clear_lasso_orders", GameBridge.player_country_id)
+				GameBridge.submit_command({"action": "clear_lasso"})
 				if map_ctrl:
 					map_ctrl.cancel_draft_lasso()
 					map_ctrl.set_tool_mode("select")
@@ -599,13 +641,19 @@ func _build_ui() -> void:
 			AudioSynth.play_click()
 		)
 		bb.add_child(b)
+		_bot_tool_btns.append({"btn": b, "wide": tdef[0], "short": tdef[1]})
 
 	bb.add_child(VSeparator.new())
 
-	var views := ["Политика", "Дипломатия", "Рельеф", "Бункеры"]
+	var views := [
+		["Политика", "Полит."],
+		["Дипломатия", "Дипло"],
+		["Рельеф", "Рельеф"],
+		["Бункеры", "Бункеры"],
+	]
 	for i in range(views.size()):
 		var vb := Button.new()
-		vb.text = views[i]
+		vb.text = views[i][0]
 		if i == 0:
 			vb.icon = IconLibrary.get_icon("layers")
 		var vm := i
@@ -614,56 +662,81 @@ func _build_ui() -> void:
 			AudioSynth.play_click()
 		)
 		bb.add_child(vb)
+		_bot_tool_btns.append({"btn": vb, "wide": views[i][0], "short": views[i][1]})
 
-	var base_tool_btn := Button.new()
-	base_tool_btn.text = "Военная база"
-	base_tool_btn.icon = IconLibrary.get_icon("base")
-	base_tool_btn.tooltip_text = "Построить военную базу в любой точке своей/союзной территории (320 казны, 35 стали)"
-	base_tool_btn.add_theme_color_override("font_color", Color(0.46, 0.86, 1.0))
-	base_tool_btn.pressed.connect(func():
+	_base_tool_btn = Button.new()
+	_base_tool_btn.text = "Военная база"
+	_base_tool_btn.icon = IconLibrary.get_icon("base")
+	_base_tool_btn.tooltip_text = "Построить военную базу в любой точке своей/союзной территории (320 казны, 35 стали)"
+	_base_tool_btn.add_theme_color_override("font_color", Color(0.46, 0.86, 1.0))
+	_base_tool_btn.pressed.connect(func():
 		_hide_lasso_planner(false)
 		if map_ctrl:
 			map_ctrl.set_tool_mode("build_base")
 		AudioSynth.play_click()
 	)
-	bb.add_child(base_tool_btn)
+	bb.add_child(_base_tool_btn)
+	_bot_tool_btns.append({"btn": _base_tool_btn, "wide": "Военная база", "short": "База"})
 
-	var deal_tool_btn := Button.new()
-	deal_tool_btn.text = "Обмен землями"
-	deal_tool_btn.icon = IconLibrary.get_icon("deal")
-	deal_tool_btn.tooltip_text = "Открыть конструктор территориальных сделок (покупка, продажа и обмен областями, городами, техникой и технологиями)"
-	deal_tool_btn.add_theme_color_override("font_color", Color(0.98, 0.80, 0.34))
-	deal_tool_btn.pressed.connect(func():
+	_deal_tool_btn = Button.new()
+	_deal_tool_btn.text = "Обмен землями"
+	_deal_tool_btn.icon = IconLibrary.get_icon("deal")
+	_deal_tool_btn.tooltip_text = "Открыть конструктор территориальных сделок (покупка, продажа и обмен областями, городами, техникой и технологиями)"
+	_deal_tool_btn.add_theme_color_override("font_color", Color(0.98, 0.80, 0.34))
+	_deal_tool_btn.pressed.connect(func():
 		_hide_lasso_planner(false)
 		if territory_deal_dlg != null:
 			territory_deal_dlg.open_deal(0)
 		AudioSynth.play_click()
 	)
-	bb.add_child(deal_tool_btn)
+	bb.add_child(_deal_tool_btn)
+	_bot_tool_btns.append({"btn": _deal_tool_btn, "wide": "Обмен землями", "short": "Обмен"})
+
+	# Compact floating region/mode info pill above BottomBar (so long region names never overflow BottomBar!)
+	_hover_pill = PanelContainer.new()
+	_hover_pill.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
+	_hover_pill.offset_left = 10
+	_hover_pill.offset_top = -80
+	_hover_pill.offset_right = 520
+	_hover_pill.offset_bottom = -52
+	_hover_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hover_pill.add_theme_stylebox_override("panel", _make_compact_style(Color(0.052, 0.072, 0.110, 0.88), Color(0.18, 0.26, 0.38, 0.90), 8, 9.0, 3.0))
+	add_child(_hover_pill)
+
+	var hp_hb := HBoxContainer.new()
+	hp_hb.add_theme_constant_override("separation", 8)
+	hp_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hover_pill.add_child(hp_hb)
 
 	_tool_lbl = Label.new()
 	_tool_lbl.text = "Режим: Выбор"
+	_tool_lbl.add_theme_font_size_override("font_size", 11)
 	_tool_lbl.add_theme_color_override("font_color", Color(0.95, 0.84, 0.36))
-	bb.add_child(_tool_lbl)
+	_tool_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hp_hb.add_child(_tool_lbl)
 
-	var bsp := Control.new()
-	bsp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bb.add_child(bsp)
+	var hp_sep := VSeparator.new()
+	hp_sep.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hp_hb.add_child(hp_sep)
 
 	_hover_lbl = Label.new()
 	_hover_lbl.text = "ЛКМ по стране — дипломатия"
+	_hover_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hover_lbl.clip_text = true
+	_hover_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_hover_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(false))
 	_hover_lbl.add_theme_font_size_override("font_size", 11)
 	_hover_lbl.add_theme_color_override("font_color", Color(0.76, 0.86, 0.96))
-	bb.add_child(_hover_lbl)
+	_hover_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hp_hb.add_child(_hover_lbl)
 
 	# ==================== INTERACTIVE FILTERED HQ EVENT FEED ====================
 	_ev_panel = PanelContainer.new()
 	_ev_panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
-	_ev_panel.offset_left = -496
-	_ev_panel.offset_top = -268
-	_ev_panel.offset_right = -10
-	_ev_panel.offset_bottom = -62
+	_ev_panel.offset_left = -480
+	_ev_panel.offset_top = -256
+	_ev_panel.offset_right = -16
+	_ev_panel.offset_bottom = -52
 	_ev_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_ev_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.055, 0.074, 0.112, 0.92), Color(0.20, 0.28, 0.42, 0.95), 10))
 	add_child(_ev_panel)
@@ -738,13 +811,13 @@ func _build_ui() -> void:
 	_ev_empty_lbl.add_theme_color_override("font_color", Color(0.56, 0.66, 0.78))
 	_ev_list_box.add_child(_ev_empty_lbl)
 
-	# Compact collapsed pill in bottom-right corner
+	# Compact collapsed pill strictly in bottom-right corner above BottomBar
 	_ev_collapsed_btn = Button.new()
 	_ev_collapsed_btn.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
-	_ev_collapsed_btn.offset_left = -226
-	_ev_collapsed_btn.offset_top = -98
-	_ev_collapsed_btn.offset_right = -10
-	_ev_collapsed_btn.offset_bottom = -62
+	_ev_collapsed_btn.offset_left = -212
+	_ev_collapsed_btn.offset_top = -86
+	_ev_collapsed_btn.offset_right = -16
+	_ev_collapsed_btn.offset_bottom = -52
 	_ev_collapsed_btn.text = "Сводка штаба"
 	_ev_collapsed_btn.icon = IconLibrary.get_icon("layers")
 	_ev_collapsed_btn.add_theme_font_size_override("font_size", 11)
@@ -762,9 +835,9 @@ func _build_ui() -> void:
 	_stack_panel = PanelContainer.new()
 	_stack_panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
 	_stack_panel.offset_left = 72
-	_stack_panel.offset_top = -318
+	_stack_panel.offset_top = -342
 	_stack_panel.offset_right = 412
-	_stack_panel.offset_bottom = -62
+	_stack_panel.offset_bottom = -86
 	_stack_panel.visible = false
 	_stack_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_stack_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.055, 0.075, 0.115, 0.96), Color(0.26, 0.42, 0.64, 0.96), 10))
@@ -1351,10 +1424,30 @@ func _build_research_tab() -> void:
 	vb.add_theme_constant_override("separation", 6)
 	_drawer_tabs.add_child(vb)
 
+	var act_row := HBoxContainer.new()
+	act_row.add_theme_constant_override("separation", 6)
+	vb.add_child(act_row)
+
 	_tech_active_lbl = Label.new()
 	_tech_active_lbl.text = "Нет активного исследования"
+	_tech_active_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tech_active_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
 	_tech_active_lbl.add_theme_color_override("font_color", Color(0.45, 0.85, 1.0))
-	vb.add_child(_tech_active_lbl)
+	act_row.add_child(_tech_active_lbl)
+
+	_tech_cancel_btn = Button.new()
+	_tech_cancel_btn.text = "Отменить"
+	_tech_cancel_btn.icon = IconLibrary.get_icon("close")
+	_tech_cancel_btn.visible = false
+	_tech_cancel_btn.custom_minimum_size = Vector2(0, 26)
+	_tech_cancel_btn.add_theme_font_size_override("font_size", 10)
+	_style_compact_btn(_tech_cancel_btn, Color(0.32, 0.12, 0.12, 0.94), Color(0.44, 0.16, 0.16, 1.0), Color(0.76, 0.28, 0.28, 0.95), 7.0, 2.0)
+	_tech_cancel_btn.pressed.connect(func():
+		GameBridge.submit_command({"action": "cancel_research"})
+		_tech_dirty_sig = ""
+		AudioSynth.play_click()
+	)
+	act_row.add_child(_tech_cancel_btn)
 
 	_tech_progress = ProgressBar.new()
 	_tech_progress.max_value = 100.0
@@ -2427,18 +2520,20 @@ func _get_selected_spawn_region_id() -> int:
 func _sync_country_regions(force: bool = false) -> void:
 	if GameBridge.sim == null:
 		return
-	var regs: Array = GameBridge.sim.call("get_country_regions", GameBridge.player_country_id)
+	var cur_cid := GameBridge.player_country_id
+	var regs: Array = GameBridge.sim.call("get_country_regions", cur_cid)
 	var bases: Array = GameBridge.sim.call("get_military_bases_snapshot")
 	var my_bases: Array = []
 	var bparts: PackedStringArray = PackedStringArray()
 	for mb in bases:
-		if int(mb.get("owner_id", 0)) == GameBridge.player_country_id and int(mb.get("build_days_left", 0)) <= 0:
+		if int(mb.get("owner_id", 0)) == cur_cid and int(mb.get("build_days_left", 0)) <= 0:
 			my_bases.append(mb)
 			bparts.append("%d:%d" % [int(mb.get("id", 0)), int(mb.get("level", 1))])
 	var bsig := ",".join(bparts)
 
-	if not force and regs.size() == _eco_region_ids.size() and _eco_region_ids.size() > 0 and bsig == _mil_bases_sig:
+	if not force and _last_regions_cid == cur_cid and regs.size() == _eco_region_ids.size() and _eco_region_ids.size() > 0 and bsig == _mil_bases_sig:
 		return
+	_last_regions_cid = cur_cid
 	_mil_bases_sig = bsig
 	regs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		var ca := 1 if bool(a.get("is_capital", false)) else 0
@@ -2529,12 +2624,19 @@ func refresh_hud() -> void:
 			str(c.get("flag_emblem", "none")), 48, 32, iso
 		)
 
-	_country_name_lbl.text = ("%s — %s" % [GameBridge.player_nickname, str(c.get("name", ""))]) if GameBridge.is_multiplayer else str(c.get("name", ""))
+	var full_cname := ("%s — %s" % [GameBridge.player_nickname, str(c.get("name", ""))]) if GameBridge.is_multiplayer else str(c.get("name", ""))
+	_country_name_lbl.text = full_cname
+	_country_name_lbl.tooltip_text = full_cname
 	if _coop_btn != null:
 		_coop_btn.visible = GameBridge.is_multiplayer
 		if GameBridge.is_multiplayer:
 			var mcnt := maxi(1, GameBridge.get_country_players(cid).size())
-			_coop_btn.text = "Страна (%d)" % mcnt
+			if _layout_tier >= 2:
+				_coop_btn.text = "(%d)" % mcnt
+			elif _layout_tier == 1:
+				_coop_btn.text = "Кооп (%d)" % mcnt
+			else:
+				_coop_btn.text = "Страна (%d)" % mcnt
 
 	# 1. Казна (+доход/д) + detailed resource tooltip
 	var inc := float(c.get("daily_income", 0.0))
@@ -2695,7 +2797,7 @@ func _refresh_construction_queue() -> void:
 	var q: Array = GameBridge.sim.call("get_construction_queue", GameBridge.player_country_id)
 	var parts: Array[String] = []
 	for item in q:
-		parts.append("%d:%d" % [int(item.get("id", 0)), int(item.get("days_left", 0))])
+		parts.append("%d:%d:%s" % [int(item.get("id", 0)), int(item.get("days_left", 0)), str(item.get("started_by", ""))])
 	var sig := ",".join(parts)
 	if sig == _eco_queue_sig:
 		return
@@ -2721,12 +2823,16 @@ func _refresh_construction_queue() -> void:
 		cvb.add_theme_constant_override("separation", 3)
 		card.add_child(cvb)
 		var hdr := Label.new()
-		hdr.text = "%s — г. %s (осталось %d/%d дн.)" % [
+		var by_nick := str(item.get("started_by", ""))
+		var by_suffix := ("  |  Запущено: %s" % by_nick) if by_nick != "" else ""
+		hdr.text = "%s — г. %s (осталось %d/%d дн.)%s" % [
 			str(item.get("building_name", "")),
 			str(item.get("city_name", "")),
 			int(item.get("days_left", 0)),
-			int(item.get("total_days", 1))
+			int(item.get("total_days", 1)),
+			by_suffix
 		]
+		hdr.autowrap_mode = TextServer.AUTOWRAP_WORD
 		hdr.add_theme_font_size_override("font_size", 11)
 		hdr.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
 		cvb.add_child(hdr)
@@ -2744,6 +2850,7 @@ func _refresh_tech_tab() -> void:
 	var c: Dictionary = GameBridge.sim.call("get_country_info", cid)
 	var techs: Array = GameBridge.sim.call("get_tech_tree_for_country", cid)
 	var active_id := str(c.get("active_research", ""))
+	var active_by := str(c.get("active_research_by", ""))
 	var active_ru := active_id
 	for t in techs:
 		if str(t.get("id", "")) == active_id:
@@ -2751,11 +2858,16 @@ func _refresh_tech_tab() -> void:
 			break
 	if active_id != "":
 		var pct := clampf(float(c.get("research_progress", 0.0)) / maxf(1.0, float(c.get("research_cost", 100.0))) * 100.0, 0.0, 100.0)
-		_tech_active_lbl.text = "Изучается: %s (%.1f%%)" % [active_ru, pct]
+		var by_str := (" | Запущено: %s" % active_by) if active_by != "" else ""
+		_tech_active_lbl.text = "Изучается: %s (%.1f%%)%s" % [active_ru, pct, by_str]
 		_tech_progress.value = pct
+		if _tech_cancel_btn != null:
+			_tech_cancel_btn.visible = true
 	else:
 		_tech_active_lbl.text = "Выберите технологию для изучения:"
 		_tech_progress.value = 0.0
+		if _tech_cancel_btn != null:
+			_tech_cancel_btn.visible = false
 
 	var br_filter: String = TECH_BRANCHES[clampi(_tech_branch_opt.selected, 0, TECH_BRANCHES.size() - 1)]
 	var done_cnt := 0
@@ -3637,3 +3749,139 @@ func _on_mp_speed_changed(new_speed: int, changed_by: String) -> void:
 	if visible and GameBridge.is_multiplayer and changed_by != GameBridge.player_nickname:
 		var txt := ("Игрок %s поставил игру на паузу" % changed_by) if new_speed == 0 else ("Игрок %s установил скорость %dx" % [changed_by, new_speed])
 		_show_toast(txt, false)
+
+
+func _on_country_context_changed(_new_cid: int) -> void:
+	# Rebind all HQ tabs, region lists, laws and bottom tools to the newly authorized country (e.g. Co-op approval!)
+	_last_regions_cid = -1
+	_laws_synced_cid = -1
+	_last_flag_sig = ""
+	_eco_queue_sig = ""
+	_tech_dirty_sig = ""
+	_mil_dirty_sig = ""
+	_diplo_dirty_sig = ""
+	_sync_country_regions(true)
+	_sync_laws_from_country()
+	_refresh_coop_members_panel()
+	if _drawer_open:
+		_force_refresh_active_tab()
+	refresh_hud()
+
+
+func _apply_responsive_layout() -> void:
+	if _top_bar == null or _bot_bar == null or not is_inside_tree():
+		return
+	var vp_w: float = get_viewport_rect().size.x
+	if vp_w <= 10.0:
+		return
+	var tier := 0 if vp_w >= 1640.0 else (1 if vp_w >= 1360.0 else 2)
+	_layout_tier = tier
+
+	# Strict full-viewport anchoring (0.0 .. 1.0, zero overflow)
+	_top_bar.anchor_left = 0.0
+	_top_bar.anchor_right = 1.0
+	_top_bar.offset_left = 0.0
+	_top_bar.offset_right = 0.0
+	_bot_bar.anchor_left = 0.0
+	_bot_bar.anchor_right = 1.0
+	_bot_bar.offset_left = 0.0
+	_bot_bar.offset_right = 0.0
+
+	var top_sep := 8 if tier == 0 else (5 if tier == 1 else 4)
+	var top_pad_x := 8.0 if tier == 0 else (6.0 if tier == 1 else 5.0)
+	_top_hbox.add_theme_constant_override("separation", top_sep)
+	_top_bar.add_theme_stylebox_override("panel", _make_compact_style(Color(0.052, 0.070, 0.106, 0.94), Color(0.18, 0.25, 0.36, 0.95), 0, top_pad_x, 5.0))
+
+	if _flag_btn != null:
+		_flag_btn.custom_minimum_size = Vector2(40, 26) if tier == 0 else (Vector2(34, 24) if tier == 1 else Vector2(30, 22))
+	if _country_name_lbl != null:
+		_country_name_lbl.add_theme_font_size_override("font_size", 13 if tier == 0 else (12 if tier == 1 else 11))
+		if tier == 0:
+			_country_name_lbl.clip_text = false
+			_country_name_lbl.custom_minimum_size = Vector2(0, 0)
+		elif tier == 1:
+			_country_name_lbl.clip_text = true
+			_country_name_lbl.custom_minimum_size = Vector2(126, 0)
+		else:
+			_country_name_lbl.clip_text = true
+			_country_name_lbl.custom_minimum_size = Vector2(92, 0)
+
+	var m_sep := 4 if tier == 0 else 3
+	for mhb in _metric_boxes:
+		mhb.add_theme_constant_override("separation", m_sep)
+	for mp in _metric_prefixes:
+		var lbl: Label = mp["lbl"]
+		if tier == 0:
+			lbl.visible = true
+			lbl.text = str(mp["wide"])
+			lbl.add_theme_font_size_override("font_size", 11)
+		elif tier == 1:
+			lbl.visible = true
+			lbl.text = str(mp["med"])
+			lbl.add_theme_font_size_override("font_size", 10)
+		else:
+			lbl.visible = false
+	var val_fs := 13 if tier == 0 else (12 if tier == 1 else 11)
+	for vl in _metric_vals:
+		vl.add_theme_font_size_override("font_size", val_fs)
+
+	if _income_lbl != null:
+		_income_lbl.visible = (vp_w >= 1460.0)
+		_income_lbl.add_theme_font_size_override("font_size", 11 if tier == 0 else 10)
+	if _date_lbl != null:
+		_date_lbl.add_theme_font_size_override("font_size", 13 if tier == 0 else (12 if tier == 1 else 11))
+
+	var btn_px := 7.0 if tier == 0 else (5.0 if tier == 1 else 4.0)
+	var spd_w := 28.0 if tier == 0 else (25.0 if tier == 1 else 23.0)
+	var spd_fs := 11 if tier <= 1 else 10
+	for sb in _speed_btns:
+		sb.custom_minimum_size = Vector2(spd_w, 26)
+		sb.add_theme_font_size_override("font_size", spd_fs)
+		_style_compact_btn(sb, Color(0.088, 0.118, 0.176, 0.94), Color(0.14, 0.20, 0.30, 1.0), Color(0.22, 0.30, 0.44, 0.92), 4.0 if tier == 0 else 2.0, 2.0)
+
+	if _coop_btn != null:
+		_coop_btn.add_theme_font_size_override("font_size", 11 if tier <= 1 else 10)
+		_style_compact_btn(_coop_btn, Color(0.085, 0.140, 0.220, 0.94), Color(0.13, 0.22, 0.34, 1.0), Color(0.24, 0.44, 0.72, 0.95), btn_px, 2.0)
+	if _qsave_btn != null:
+		_qsave_btn.custom_minimum_size = Vector2(28 if tier <= 1 else 26, 26)
+		_style_compact_btn(_qsave_btn, Color(0.088, 0.118, 0.176, 0.94), Color(0.14, 0.20, 0.30, 1.0), Color(0.22, 0.30, 0.44, 0.92), 4.0, 2.0)
+	if _menu_btn != null:
+		_menu_btn.add_theme_font_size_override("font_size", 12 if tier == 0 else 11)
+		_style_compact_btn(_menu_btn, Color(0.10, 0.13, 0.19, 0.94), Color(0.16, 0.22, 0.32, 1.0), Color(0.26, 0.36, 0.50, 0.92), btn_px, 2.0)
+
+	# Bottom bar adaptive buttons (all 12 tools fit cleanly even on 1280x720 and 1536x864 @125% DPI)
+	var bot_sep := 6 if tier == 0 else (4 if tier == 1 else 3)
+	var bot_px := 8.0 if tier == 0 else (6.0 if tier == 1 else 5.0)
+	var bot_fs := 12 if tier == 0 else (11 if tier == 1 else 10)
+	var use_short_bot := (vp_w < 1600.0)
+	_bot_hbox.add_theme_constant_override("separation", bot_sep)
+	_bot_bar.add_theme_stylebox_override("panel", _make_compact_style(Color(0.052, 0.070, 0.106, 0.94), Color(0.18, 0.25, 0.36, 0.95), 0, top_pad_x, 5.0))
+	for td in _bot_tool_btns:
+		var b: Button = td["btn"]
+		b.text = str(td["short"]) if use_short_bot else str(td["wide"])
+		b.add_theme_font_size_override("font_size", bot_fs)
+		_style_compact_btn(b, Color(0.086, 0.116, 0.172, 0.94), Color(0.14, 0.20, 0.30, 1.0), Color(0.22, 0.30, 0.44, 0.92), bot_px, 3.0)
+
+	# Hover pill & HQ Event Feed strictly inset from edges
+	if _hover_pill != null:
+		var pill_w := clampf(vp_w * 0.42, 340.0, 560.0)
+		_hover_pill.offset_left = 10.0
+		_hover_pill.offset_right = 10.0 + pill_w
+		_hover_pill.offset_bottom = -52.0
+		_hover_pill.offset_top = -80.0
+	if _ev_collapsed_btn != null:
+		_ev_collapsed_btn.offset_right = -16.0
+		_ev_collapsed_btn.offset_left = -212.0
+		_ev_collapsed_btn.offset_bottom = -52.0
+		_ev_collapsed_btn.offset_top = -86.0
+	if _ev_panel != null:
+		var ev_w := 464.0 if vp_w >= 1400.0 else 390.0
+		_ev_panel.offset_right = -16.0
+		_ev_panel.offset_left = -16.0 - ev_w
+		_ev_panel.offset_bottom = -52.0
+		_ev_panel.offset_top = -256.0
+
+	if visible and GameBridge.is_multiplayer:
+		var mcnt := maxi(1, GameBridge.get_country_players(GameBridge.player_country_id).size())
+		if _coop_btn != null:
+			_coop_btn.text = ("(%d)" % mcnt) if tier >= 2 else (("Кооп (%d)" % mcnt) if tier == 1 else ("Страна (%d)" % mcnt))

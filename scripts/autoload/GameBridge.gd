@@ -21,6 +21,7 @@ signal handshake_rejected(reason: String)
 
 # Co-op Same-Country & Speed Sync signals
 signal mp_roster_changed()
+signal country_context_changed(new_cid: int)
 signal coop_request_received(req: Dictionary)
 signal coop_response_received(resp: Dictionary)
 signal coop_access_revoked(country_id: int, reason: String)
@@ -194,8 +195,8 @@ func _physics_process(delta: float) -> void:
 				if delta_bytes.size() > 0:
 					net.call("broadcast_state_delta", delta_bytes)
 				_delta_push_pending = false
-	elif _delta_push_pending and is_multiplayer and is_host and net != null and net.call("is_server_running"):
-		# Even while paused, push authoritative deltas right after any player command!
+	if _delta_push_pending and is_multiplayer and is_host and net != null and net.call("is_server_running"):
+		# Always push authoritative deltas immediately right after any player command (even between sim steps or while paused!)
 		var p_delta: PackedByteArray = sim.call("pop_network_delta")
 		if p_delta.size() > 0:
 			net.call("broadcast_state_delta", p_delta)
@@ -353,12 +354,13 @@ func _process_network_messages() -> void:
 				execute_authoritative_command(parsed, peer_id)
 		elif not is_host and ptype == 2: # STATE_DELTA from host
 			sim.call("apply_network_delta", payload)
+			state_updated.emit()
 		elif not is_host and ptype == 3: # FULL_SNAPSHOT from host
 			sim.call("deserialize_world_bytes", payload)
 			sim.call("set_human_country", player_country_id)
-			if sim.has_method("set_human_countries"):
-				sim.call("set_human_countries", get_all_human_country_ids())
+			sync_co_op_members_to_sim()
 			notification_received.emit("network", "Синхронизация мира с хостом завершена")
+			country_context_changed.emit(player_country_id)
 			state_updated.emit()
 		elif is_host and ptype == 4: # REQUEST_SNAPSHOT from client
 			if sim.call("is_initialized"):
@@ -650,6 +652,7 @@ func _serialize_country_owners() -> Dictionary:
 func host_broadcast_roster() -> void:
 	if not is_host:
 		return
+	sync_co_op_members_to_sim()
 	var state := {
 		"room_name": active_room_name,
 		"difficulty": difficulty,
@@ -666,6 +669,7 @@ func host_broadcast_roster() -> void:
 func _client_apply_roster_state(state: Dictionary) -> void:
 	active_room_name = str(state.get("room_name", active_room_name))
 	difficulty = int(state.get("difficulty", difficulty))
+	var old_cid := player_country_id
 	mp_players.clear()
 	for p in state.get("players", []):
 		if p is Dictionary:
@@ -677,7 +681,37 @@ func _client_apply_roster_state(state: Dictionary) -> void:
 	var owners_raw: Dictionary = state.get("country_owners", {})
 	for k_str in owners_raw.keys():
 		mp_country_owners[int(k_str)] = int(owners_raw[k_str])
+	sync_co_op_members_to_sim()
+	if player_country_id != old_cid:
+		if sim != null and sim.call("is_initialized"):
+			sim.call("set_human_country", player_country_id)
+		country_context_changed.emit(player_country_id)
 	mp_roster_changed.emit()
+
+
+func sync_co_op_members_to_sim() -> void:
+	if sim == null or not sim.call("is_initialized"):
+		return
+	if sim.has_method("set_human_countries"):
+		sim.call("set_human_countries", get_all_human_country_ids())
+	if not sim.has_method("set_country_co_op_members"):
+		return
+	var members_by_cid: Dictionary = {} # cid -> Array[int]
+	for k in mp_players.keys():
+		var pid := int(k)
+		var p: Dictionary = mp_players[k]
+		var cid := int(p.get("country_id", 0))
+		if cid > 0 and str(p.get("role", "")) != "spectator":
+			if not members_by_cid.has(cid):
+				members_by_cid[cid] = []
+			(members_by_cid[cid] as Array).append(pid)
+	for cid_k in members_by_cid.keys():
+		var cid := int(cid_k)
+		var owner_pid := int(mp_country_owners.get(cid, 0))
+		var packed := PackedInt32Array()
+		for pid in members_by_cid[cid_k]:
+			packed.append(int(pid))
+		sim.call("set_country_co_op_members", cid, owner_pid, packed)
 
 
 func _client_apply_match_start(cfg: Dictionary) -> void:
@@ -815,16 +849,23 @@ func _handle_coop_response_pkt(from_peer_id: int, resp: Dictionary) -> void:
 			mp_players[req_pid]["role"] = "co_ruler"
 			if req_pid == 0:
 				player_country_id = cid
-			if mp_in_match and sim != null and sim.call("is_initialized") and sim.has_method("set_human_countries"):
-				sim.call("set_human_countries", get_all_human_country_ids())
+			sync_co_op_members_to_sim()
+		var co_op_list: Array = []
+		for mk in mp_players.keys():
+			if int(mp_players[mk].get("country_id", 0)) == cid and str(mp_players[mk].get("role", "")) != "spectator":
+				co_op_list.append(int(mk))
 		var notify := {
 			"requester_peer_id": req_pid,
 			"country_id": cid,
+			"controlled_country_id": cid,
+			"co_op_peers": co_op_list,
 			"country_name": cname,
 			"accepted": accepted,
 		}
 		if req_pid == 0:
 			coop_response_received.emit(notify)
+			if accepted:
+				country_context_changed.emit(cid)
 		elif net != null:
 			net.call("send_lobby_packet_to_peer", req_pid, 15, JSON.stringify(notify).to_utf8_buffer())
 		host_broadcast_roster()
@@ -833,11 +874,18 @@ func _handle_coop_response_pkt(from_peer_id: int, resp: Dictionary) -> void:
 			notification_received.emit("network", "%s присоединился как соправитель (%s)" % [rnick, cname])
 	else:
 		if bool(resp.get("accepted", false)) and int(resp.get("requester_peer_id", -1)) == my_peer_id:
-			var new_cid := int(resp.get("country_id", 0))
+			var new_cid := int(resp.get("controlled_country_id", resp.get("country_id", 0)))
 			if new_cid > 0:
 				player_country_id = new_cid
+				if mp_players.has(my_peer_id):
+					mp_players[my_peer_id]["country_id"] = new_cid
+					mp_players[my_peer_id]["role"] = "co_ruler"
 				if sim != null and sim.call("is_initialized"):
 					sim.call("set_human_country", player_country_id)
+					sync_co_op_members_to_sim()
+					if mp_in_match and net != null:
+						net.call("request_full_snapshot")
+				country_context_changed.emit(player_country_id)
 		coop_response_received.emit(resp)
 
 
@@ -1061,22 +1109,41 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 	var action: String = str(cmd.get("action", ""))
 	var cid: int = int(cmd.get("country_id", player_country_id))
 
-	# Server-side multiplayer validation: sender must be Leader OR approved Co-ruler of `cid`!
-	if is_multiplayer and is_host and peer_id > 0:
-		if not mp_players.has(peer_id):
-			return
-		var sender_p: Dictionary = mp_players[peer_id]
-		var sender_role := str(sender_p.get("role", ""))
-		var sender_cid := int(sender_p.get("country_id", 0))
-		if sender_role == "spectator" or sender_cid <= 0:
-			return
-		cid = sender_cid # Enforce authoritative country ownership (supports both Leader & Co-ruler!)
+	# Server-side multiplayer validation via C++20 country.has_co_op_member(peer_id) (Owner OR approved Co-ruler!)
+	var by_nick := player_nickname if peer_id == 0 else ""
+	if is_multiplayer and is_host:
+		if peer_id > 0:
+			if not mp_players.has(peer_id):
+				return
+			var sender_p: Dictionary = mp_players[peer_id]
+			var sender_role := str(sender_p.get("role", ""))
+			var sender_cid := int(sender_p.get("country_id", 0))
+			by_nick = str(sender_p.get("name", "Союзник"))
+			if sender_role == "spectator" or sender_cid <= 0:
+				return
+			cid = sender_cid
+		if sim.has_method("is_peer_authorized_for_country"):
+			if not bool(sim.call("is_peer_authorized_for_country", cid, peer_id)):
+				sync_co_op_members_to_sim()
+				if not bool(sim.call("is_peer_authorized_for_country", cid, peer_id)):
+					return
 
 	match action:
 		"build":
-			sim.call("cmd_build_in_region", cid, int(cmd.get("region_id", 0)), str(cmd.get("building", "")), int(cmd.get("count", 1)))
+			if sim.has_method("cmd_build_in_region_by"):
+				sim.call("cmd_build_in_region_by", cid, int(cmd.get("region_id", 0)), str(cmd.get("building", "")), int(cmd.get("count", 1)), by_nick)
+			else:
+				sim.call("cmd_build_in_region", cid, int(cmd.get("region_id", 0)), str(cmd.get("building", "")), int(cmd.get("count", 1)))
 		"research":
-			sim.call("cmd_start_research", cid, str(cmd.get("tech_id", "")))
+			if sim.has_method("cmd_start_research_by"):
+				sim.call("cmd_start_research_by", cid, str(cmd.get("tech_id", "")), by_nick)
+			else:
+				sim.call("cmd_start_research", cid, str(cmd.get("tech_id", "")))
+		"cancel_research":
+			if sim.has_method("cmd_cancel_research"):
+				sim.call("cmd_cancel_research", cid)
+		"clear_lasso":
+			sim.call("cmd_clear_lasso_orders", cid)
 		"train_unit":
 			sim.call("cmd_train_unit", cid, str(cmd.get("unit_type", "infantry")), int(cmd.get("region_id", 0)), str(cmd.get("variant_name", "")))
 		"lasso_order":
@@ -1116,7 +1183,10 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 				suids.append(int(uid))
 			sim.call("cmd_stop_units", cid, suids)
 		"build_base":
-			sim.call("cmd_build_military_base", cid, float(cmd.get("x", 0.0)), float(cmd.get("y", 0.0)))
+			if sim.has_method("cmd_build_military_base_by"):
+				sim.call("cmd_build_military_base_by", cid, float(cmd.get("x", 0.0)), float(cmd.get("y", 0.0)), by_nick)
+			else:
+				sim.call("cmd_build_military_base", cid, float(cmd.get("x", 0.0)), float(cmd.get("y", 0.0)))
 		"upgrade_base":
 			sim.call("cmd_upgrade_military_base", cid, int(cmd.get("base_id", 0)))
 		"garrison_to_base":
@@ -1177,4 +1247,9 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 			territory_deal_resolved.emit(bool(dres.get("ok", false)), str(dres.get("message", "")))
 
 	_delta_push_pending = true
+	if is_multiplayer and is_host and net != null and net.call("is_server_running"):
+		var imm_delta: PackedByteArray = sim.call("pop_network_delta")
+		if imm_delta.size() > 0:
+			net.call("broadcast_state_delta", imm_delta)
+		_delta_push_pending = false
 	state_updated.emit()

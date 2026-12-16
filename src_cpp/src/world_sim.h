@@ -87,6 +87,7 @@ struct ConstructionOrder {
     int32_t country_id = 0;
     int32_t region_id = 0;
     std::string building_type;
+    std::string started_by;
     int32_t count = 1;
     int32_t days_left = 5;
     int32_t total_days = 5;
@@ -232,8 +233,24 @@ struct CountryData {
     int32_t nukes_strategic = 0;
 
     std::string active_research_id;
+    std::string active_research_by;
     double research_progress = 0.0;
     std::vector<std::string> completed_techs;
+
+    // Multiplayer Co-op membership (owner + approved co-rulers share full build/research/army rights)
+    int32_t owner_peer_id = -1;
+    std::vector<int32_t> co_op_peers;
+
+    inline bool has_co_op_member(int32_t peer_id) const {
+        if (owner_peer_id < 0 && co_op_peers.empty()) {
+            return peer_id == 0;
+        }
+        if (peer_id == owner_peer_id) return true;
+        for (int32_t p : co_op_peers) {
+            if (p == peer_id) return true;
+        }
+        return false;
+    }
 
     int32_t alliance_id = 0;
     uint64_t alliance_joined_tick = 0;
@@ -350,6 +367,7 @@ struct MilitaryBaseData {
     int32_t host_country_id = 0;
     int32_t region_id = 0;
     std::string name;
+    std::string built_by;
     float x = 0.0f;
     float y = 0.0f;
     int32_t level = 1;       // 1..5 -> capacity 15, 25, 35, 45, 55
@@ -451,6 +469,7 @@ private:
     uint32_t dirty_region_chunk_mask = 0xFFFFFFFFu;
     std::vector<uint32_t> net_dirty_cells;
     std::unordered_set<uint32_t> net_dirty_set;
+    std::unordered_set<int32_t> net_dirty_regions;
 
     std::unordered_map<int32_t, CountryData> countries;
     std::unordered_map<int32_t, RegionData> regions;
@@ -576,6 +595,8 @@ public:
     bool is_initialized() const { return initialized; }
     void set_human_country(int32_t cid);
     void set_human_countries(const PackedInt32Array &cids);
+    void set_country_co_op_members(int32_t country_id, int32_t owner_peer, const PackedInt32Array &member_peers);
+    bool is_peer_authorized_for_country(int32_t country_id, int32_t peer_id) const;
     void set_random_seed(int32_t seed);
     int32_t get_human_country() const { return human_country_id; }
     void set_difficulty(int32_t diff);
@@ -600,9 +621,12 @@ public:
     // Simulation Step & Authoritative Commands
     void step_tick();
     bool cmd_build_in_region(int32_t country_id, int32_t region_id, const String &building_type, int32_t count);
+    bool cmd_build_in_region_by(int32_t country_id, int32_t region_id, const String &building_type, int32_t count, const String &by_nick);
     Array get_construction_queue(int32_t country_id) const;
     Array get_unit_production_queue(int32_t country_id) const;
     bool cmd_start_research(int32_t country_id, const String &tech_id);
+    bool cmd_start_research_by(int32_t country_id, const String &tech_id, const String &by_nick);
+    bool cmd_cancel_research(int32_t country_id);
     int32_t cmd_train_unit(int32_t country_id, const String &unit_type, int32_t region_id, const String &variant_name);
     int32_t cmd_submit_lasso_order(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode);
     int32_t cmd_submit_lasso_for_units(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode,
@@ -676,6 +700,7 @@ public:
     Dictionary cmd_alliance_charter_action(int32_t actor_id, const String &action_type);
 
     int32_t cmd_build_military_base(int32_t country_id, float x, float y);
+    int32_t cmd_build_military_base_by(int32_t country_id, float x, float y, const String &by_nick);
     bool cmd_upgrade_military_base(int32_t country_id, int32_t base_id);
     int32_t cmd_garrison_units_to_base(int32_t country_id, const PackedInt32Array &unit_ids, int32_t base_id);
     int32_t cmd_deploy_units_from_base(int32_t country_id, int32_t base_id, const PackedInt32Array &unit_ids, float deploy_tx, float deploy_ty);

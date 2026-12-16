@@ -129,8 +129,7 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 		if GameBridge.sim.has_method("set_random_seed"):
 			GameBridge.sim.call("set_random_seed", GameBridge.mp_random_seed)
 		GameBridge.sim.call("set_human_country", country_id)
-		if GameBridge.sim.has_method("set_human_countries"):
-			GameBridge.sim.call("set_human_countries", GameBridge.get_all_human_country_ids())
+		GameBridge.sync_co_op_members_to_sim()
 	else:
 		GameBridge.mp_in_match = false
 		GameBridge.sim.call("set_human_country", country_id)
