@@ -5,6 +5,8 @@ extends PanelContainer
 ## peace treaties, alliances, country unification, colonization, and nuclear strikes.
 
 signal action_completed()
+signal peace_conference_requested(target_cid: int)
+signal territory_deal_requested(target_cid: int)
 
 var map_ctrl: WorldMapController = null
 var passport_dlg: CountryPassportDialog = null
@@ -12,7 +14,6 @@ var passport_dlg: CountryPassportDialog = null
 var _target_cid: int = 0
 var _confirm_war_mode: bool = false
 var _selected_war_goal: String = "conquest"
-var _preview_proposal: String = ""
 
 var _flag_rect: TextureRect
 var _emblem_rect: TextureRect
@@ -27,16 +28,17 @@ var _army_val: Label
 var _allies_lbl: Label
 var _wars_lbl: Label
 
-var _eval_panel: PanelContainer
-var _eval_header_lbl: Label
-var _eval_summary_lbl: Label
-var _eval_factors_box: VBoxContainer
+var _reply_panel: PanelContainer
+var _reply_header_lbl: Label
+var _reply_body_lbl: Label
 
 var _actions_box: VBoxContainer
 var _btn_improve: Button
 var _btn_war: Button
 var _btn_peace: Button
+var _btn_territory_deal: Button
 var _btn_alliance: Button
+var _btn_mil_access: Button
 var _btn_unify: Button
 var _btn_colony: Button
 var _btn_nuke: Button
@@ -54,7 +56,7 @@ func _ready() -> void:
 	offset_left = -456
 	offset_right = -16
 	offset_top = 64
-	offset_bottom = 780
+	offset_bottom = 684
 	add_theme_stylebox_override("panel", _make_style(Color(0.052, 0.072, 0.110, 0.96), Color(0.22, 0.31, 0.46, 1.0), 14, 16.0, 14.0))
 	_build_ui()
 
@@ -207,25 +209,23 @@ func _build_ui() -> void:
 
 	root.add_child(HSeparator.new())
 
-	# ==================== AI DIPLOMACY EVALUATION & FACTORS CARD ====================
-	_eval_panel = PanelContainer.new()
-	_eval_panel.visible = false
-	_eval_panel.add_theme_stylebox_override("panel", _make_style(Color(0.072, 0.095, 0.140, 0.96), Color(0.24, 0.34, 0.50, 1.0), 10, 10.0, 8.0))
-	root.add_child(_eval_panel)
-	var ev_vb := VBoxContainer.new()
-	ev_vb.add_theme_constant_override("separation", 4)
-	_eval_panel.add_child(ev_vb)
-	_eval_header_lbl = Label.new()
-	_eval_header_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_eval_header_lbl.add_theme_font_size_override("font_size", 12)
-	ev_vb.add_child(_eval_header_lbl)
-	_eval_summary_lbl = Label.new()
-	_eval_summary_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_eval_summary_lbl.add_theme_font_size_override("font_size", 11)
-	ev_vb.add_child(_eval_summary_lbl)
-	_eval_factors_box = VBoxContainer.new()
-	_eval_factors_box.add_theme_constant_override("separation", 2)
-	ev_vb.add_child(_eval_factors_box)
+	# ==================== DIPLOMATIC REPLY NOTIFICATION (SHOWN ONLY AFTER CLICK) ====================
+	_reply_panel = PanelContainer.new()
+	_reply_panel.visible = false
+	_reply_panel.add_theme_stylebox_override("panel", _make_style(Color(0.072, 0.095, 0.140, 0.96), Color(0.24, 0.34, 0.50, 1.0), 10, 10.0, 8.0))
+	root.add_child(_reply_panel)
+	var rep_vb := VBoxContainer.new()
+	rep_vb.add_theme_constant_override("separation", 3)
+	_reply_panel.add_child(rep_vb)
+	_reply_header_lbl = Label.new()
+	_reply_header_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
+	_reply_header_lbl.add_theme_font_size_override("font_size", 11)
+	rep_vb.add_child(_reply_header_lbl)
+	_reply_body_lbl = Label.new()
+	_reply_body_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_reply_body_lbl.add_theme_font_size_override("font_size", 11)
+	_reply_body_lbl.add_theme_color_override("font_color", Color(0.92, 0.95, 0.99))
+	rep_vb.add_child(_reply_body_lbl)
 
 	# ==================== MAIN DIPLOMACY BUTTONS ====================
 	_actions_box = VBoxContainer.new()
@@ -233,7 +233,8 @@ func _build_ui() -> void:
 	root.add_child(_actions_box)
 
 	_btn_improve = Button.new()
-	_btn_improve.text = "Улучшить отношения (+15 | 25 полит. власти)"
+	_btn_improve.text = "Улучшить отношения"
+	_btn_improve.tooltip_text = "Улучшить отношения с государством (требуется 25 полит. власти)"
 	_btn_improve.icon = IconLibrary.get_icon("diplomacy")
 	_btn_improve.custom_minimum_size = Vector2(0, 36)
 	_btn_improve.pressed.connect(func(): _exec_diplo("improve_relations", ""))
@@ -252,37 +253,55 @@ func _build_ui() -> void:
 	_actions_box.add_child(_btn_war)
 
 	_btn_peace = Button.new()
-	_btn_peace.text = "Предложить мир"
-	_btn_peace.icon = IconLibrary.get_icon("check")
+	_btn_peace.text = "Подписать мир / Завершить войну"
+	_btn_peace.icon = IconLibrary.get_icon("peace")
 	_btn_peace.custom_minimum_size = Vector2(0, 40)
 	_btn_peace.add_theme_font_size_override("font_size", 14)
 	_style_btn(_btn_peace, Color(0.08, 0.36, 0.22, 0.96), Color(0.11, 0.46, 0.29, 1.0), Color(0.24, 0.80, 0.50, 1.0))
-	_btn_peace.mouse_entered.connect(func(): _show_proposal_eval("make_peace"))
-	_btn_peace.pressed.connect(func(): _try_evaluated_proposal("make_peace", ""))
+	_btn_peace.pressed.connect(func():
+		AudioSynth.play_click()
+		peace_conference_requested.emit(_target_cid)
+	)
 	_actions_box.add_child(_btn_peace)
+
+	_btn_territory_deal = Button.new()
+	_btn_territory_deal.text = "Обмен землями (Территориальная сделка)"
+	_btn_territory_deal.icon = IconLibrary.get_icon("deal")
+	_btn_territory_deal.custom_minimum_size = Vector2(0, 38)
+	_style_btn(_btn_territory_deal, Color(0.10, 0.22, 0.32, 0.95), Color(0.14, 0.30, 0.44, 1.0), Color(0.32, 0.68, 0.88, 0.96))
+	_btn_territory_deal.pressed.connect(func():
+		AudioSynth.play_click()
+		visible = false
+		territory_deal_requested.emit(_target_cid)
+	)
+	_actions_box.add_child(_btn_territory_deal)
 
 	_btn_alliance = Button.new()
 	_btn_alliance.text = "Пригласить в союз"
 	_btn_alliance.icon = IconLibrary.get_icon("diplomacy")
 	_btn_alliance.custom_minimum_size = Vector2(0, 36)
-	_btn_alliance.mouse_entered.connect(func(): _show_proposal_eval(_get_alliance_proposal_key()))
 	_btn_alliance.pressed.connect(_on_alliance_pressed)
 	_actions_box.add_child(_btn_alliance)
+
+	_btn_mil_access = Button.new()
+	_btn_mil_access.text = "Запросить право прохода войск"
+	_btn_mil_access.icon = IconLibrary.get_icon("arrow")
+	_btn_mil_access.custom_minimum_size = Vector2(0, 36)
+	_btn_mil_access.pressed.connect(_on_mil_access_pressed)
+	_actions_box.add_child(_btn_mil_access)
 
 	_btn_unify = Button.new()
 	_btn_unify.text = "Предложить объединение в единую страну"
 	_btn_unify.icon = IconLibrary.get_icon("unify")
 	_btn_unify.custom_minimum_size = Vector2(0, 36)
-	_btn_unify.mouse_entered.connect(func(): _show_proposal_eval("unify_country"))
-	_btn_unify.pressed.connect(func(): _try_evaluated_proposal("unify_country", ""))
+	_btn_unify.pressed.connect(func(): _send_diplomatic_proposal("unify_country", ""))
 	_actions_box.add_child(_btn_unify)
 
 	_btn_colony = Button.new()
 	_btn_colony.text = "Сделать колонией"
 	_btn_colony.icon = IconLibrary.get_icon("crown")
 	_btn_colony.custom_minimum_size = Vector2(0, 36)
-	_btn_colony.mouse_entered.connect(func(): _show_proposal_eval("make_colony"))
-	_btn_colony.pressed.connect(func(): _try_evaluated_proposal("make_colony", ""))
+	_btn_colony.pressed.connect(func(): _send_diplomatic_proposal("make_colony", ""))
 	_actions_box.add_child(_btn_colony)
 
 	_btn_nuke = Button.new()
@@ -391,9 +410,8 @@ func open_for_country(cid: int, direct_war_confirm: bool = false) -> void:
 		return
 	_target_cid = cid
 	_selected_war_goal = "conquest"
-	_preview_proposal = ""
-	if _eval_panel != null:
-		_eval_panel.visible = false
+	if _reply_panel != null:
+		_reply_panel.visible = false
 	_update_goal_btn_styles()
 	visible = true
 	refresh_content()
@@ -482,46 +500,70 @@ func refresh_content() -> void:
 	else:
 		_war_warn_lbl.text = "Выберите стратегическую цель кампании против государства %s." % str(tc.get("name", ""))
 
-	# Update button states & labels cleanly
-	_btn_improve.disabled = at_war or float(me.get("political_power", 0.0)) < 25.0 or rel_val >= 100
+	# Calm, clean button states without raw AI numeric scores
+	var pp_ok := float(me.get("political_power", 0.0)) >= 25.0
+	_btn_improve.disabled = at_war or not pp_ok or rel_val >= 100
+	if at_war:
+		_btn_improve.tooltip_text = "Недоступно во время войны"
+	elif rel_val >= 100:
+		_btn_improve.tooltip_text = "Достигнут максимальный уровень отношений"
+	elif not pp_ok:
+		_btn_improve.tooltip_text = "Требуется 25 ед. политической власти"
+	else:
+		_btn_improve.tooltip_text = "Повысить отношения с государством (25 полит. власти)"
+
 	_btn_war.visible = not at_war
 	_btn_war.disabled = is_ally or is_my_colony
+	_btn_war.tooltip_text = "Нельзя объявить войну союзнику" if is_ally else ("Государство уже является вашей колонией" if is_my_colony else "Выбрать цель и объявить войну")
 	_btn_peace.visible = at_war
+	_btn_peace.tooltip_text = "Открыть окно Мирного договора (аннексия, колония, репарации или белый мир)"
+	_btn_territory_deal.visible = not at_war
+	_btn_territory_deal.disabled = at_war
+	_btn_territory_deal.tooltip_text = "Купить, продать или обменять области, города, зоны лассо, технику и технологии"
 
 	var my_al := int(me.get("alliance_id", 0))
 	var t_al := int(tc.get("alliance_id", 0))
 	if is_ally:
 		_btn_alliance.text = "Уже в одном союзе"
 		_btn_alliance.disabled = true
+		_btn_alliance.tooltip_text = "Государства уже состоят в одном военном блоке"
 	elif my_al <= 0 and t_al > 0:
 		_btn_alliance.text = "Вступить в союз (%s)" % al_name
 		_btn_alliance.disabled = at_war
+		_btn_alliance.tooltip_text = "Недоступно во время войны" if at_war else "Подать заявку на вступление в военный блок"
 	else:
 		_btn_alliance.text = "Пригласить в союз"
 		_btn_alliance.disabled = at_war
+		_btn_alliance.tooltip_text = "Недоступно во время войны" if at_war else "Направить приглашение в ваш военный союз"
 
-	# Keep Unify and Colony clickable so player sees exact AI evaluation & refusal factors!
+	var has_access := bool(tc.get("has_mil_access_with_player", false))
+	if is_ally or is_my_colony:
+		_btn_mil_access.text = "Право прохода (союзник)"
+		_btn_mil_access.disabled = true
+		_btn_mil_access.tooltip_text = "Границы открыты автоматически для союзников и колоний"
+	elif has_access:
+		_btn_mil_access.text = "Отозвать право прохода войск"
+		_btn_mil_access.disabled = at_war
+		_btn_mil_access.tooltip_text = "Закрыть взаимный проход войск через границы"
+	else:
+		_btn_mil_access.text = "Запросить право прохода войск"
+		_btn_mil_access.disabled = at_war
+		_btn_mil_access.tooltip_text = "Недоступно во время войны" if at_war else "Запросить официальное разрешение на проход войск по территории страны"
+
 	_btn_unify.disabled = at_war
-	var ev_u: Dictionary = GameBridge.sim.call("evaluate_diplomacy_proposal", GameBridge.player_country_id, _target_cid, "unify_country")
-	var u_sc := int(ev_u.get("score", -1000))
-	_btn_unify.text = "Предложить объединение (%+d)" % u_sc
-	_btn_unify.tooltip_text = str(ev_u.get("summary", ""))
+	_btn_unify.text = "Предложить объединение в единую страну"
+	_btn_unify.tooltip_text = "Недоступно во время войны" if at_war else "Предложить дипломатическое объединение в единое государство"
 
 	_btn_colony.disabled = is_my_colony
-	var ev_c: Dictionary = GameBridge.sim.call("evaluate_diplomacy_proposal", GameBridge.player_country_id, _target_cid, "make_colony")
-	var c_sc := int(ev_c.get("score", -1000))
-	_btn_colony.text = ("Потребовать капитуляцию в колонию (%+d)" % c_sc) if at_war else ("Требовать стать колонией (%+d)" % c_sc)
-	_btn_colony.tooltip_text = str(ev_c.get("summary", ""))
-
-	if _preview_proposal != "":
-		_show_proposal_eval(_preview_proposal)
+	_btn_colony.text = "Потребовать капитуляцию в колонию" if at_war else "Сделать колонией"
+	_btn_colony.tooltip_text = "Государство уже является вашей колонией" if is_my_colony else ("Потребовать перехода под протекторат после победы" if at_war else "Предложить или потребовать статус зависимой колонии")
 
 	var nt := int(me.get("nukes_tactical", 0))
 	var ns := int(me.get("nukes_strategic", 0))
 	var has_nuke := (ns > 0 and bool(me.get("can_nuke_strategic", false))) or (nt > 0 and bool(me.get("can_nuke_tactical", false)))
 	_btn_nuke.disabled = not has_nuke
-	_btn_nuke.text = "Нанести ядерный удар (боеголовок: %d)" % (nt + ns) if has_nuke else "Нанести ядерный удар (нет боеголовок)"
-	_btn_nuke.tooltip_text = "Нанести удар по столице %s" % str(tc.get("capital", "")) if has_nuke else "Изучите ветку «Ядерное оружие» и накопите боеголовки"
+	_btn_nuke.text = "Нанести ядерный удар (боеголовок: %d)" % (nt + ns) if has_nuke else "Нанести ядерный удар"
+	_btn_nuke.tooltip_text = "Нанести удар по столице %s" % str(tc.get("capital", "")) if has_nuke else "Требуется изучение ядерного оружия и наличие боеголовок"
 
 
 func _get_alliance_proposal_key() -> String:
@@ -534,58 +576,46 @@ func _get_alliance_proposal_key() -> String:
 	return "invite_alliance"
 
 
-func _show_proposal_eval(proposal_key: String) -> void:
-	if GameBridge.sim == null or _target_cid <= 0 or _eval_panel == null:
+func _show_diplomatic_reply(country_name: String, accepted: bool, summary_raw: String) -> void:
+	if _reply_panel == null:
 		return
-	_preview_proposal = proposal_key
-	var ev: Dictionary = GameBridge.sim.call("evaluate_diplomacy_proposal", GameBridge.player_country_id, _target_cid, proposal_key)
-	var accepted := bool(ev.get("accepted", false))
-	var sc := int(ev.get("score", 0))
-	var summary := str(ev.get("summary", ""))
-	var factors: Array = ev.get("factors", [])
+	_reply_panel.visible = true
+	var clean_reason := summary_raw.strip_edges()
+	if clean_reason.begins_with("Отказ:"):
+		clean_reason = clean_reason.substr(6).strip_edges()
+	elif clean_reason.begins_with("Согласие:"):
+		clean_reason = clean_reason.substr(9).strip_edges()
 
-	_eval_panel.visible = true
 	if accepted:
-		_eval_panel.add_theme_stylebox_override("panel", _make_style(Color(0.055, 0.145, 0.095, 0.96), Color(0.24, 0.78, 0.46, 1.0), 10, 10.0, 8.0))
-		_eval_header_lbl.text = "РЕШЕНИЕ ИИ: СОГЛАСИЕ (%+d)" % sc
-		_eval_header_lbl.add_theme_color_override("font_color", Color(0.36, 0.94, 0.56))
+		_reply_panel.add_theme_stylebox_override("panel", _make_style(Color(0.06, 0.15, 0.10, 0.95), Color(0.24, 0.72, 0.46, 0.95), 9, 10.0, 8.0))
+		_reply_header_lbl.text = "Дипломатический ответ: %s" % country_name
+		_reply_header_lbl.add_theme_color_override("font_color", Color(0.42, 0.92, 0.60))
+		_reply_body_lbl.text = "Предложение принято. Соглашение вступило в силу."
 	else:
-		_eval_panel.add_theme_stylebox_override("panel", _make_style(Color(0.165, 0.055, 0.065, 0.96), Color(0.90, 0.28, 0.28, 1.0), 10, 10.0, 8.0))
-		_eval_header_lbl.text = "РЕШЕНИЕ ИИ: ОТКАЗ (%+d)" % sc
-		_eval_header_lbl.add_theme_color_override("font_color", Color(0.98, 0.42, 0.38))
-
-	_eval_summary_lbl.text = summary
-	_eval_summary_lbl.add_theme_color_override("font_color", Color(0.96, 0.97, 1.0))
-
-	for ch in _eval_factors_box.get_children():
-		_eval_factors_box.remove_child(ch)
-		ch.queue_free()
-
-	for f in factors:
-		if not (f is Dictionary):
-			continue
-		var val := int(f.get("value", 0))
-		var fl := Label.new()
-		fl.text = "  %+d  %s" % [val, str(f.get("label", ""))]
-		fl.autowrap_mode = TextServer.AUTOWRAP_WORD
-		fl.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-		fl.add_theme_font_size_override("font_size", 11)
-		fl.add_theme_color_override("font_color", Color(0.42, 0.92, 0.58) if val >= 0 else Color(0.98, 0.50, 0.46))
-		_eval_factors_box.add_child(fl)
+		_reply_panel.add_theme_stylebox_override("panel", _make_style(Color(0.11, 0.09, 0.11, 0.95), Color(0.56, 0.40, 0.30, 0.92), 9, 10.0, 8.0))
+		_reply_header_lbl.text = "Дипломатический ответ: %s" % country_name
+		_reply_header_lbl.add_theme_color_override("font_color", Color(0.95, 0.76, 0.44))
+		if clean_reason == "":
+			_reply_body_lbl.text = "Правительство государства %s отклонило ваше предложение." % country_name
+		else:
+			_reply_body_lbl.text = "Предложение отклонено: %s." % clean_reason
 
 
-func _try_evaluated_proposal(dtype: String, extra: String) -> void:
+func _send_diplomatic_proposal(dtype: String, extra: String) -> void:
 	if GameBridge.sim == null:
 		return
-	_show_proposal_eval(dtype)
+	var tc: Dictionary = GameBridge.sim.call("get_country_info", _target_cid)
+	var cname := str(tc.get("name", "Государство"))
 	var ev: Dictionary = GameBridge.sim.call("evaluate_diplomacy_proposal", GameBridge.player_country_id, _target_cid, dtype)
 	var accepted := bool(ev.get("accepted", false))
+	var summary := str(ev.get("summary", ""))
 	GameBridge.submit_command({
 		"action": "diplomacy",
 		"target_id": _target_cid,
 		"diplo_type": dtype,
 		"extra": extra,
 	})
+	_show_diplomatic_reply(cname, accepted, summary)
 	if accepted:
 		if dtype == "invite_alliance" or dtype == "join_alliance" or dtype == "unify_country" or dtype == "make_colony":
 			AudioSynth.play_alliance()
@@ -599,7 +629,27 @@ func _try_evaluated_proposal(dtype: String, extra: String) -> void:
 
 func _on_alliance_pressed() -> void:
 	var key := _get_alliance_proposal_key()
-	_try_evaluated_proposal(key, "")
+	_send_diplomatic_proposal(key, "")
+
+
+func _on_mil_access_pressed() -> void:
+	if GameBridge.sim == null:
+		return
+	var tc: Dictionary = GameBridge.sim.call("get_country_info", _target_cid)
+	var cname := str(tc.get("name", "Государство"))
+	if bool(tc.get("has_mil_access_with_player", false)):
+		GameBridge.submit_command({
+			"action": "diplomacy",
+			"target_id": _target_cid,
+			"diplo_type": "revoke_mil_access",
+			"extra": "",
+		})
+		_show_diplomatic_reply(cname, true, "Право прохода войск отозвано")
+		AudioSynth.play_click()
+		refresh_content()
+		action_completed.emit()
+	else:
+		_send_diplomatic_proposal("mil_access", "")
 
 
 func _on_nuke_pressed() -> void:

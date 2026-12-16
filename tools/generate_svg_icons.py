@@ -59,6 +59,11 @@ ICONS = {
     "star": ("#FACC15", '<polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/>'),
     "brush": ("#38BDF8", '<path d="M18.4 2.6a2.1 2.1 0 0 1 3 3L11 16l-4 1 1-4L18.4 2.6z"/><path d="M4 20c1.5 0 3-.8 3.5-2.5"/>'),
     "city": ("#E2E8F0", '<rect x="3" y="9" width="7" height="12"/><rect x="10" y="4" width="11" height="17"/><line x1="14" y1="8" x2="17" y2="8"/><line x1="14" y1="12" x2="17" y2="12"/><line x1="14" y1="16" x2="17" y2="16"/>'),
+    "base": ("#38BDF8", '<polygon points="12 3 21 8 21 19 3 19 3 8 12 3"/><rect x="9" y="12" width="6" height="7"/><line x1="12" y1="3" x2="12" y2="8"/><line x1="7" y1="10" x2="17" y2="10"/>'),
+    "un": ("#60A5FA", '<circle cx="12" cy="11" r="6"/><line x1="6" y1="11" x2="18" y2="11"/><path d="M12 5a9 9 0 0 1 0 12M12 5a9 9 0 0 0 0 12"/><path d="M4 16c2 3.5 5 5 8 5s6-1.5 8-5"/>'),
+    "war_analyzer": ("#F87171", '<path d="M3 19h18"/><rect x="5" y="11" width="3" height="8"/><rect x="10.5" y="7" width="3" height="12"/><rect x="16" y="4" width="3" height="15"/>'),
+    "peace": ("#4ADE80", '<path d="M4 20V5"/><path d="M4 6h12l-2 4 2 4H4"/><path d="M14 16l2 2 4-4"/>'),
+    "deal": ("#FBBF24", '<polyline points="17 2 21 6 17 10"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><polyline points="7 22 3 18 7 14"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>'),
 }
 
 

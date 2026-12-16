@@ -4,6 +4,7 @@ extends Node
 signal state_updated()
 signal map_dirty(dirty_rect: Rect2i)
 signal notification_received(category: String, message: String)
+signal event_received(ev: Dictionary)
 signal nuke_launched(from_pos: Vector2, to_pos: Vector2, attacker_id: int, target_id: int)
 signal lobby_discovered(servers: Array)
 signal network_status_changed(status: String)
@@ -12,6 +13,9 @@ signal lobby_peer_disconnected(peer_id: int)
 signal lobby_state_received(state: Dictionary)
 signal lobby_client_update_received(peer_id: int, update: Dictionary)
 signal lobby_match_started(cfg: Dictionary)
+signal peace_conference_ready(conf: Dictionary)
+signal incoming_territory_deal(deal: Dictionary, from_peer_id: int)
+signal territory_deal_resolved(ok: bool, message: String)
 
 var sim: Node = null
 var net: Node = null
@@ -111,6 +115,51 @@ func _process_network_messages() -> void:
 			if parsed_st is Dictionary:
 				lobby_match_started.emit(parsed_st)
 			continue
+		elif ptype == 8:
+			# Multiplayer Territory Deal Proposal between players
+			var parsed_dp = JSON.parse_string(payload.get_string_from_utf8())
+			if parsed_dp is Dictionary:
+				var target_cid := int(parsed_dp.get("target_id", 0))
+				if target_cid == player_country_id:
+					incoming_territory_deal.emit(parsed_dp, peer_id)
+				elif is_host:
+					# Host checks if target is an AI or another human peer and forwards
+					if sim != null and sim.call("is_initialized"):
+						var t_info: Dictionary = sim.call("get_country_info", target_cid)
+						if bool(t_info.get("is_ai", true)):
+							var res: Dictionary = sim.call("cmd_execute_territory_deal", parsed_dp, false)
+							if bool(res.get("ok", false)) and net != null and net.call("is_server_running"):
+								var snap_d: PackedByteArray = sim.call("serialize_world_bytes")
+								if snap_d.size() > 0:
+									net.call("broadcast_full_snapshot", snap_d)
+							territory_deal_resolved.emit(bool(res.get("ok", false)), str(res.get("message", "")))
+							state_updated.emit()
+						elif net != null and net.has_method("broadcast_lobby_packet"):
+							net.call("broadcast_lobby_packet", 8, payload)
+			continue
+		elif ptype == 9:
+			# Multiplayer Territory Deal Response (Accept / Decline)
+			var parsed_dr = JSON.parse_string(payload.get_string_from_utf8())
+			if parsed_dr is Dictionary:
+				var ok_acc := bool(parsed_dr.get("accepted", false))
+				var deal_d: Dictionary = parsed_dr.get("deal", {})
+				if is_host and ok_acc and sim != null:
+					var res2: Dictionary = sim.call("cmd_execute_territory_deal", deal_d, true)
+					if bool(res2.get("ok", false)) and net != null and net.call("is_server_running"):
+						var snap_d2: PackedByteArray = sim.call("serialize_world_bytes")
+						if snap_d2.size() > 0:
+							net.call("broadcast_full_snapshot", snap_d2)
+					if net != null and net.has_method("broadcast_lobby_packet"):
+						var res_pkt := {"done": true, "ok": bool(res2.get("ok", false)), "message": str(res2.get("message", ""))}
+						net.call("broadcast_lobby_packet", 9, JSON.stringify(res_pkt).to_utf8_buffer())
+					territory_deal_resolved.emit(bool(res2.get("ok", false)), str(res2.get("message", "")))
+					state_updated.emit()
+				elif bool(parsed_dr.get("done", false)):
+					territory_deal_resolved.emit(bool(parsed_dr.get("ok", false)), str(parsed_dr.get("message", "")))
+				elif not ok_acc:
+					notification_received.emit("diplomacy", "Игрок отклонил предложение об обмене территориями.")
+					territory_deal_resolved.emit(false, "Предложение отклонено партнёром.")
+			continue
 
 		if sim == null:
 			continue
@@ -154,6 +203,57 @@ func broadcast_lobby_start(cfg: Dictionary) -> void:
 	if net == null or not net.has_method("broadcast_lobby_packet"):
 		return
 	net.call("broadcast_lobby_packet", 7, JSON.stringify(cfg).to_utf8_buffer())
+
+
+func propose_territory_deal(deal: Dictionary) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "message": "Симуляция не инициализирована."}
+	var target_cid := int(deal.get("target_id", 0))
+	var t_info: Dictionary = sim.call("get_country_info", target_cid)
+	var target_is_ai := bool(t_info.get("is_ai", true))
+	if is_multiplayer and not target_is_ai and net != null:
+		var raw := JSON.stringify(deal).to_utf8_buffer()
+		if is_host and net.has_method("broadcast_lobby_packet"):
+			net.call("broadcast_lobby_packet", 8, raw)
+		elif not is_host and net.has_method("send_lobby_packet_to_server"):
+			net.call("send_lobby_packet_to_server", 8, raw)
+		return {"ok": true, "pending_mp": true, "message": "Предложение отправлено игроку. Ожидание ответа..."}
+	if is_multiplayer and not is_host and net != null:
+		submit_command({"action": "execute_territory_deal", "deal": deal, "force_accept": false})
+		return {"ok": true, "pending_mp": true, "message": "Предложение отправлено хосту..."}
+	var res: Dictionary = sim.call("cmd_execute_territory_deal", deal, false)
+	if bool(res.get("ok", false)) and is_multiplayer and is_host and net != null and net.call("is_server_running"):
+		var snap: PackedByteArray = sim.call("serialize_world_bytes")
+		if snap.size() > 0:
+			net.call("broadcast_full_snapshot", snap)
+	territory_deal_resolved.emit(bool(res.get("ok", false)), str(res.get("message", "")))
+	state_updated.emit()
+	return res
+
+
+func respond_territory_deal(deal: Dictionary, accepted: bool) -> void:
+	if is_multiplayer and net != null:
+		var pkt := {"accepted": accepted, "deal": deal}
+		var raw := JSON.stringify(pkt).to_utf8_buffer()
+		if is_host:
+			if accepted and sim != null:
+				var res: Dictionary = sim.call("cmd_execute_territory_deal", deal, true)
+				if bool(res.get("ok", false)) and net.call("is_server_running"):
+					var snap: PackedByteArray = sim.call("serialize_world_bytes")
+					if snap.size() > 0:
+						net.call("broadcast_full_snapshot", snap)
+				if net.has_method("broadcast_lobby_packet"):
+					net.call("broadcast_lobby_packet", 9, JSON.stringify({"done": true, "ok": bool(res.get("ok", false)), "message": str(res.get("message", ""))}).to_utf8_buffer())
+				territory_deal_resolved.emit(bool(res.get("ok", false)), str(res.get("message", "")))
+				state_updated.emit()
+			elif net.has_method("broadcast_lobby_packet"):
+				net.call("broadcast_lobby_packet", 9, raw)
+		elif net.has_method("send_lobby_packet_to_server"):
+			net.call("send_lobby_packet_to_server", 9, raw)
+	elif accepted and sim != null:
+		var res2: Dictionary = sim.call("cmd_execute_territory_deal", deal, true)
+		territory_deal_resolved.emit(bool(res2.get("ok", false)), str(res2.get("message", "")))
+		state_updated.emit()
 
 
 func submit_command(cmd: Dictionary) -> void:
@@ -207,6 +307,34 @@ func execute_authoritative_command(cmd: Dictionary, _peer_id: int) -> void:
 			for uid in guids_raw:
 				guids.append(int(uid))
 			sim.call("cmd_move_units_group", cid, guids, float(cmd.get("x", 0.0)), float(cmd.get("y", 0.0)))
+		"stop_units":
+			var suids_raw: Array = cmd.get("unit_ids", [])
+			var suids := PackedInt32Array()
+			for uid in suids_raw:
+				suids.append(int(uid))
+			sim.call("cmd_stop_units", cid, suids)
+		"build_base":
+			sim.call("cmd_build_military_base", cid, float(cmd.get("x", 0.0)), float(cmd.get("y", 0.0)))
+		"upgrade_base":
+			sim.call("cmd_upgrade_military_base", cid, int(cmd.get("base_id", 0)))
+		"garrison_to_base":
+			var buids_raw: Array = cmd.get("unit_ids", [])
+			var buids := PackedInt32Array()
+			for uid in buids_raw:
+				buids.append(int(uid))
+			sim.call("cmd_garrison_units_to_base", cid, buids, int(cmd.get("base_id", 0)))
+		"deploy_from_base":
+			var duids_raw: Array = cmd.get("unit_ids", [])
+			var duids := PackedInt32Array()
+			for uid in duids_raw:
+				duids.append(int(uid))
+			sim.call("cmd_deploy_units_from_base", cid, int(cmd.get("base_id", 0)), duids,
+				float(cmd.get("tx", -1.0)), float(cmd.get("ty", -1.0)))
+		"un_propose":
+			sim.call("cmd_un_propose_resolution", cid, str(cmd.get("res_type", "")),
+				int(cmd.get("target_cid", 0)), int(cmd.get("secondary_cid", 0)))
+		"charter_action":
+			sim.call("cmd_alliance_charter_action", cid, str(cmd.get("charter_action", "")))
 		"nuke_strike":
 			var tx := float(cmd.get("x", 0.0))
 			var ty := float(cmd.get("y", 0.0))
@@ -230,4 +358,19 @@ func execute_authoritative_command(cmd: Dictionary, _peer_id: int) -> void:
 			sim.call("cmd_mobilize_citizens", cid, int(cmd.get("count", 0)))
 		"demobilize":
 			sim.call("cmd_demobilize_citizens", cid, int(cmd.get("count", 0)))
+		"sign_peace_treaty":
+			var pres: Dictionary = sim.call("cmd_sign_peace_treaty", cid, int(cmd.get("target_id", 0)), str(cmd.get("treaty_type", "keep_occupied")))
+			if bool(pres.get("ok", false)) and is_multiplayer and is_host and net != null and net.call("is_server_running"):
+				var snap_p: PackedByteArray = sim.call("serialize_world_bytes")
+				if snap_p.size() > 0:
+					net.call("broadcast_full_snapshot", snap_p)
+			if str(pres.get("message", "")) != "":
+				notification_received.emit("peace" if bool(pres.get("ok", false)) else "info_toast", str(pres.get("message", "")))
+		"execute_territory_deal":
+			var dres: Dictionary = sim.call("cmd_execute_territory_deal", cmd.get("deal", {}), bool(cmd.get("force_accept", false)))
+			if bool(dres.get("ok", false)) and is_multiplayer and is_host and net != null and net.call("is_server_running"):
+				var snap_td: PackedByteArray = sim.call("serialize_world_bytes")
+				if snap_td.size() > 0:
+					net.call("broadcast_full_snapshot", snap_td)
+			territory_deal_resolved.emit(bool(dres.get("ok", false)), str(dres.get("message", "")))
 	state_updated.emit()

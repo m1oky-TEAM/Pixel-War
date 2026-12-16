@@ -28,16 +28,18 @@ window/size/viewport_height=900
 window/size/mode=0
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
+window/dpi/allow_hidpi=true
 window/vsync/vsync_mode=2
 
 [gui]
 
 theme/custom="res://assets/ui/tactical_theme.tres"
+fonts/dynamic_fonts/use_oversampling=true
 
 [rendering]
 
 renderer/rendering_method="gl_compatibility"
 textures/canvas_textures/default_texture_filter=0
-2d/snap/snap_2d_transforms_to_pixel=true
-2d/snap/snap_2d_vertices_to_pixel=true
+2d/snap/snap_2d_transforms_to_pixel=false
+2d/snap/snap_2d_vertices_to_pixel=false
 environment/defaults/default_clear_color=Color(0.0431373, 0.0588235, 0.0862745, 1)

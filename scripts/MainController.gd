@@ -9,9 +9,20 @@ var custom_editor: CustomMapEditorUI
 var hud: TacticalHUD
 var country_action_dlg: CountryActionDialog
 var passport_dlg: CountryPassportDialog
+var war_analyzer_dlg: WarAnalyzerDialog
+var un_charter_dlg: UNCharterDialog
+var military_base_dlg: MilitaryBaseDialog
+var peace_treaty_dlg: PeaceTreatyDialog
+var territory_deal_dlg: TerritoryDealDialog
 
 
 func _ready() -> void:
+	# Apply crisp MSDF default UI font globally so fullscreen / 2K / 125% DPI stays razor-sharp
+	var proj_theme := ThemeDB.get_project_theme()
+	if proj_theme != null:
+		proj_theme.default_font = IconLibrary.get_mono_font(false)
+		proj_theme.set_font("bold_font", "RichTextLabel", IconLibrary.get_mono_font(true))
+
 	var world_root := get_node_or_null("WorldRoot")
 	if world_root == null:
 		world_root = Node2D.new()
@@ -57,7 +68,27 @@ func _ready() -> void:
 	passport_dlg.name = "CountryPassportDialog"
 	ui_layer.add_child(passport_dlg)
 
-	hud.bind_controllers(map_ctrl, passport_dlg, country_action_dlg)
+	war_analyzer_dlg = WarAnalyzerDialog.new()
+	war_analyzer_dlg.name = "WarAnalyzerDialog"
+	ui_layer.add_child(war_analyzer_dlg)
+
+	un_charter_dlg = UNCharterDialog.new()
+	un_charter_dlg.name = "UNCharterDialog"
+	ui_layer.add_child(un_charter_dlg)
+
+	military_base_dlg = MilitaryBaseDialog.new()
+	military_base_dlg.name = "MilitaryBaseDialog"
+	ui_layer.add_child(military_base_dlg)
+
+	peace_treaty_dlg = PeaceTreatyDialog.new()
+	peace_treaty_dlg.name = "PeaceTreatyDialog"
+	ui_layer.add_child(peace_treaty_dlg)
+
+	territory_deal_dlg = TerritoryDealDialog.new()
+	territory_deal_dlg.name = "TerritoryDealDialog"
+	ui_layer.add_child(territory_deal_dlg)
+
+	hud.bind_controllers(map_ctrl, passport_dlg, country_action_dlg, war_analyzer_dlg, un_charter_dlg, military_base_dlg, peace_treaty_dlg, territory_deal_dlg)
 
 	menu_lobby.start_modern_world.connect(_on_start_modern_world)
 	menu_lobby.start_custom_editor.connect(_on_start_custom_editor)
@@ -158,6 +189,10 @@ func _on_return_to_menu() -> void:
 	custom_editor.visible = false
 	country_action_dlg.visible = false
 	passport_dlg.visible = false
+	if peace_treaty_dlg != null:
+		peace_treaty_dlg.visible = false
+	if territory_deal_dlg != null:
+		territory_deal_dlg.close_dialog()
 	city_overlay.visible = false
 	map_ctrl.visible = false
 	menu_lobby.visible = true

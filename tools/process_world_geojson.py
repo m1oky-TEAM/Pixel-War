@@ -159,11 +159,14 @@ def normalize_continent(ne_cont: str, iso: str) -> str:
 def pick_russian_city_name(en_name: str, alt_names_str: str) -> str:
     if en_name in CURATED_CITY_RU:
         return CURATED_CITY_RU[en_name]
-    if alt_names_str:
-        cands = [a.strip() for a in alt_names_str.split(",") if PURE_RU_RE.match(a.strip())]
-        if cands:
-            cands.sort(key=lambda s: (len(s), s))
-            return cands[0]
+    try:
+        from fix_city_names_ru import pick_best_russian_name
+        return pick_best_russian_name(en_name, alt_names_str)
+    except Exception:
+        if alt_names_str:
+            cands = [a.strip() for a in alt_names_str.split(",") if PURE_RU_RE.match(a.strip())]
+            if cands:
+                return cands[0]
     return en_name
 
 

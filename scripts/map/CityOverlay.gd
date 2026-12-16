@@ -289,23 +289,34 @@ func _draw() -> void:
 		var dot_r := 5.5 if is_cap else (3.8 if is_adm1 else 3.0)
 		var tw := float(lbl.length()) * float(fs) * 0.62
 		var th := float(fs) * 1.15
-		var text_x := spos.x + dot_r + 5.0
-		var text_y := spos.y - th * 0.5
-		var full_rect := Rect2(spos.x - dot_r, minf(spos.y - dot_r, text_y), dot_r * 2.0 + 5.0 + tw, maxf(dot_r * 2.0, th))
+		var has_city_art := (is_cap and z >= 2.60) or (_city_pop[idx] >= 1500000 and z >= 2.60)
+		var text_x: float
+		var text_y: float
+		var full_rect: Rect2
+		if has_city_art:
+			var y_off := (11.0 if is_cap else 9.0) + clampf((z - 2.60) * 1.8, 0.0, 7.0)
+			text_x = spos.x - tw * 0.5
+			text_y = spos.y + y_off
+			full_rect = Rect2(text_x, text_y, tw, th)
+		else:
+			text_x = spos.x + dot_r + 5.0
+			text_y = spos.y - th * 0.5
+			full_rect = Rect2(spos.x - dot_r, minf(spos.y - dot_r, text_y), dot_r * 2.0 + 5.0 + tw, maxf(dot_r * 2.0, th))
 
 		if not _try_reserve_rect(full_rect, placed_rects, 4.0):
 			return false
 		fast_grid[gkey] = true
 
-		if is_cap and _icon_capital != null:
-			draw_texture_rect(_icon_capital, Rect2(spos - Vector2(7.0, 7.0), Vector2(14.0, 14.0)), false, Color(1, 1, 1, alpha))
-		else:
-			var dcol := Color(0.98, 0.86, 0.34, alpha) if (is_cap or is_adm1) else Color(0.88, 0.94, 1.0, alpha)
-			draw_circle(spos, dot_r + 1.2, Color(0.04, 0.06, 0.10, alpha * 0.95))
-			draw_circle(spos, dot_r * 0.72, dcol)
+		if not has_city_art:
+			if is_cap and _icon_capital != null:
+				draw_texture_rect(_icon_capital, Rect2(spos - Vector2(7.0, 7.0), Vector2(14.0, 14.0)), false, Color(1, 1, 1, alpha))
+			else:
+				var dcol := Color(0.98, 0.86, 0.34, alpha) if (is_cap or is_adm1) else Color(0.88, 0.94, 1.0, alpha)
+				draw_circle(spos, dot_r + 1.2, Color(0.04, 0.06, 0.10, alpha * 0.95))
+				draw_circle(spos, dot_r * 0.72, dcol)
 
 		var font_use := _font_bold if is_cap else _font_reg
-		var baseline := Vector2(text_x, spos.y + th * 0.30)
+		var baseline := Vector2(text_x, text_y + th * 0.80)
 		var out_col := Color(0.03, 0.05, 0.09, alpha * 0.95)
 		var txt_col := Color(1.0, 0.96, 0.76, alpha) if is_cap else (Color(0.95, 0.97, 1.0, alpha) if is_adm1 else Color(0.86, 0.92, 0.98, alpha))
 		draw_string_outline(font_use, baseline, lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 3, out_col)
