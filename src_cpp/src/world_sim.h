@@ -574,7 +574,9 @@ public:
     ~PixelWarSim() override = default;
 
     bool is_initialized() const { return initialized; }
-    void set_human_country(int32_t cid) { human_country_id = cid; palette_dirty = true; }
+    void set_human_country(int32_t cid);
+    void set_human_countries(const PackedInt32Array &cids);
+    void set_random_seed(int32_t seed);
     int32_t get_human_country() const { return human_country_id; }
     void set_difficulty(int32_t diff);
 

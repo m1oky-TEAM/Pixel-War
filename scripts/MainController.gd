@@ -124,7 +124,17 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 	if not loaded:
 		return
 
-	GameBridge.sim.call("set_human_country", country_id)
+	if GameBridge.is_multiplayer:
+		GameBridge.mp_in_match = true
+		if GameBridge.sim.has_method("set_random_seed"):
+			GameBridge.sim.call("set_random_seed", GameBridge.mp_random_seed)
+		GameBridge.sim.call("set_human_country", country_id)
+		if GameBridge.sim.has_method("set_human_countries"):
+			GameBridge.sim.call("set_human_countries", GameBridge.get_all_human_country_ids())
+	else:
+		GameBridge.mp_in_match = false
+		GameBridge.sim.call("set_human_country", country_id)
+
 	map_ctrl.visible = true
 	city_overlay.visible = true
 	map_ctrl.bind_world_from_sim("res://data/world_map/terrain.png", true)
@@ -181,10 +191,7 @@ func _on_launch_custom_game(country_id: int) -> void:
 
 func _on_return_to_menu() -> void:
 	GameBridge.game_speed = 0
-	if GameBridge.net:
-		GameBridge.net.call("disconnect_all")
-	if GameBridge.radmin:
-		GameBridge.radmin.call("stop_beacon_host")
+	GameBridge.reset_multiplayer_session()
 	hud.visible = false
 	custom_editor.visible = false
 	country_action_dlg.visible = false

@@ -296,6 +296,8 @@ PixelWarSim::PixelWarSim() = default;
 void PixelWarSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("is_initialized"), &PixelWarSim::is_initialized);
     ClassDB::bind_method(D_METHOD("set_human_country", "cid"), &PixelWarSim::set_human_country);
+    ClassDB::bind_method(D_METHOD("set_human_countries", "cids"), &PixelWarSim::set_human_countries);
+    ClassDB::bind_method(D_METHOD("set_random_seed", "seed"), &PixelWarSim::set_random_seed);
     ClassDB::bind_method(D_METHOD("get_human_country"), &PixelWarSim::get_human_country);
     ClassDB::bind_method(D_METHOD("set_difficulty", "diff"), &PixelWarSim::set_difficulty);
 
@@ -435,6 +437,30 @@ void PixelWarSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("deserialize_world_bytes", "compressed"), &PixelWarSim::deserialize_world_bytes);
     ClassDB::bind_method(D_METHOD("save_world_to_file", "path"), &PixelWarSim::save_world_to_file);
     ClassDB::bind_method(D_METHOD("load_world_from_file", "path"), &PixelWarSim::load_world_from_file);
+}
+
+void PixelWarSim::set_human_country(int32_t cid) {
+    human_country_id = cid;
+    if (countries.count(cid)) {
+        countries[cid].is_ai = false;
+    }
+    palette_dirty = true;
+}
+
+void PixelWarSim::set_human_countries(const PackedInt32Array &cids) {
+    std::unordered_set<int32_t> hum_set;
+    for (int i = 0; i < cids.size(); ++i) {
+        if (cids[i] > 0) hum_set.insert(cids[i]);
+    }
+    if (human_country_id > 0) hum_set.insert(human_country_id);
+    for (auto &ckv : countries) {
+        ckv.second.is_ai = (hum_set.find(ckv.first) == hum_set.end());
+    }
+    palette_dirty = true;
+}
+
+void PixelWarSim::set_random_seed(int32_t seed) {
+    rng.seed(static_cast<uint32_t>(seed));
 }
 
 void PixelWarSim::set_difficulty(int32_t diff) {
@@ -8417,6 +8443,56 @@ PackedByteArray PixelWarSim::pop_network_delta() {
         w.write_pod(mb.total_build_days);
     }
 
+    // Co-op / MP Extended Delta (PWSV v6+): unit targets/org, construction queue, country resources/research, lasso orders
+    w.write_pod(static_cast<uint32_t>(units.size()));
+    for (const auto &ukv : units) {
+        const auto &u = ukv.second;
+        w.write_pod(u.id);
+        w.write_pod(u.target_x);
+        w.write_pod(u.target_y);
+        w.write_pod(u.org);
+        w.write_pod(u.lasso_order_id);
+    }
+    w.write_pod(next_construction_id);
+    w.write_pod(static_cast<uint32_t>(construction_queue.size()));
+    for (const auto &ord : construction_queue) {
+        w.write_pod(ord.id);
+        w.write_pod(ord.country_id);
+        w.write_pod(ord.region_id);
+        w.write_str(ord.building_type);
+        w.write_pod(ord.count);
+        w.write_pod(ord.days_left);
+        w.write_pod(ord.total_days);
+    }
+    w.write_pod(static_cast<uint32_t>(countries.size()));
+    for (const auto &ckv : countries) {
+        const auto &c = ckv.second;
+        w.write_pod(c.id);
+        w.write_pod(c.res_oil);
+        w.write_pod(c.res_steel);
+        w.write_pod(c.res_tungsten);
+        w.write_pod(c.res_uranium);
+        w.write_pod(c.res_food);
+        w.write_pod(c.res_power);
+        w.write_pod(c.political_power);
+        w.write_pod(c.daily_income);
+        w.write_str(c.active_research_id);
+        w.write_pod(c.research_progress);
+        w.write_str_vec(c.completed_techs);
+        w.write_pod(c.alliance_id);
+        w.write_pod(c.overlord_id);
+    }
+    w.write_pod(static_cast<uint32_t>(lasso_orders.size()));
+    for (const auto &lkv : lasso_orders) {
+        const auto &o = lkv.second;
+        w.write_pod(o.id);
+        w.write_pod(o.country_id);
+        w.write_pod(o.arrow_mode);
+        w.write_pod(o.active);
+        w.write_f32_vec(o.poly_x);
+        w.write_f32_vec(o.poly_y);
+    }
+
     return zstd_compress_framed(w.buf.data(), w.buf.size());
 }
 
@@ -8555,6 +8631,93 @@ void PixelWarSim::apply_network_delta(const PackedByteArray &bytes) {
                 mb.build_days_left = r.read_pod<int32_t>();
                 mb.total_build_days = r.read_pod<int32_t>();
                 military_bases[mb.id] = std::move(mb);
+            }
+        }
+    }
+    // Co-op / MP Extended Delta (PWSV v6+)
+    if (r.ok && r.pos + 4 <= r.size) {
+        uint32_t utcnt = r.read_pod<uint32_t>();
+        for (uint32_t i = 0; i < utcnt && r.ok; ++i) {
+            int32_t uid = r.read_pod<int32_t>();
+            float tx = r.read_pod<float>();
+            float ty = r.read_pod<float>();
+            float org = r.read_pod<float>();
+            int32_t lid = r.read_pod<int32_t>();
+            if (units.count(uid)) {
+                units[uid].target_x = tx;
+                units[uid].target_y = ty;
+                units[uid].org = org;
+                units[uid].lasso_order_id = lid;
+            }
+        }
+    }
+    if (r.ok && r.pos + 8 <= r.size) {
+        next_construction_id = r.read_pod<int32_t>();
+        uint32_t cqcnt = r.read_pod<uint32_t>();
+        if (r.ok && cqcnt < 4096) {
+            construction_queue.clear();
+            for (uint32_t i = 0; i < cqcnt && r.ok; ++i) {
+                ConstructionOrder ord;
+                ord.id = r.read_pod<int32_t>();
+                ord.country_id = r.read_pod<int32_t>();
+                ord.region_id = r.read_pod<int32_t>();
+                ord.building_type = r.read_str();
+                ord.count = r.read_pod<int32_t>();
+                ord.days_left = r.read_pod<int32_t>();
+                ord.total_days = r.read_pod<int32_t>();
+                construction_queue.push_back(std::move(ord));
+            }
+        }
+    }
+    if (r.ok && r.pos + 4 <= r.size) {
+        uint32_t cecnt = r.read_pod<uint32_t>();
+        for (uint32_t i = 0; i < cecnt && r.ok; ++i) {
+            int32_t cid = r.read_pod<int32_t>();
+            double oil = r.read_pod<double>();
+            double steel = r.read_pod<double>();
+            double tung = r.read_pod<double>();
+            double uran = r.read_pod<double>();
+            double food = r.read_pod<double>();
+            double pwr = r.read_pod<double>();
+            double pp = r.read_pod<double>();
+            double dinc = r.read_pod<double>();
+            std::string arid = r.read_str();
+            double rprog = r.read_pod<double>();
+            auto ctechs = r.read_str_vec();
+            int32_t al_id = r.read_pod<int32_t>();
+            int32_t ov_id = r.read_pod<int32_t>();
+            if (countries.count(cid)) {
+                auto &c = countries[cid];
+                c.res_oil = oil;
+                c.res_steel = steel;
+                c.res_tungsten = tung;
+                c.res_uranium = uran;
+                c.res_food = food;
+                c.res_power = pwr;
+                c.political_power = pp;
+                c.daily_income = dinc;
+                c.active_research_id = std::move(arid);
+                c.research_progress = rprog;
+                c.completed_techs = std::move(ctechs);
+                if (c.alliance_id != al_id || c.overlord_id != ov_id) palette_dirty = true;
+                c.alliance_id = al_id;
+                c.overlord_id = ov_id;
+            }
+        }
+    }
+    if (r.ok && r.pos + 4 <= r.size) {
+        uint32_t lcnt = r.read_pod<uint32_t>();
+        if (r.ok && lcnt < 1024) {
+            lasso_orders.clear();
+            for (uint32_t i = 0; i < lcnt && r.ok; ++i) {
+                LassoOrder o;
+                o.id = r.read_pod<int32_t>();
+                o.country_id = r.read_pod<int32_t>();
+                o.arrow_mode = r.read_pod<bool>();
+                o.active = r.read_pod<bool>();
+                o.poly_x = r.read_f32_vec();
+                o.poly_y = r.read_f32_vec();
+                lasso_orders[o.id] = std::move(o);
             }
         }
     }

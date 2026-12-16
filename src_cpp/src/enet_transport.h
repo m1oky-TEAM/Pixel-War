@@ -32,6 +32,7 @@ private:
     _ENetPeer *server_peer = nullptr;
     bool hosting = false;
     bool connected = false;
+    bool connecting = false;
     int next_peer_id = 1;
     std::string status_text = "Offline";
 
@@ -51,6 +52,7 @@ public:
 
     bool start_server(const String &bind_ip, int port, int max_clients);
     bool connect_to_host(const String &host_ip, int port);
+    void disconnect_peer(int peer_id, int reason_code = 0);
     void disconnect_all();
     void poll_network();
 
@@ -59,15 +61,24 @@ public:
     void send_full_snapshot_to_peer(int peer_id, const PackedByteArray &snapshot_bytes);
     void broadcast_full_snapshot(const PackedByteArray &snapshot_bytes);
     void request_full_snapshot();
+
     void send_lobby_packet_to_server(int pkt_type, const PackedByteArray &payload);
     void broadcast_lobby_packet(int pkt_type, const PackedByteArray &payload);
     void send_lobby_packet_to_peer(int peer_id, int pkt_type, const PackedByteArray &payload);
+
+    // Low-latency unreliable channel (Ch 3) for live co-op cursor & selection box sync
+    void send_unreliable_to_server(int pkt_type, const PackedByteArray &payload);
+    void broadcast_unreliable(int pkt_type, const PackedByteArray &payload, int exclude_peer_id = -1);
+    void send_unreliable_to_peer(int peer_id, int pkt_type, const PackedByteArray &payload);
+
     Array pop_received_packets();
 
     bool is_server_running() const { return hosting && host != nullptr; }
     bool is_client_connected() const { return !hosting && connected && server_peer != nullptr; }
+    bool is_client_connecting() const { return !hosting && connecting && !connected && server_peer != nullptr; }
     int get_peer_count() const { return static_cast<int>(peers_by_id.size()); }
     int get_ping_ms() const;
+    int get_peer_ping_ms(int peer_id) const;
     Array get_connected_peers() const;
     String get_connection_status() const { return String::utf8(status_text.c_str()); }
 };

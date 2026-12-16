@@ -11,6 +11,8 @@
 
 namespace godot {
 
+static constexpr size_t PW_ENET_CHANNELS = 4; // Ch 0: reliable lobby/cmd, Ch 1: delta, Ch 2: snapshot, Ch 3: unreliable cursors
+
 bool PixelWarNet::enet_global_init = false;
 
 PixelWarNet::PixelWarNet() {
@@ -28,6 +30,7 @@ PixelWarNet::~PixelWarNet() {
 void PixelWarNet::_bind_methods() {
     ClassDB::bind_method(D_METHOD("start_server", "bind_ip", "port", "max_clients"), &PixelWarNet::start_server);
     ClassDB::bind_method(D_METHOD("connect_to_host", "host_ip", "port"), &PixelWarNet::connect_to_host);
+    ClassDB::bind_method(D_METHOD("disconnect_peer", "peer_id", "reason_code"), &PixelWarNet::disconnect_peer, DEFVAL(0));
     ClassDB::bind_method(D_METHOD("disconnect_all"), &PixelWarNet::disconnect_all);
     ClassDB::bind_method(D_METHOD("poll_network"), &PixelWarNet::poll_network);
     ClassDB::bind_method(D_METHOD("send_command_to_server", "payload"), &PixelWarNet::send_command_to_server);
@@ -42,11 +45,19 @@ void PixelWarNet::_bind_methods() {
                          &PixelWarNet::broadcast_lobby_packet);
     ClassDB::bind_method(D_METHOD("send_lobby_packet_to_peer", "peer_id", "pkt_type", "payload"),
                          &PixelWarNet::send_lobby_packet_to_peer);
+    ClassDB::bind_method(D_METHOD("send_unreliable_to_server", "pkt_type", "payload"),
+                         &PixelWarNet::send_unreliable_to_server);
+    ClassDB::bind_method(D_METHOD("broadcast_unreliable", "pkt_type", "payload", "exclude_peer_id"),
+                         &PixelWarNet::broadcast_unreliable, DEFVAL(-1));
+    ClassDB::bind_method(D_METHOD("send_unreliable_to_peer", "peer_id", "pkt_type", "payload"),
+                         &PixelWarNet::send_unreliable_to_peer);
     ClassDB::bind_method(D_METHOD("pop_received_packets"), &PixelWarNet::pop_received_packets);
     ClassDB::bind_method(D_METHOD("is_server_running"), &PixelWarNet::is_server_running);
     ClassDB::bind_method(D_METHOD("is_client_connected"), &PixelWarNet::is_client_connected);
+    ClassDB::bind_method(D_METHOD("is_client_connecting"), &PixelWarNet::is_client_connecting);
     ClassDB::bind_method(D_METHOD("get_peer_count"), &PixelWarNet::get_peer_count);
     ClassDB::bind_method(D_METHOD("get_ping_ms"), &PixelWarNet::get_ping_ms);
+    ClassDB::bind_method(D_METHOD("get_peer_ping_ms", "peer_id"), &PixelWarNet::get_peer_ping_ms);
     ClassDB::bind_method(D_METHOD("get_connected_peers"), &PixelWarNet::get_connected_peers);
     ClassDB::bind_method(D_METHOD("get_connection_status"), &PixelWarNet::get_connection_status);
 }
@@ -66,16 +77,17 @@ bool PixelWarNet::start_server(const String &bind_ip, int port, int max_clients)
     }
     address.port = static_cast<enet_uint16>(port);
 
-    host = enet_host_create(&address, static_cast<size_t>(max_clients > 0 ? max_clients : 16), 3, 0, 0);
+    host = enet_host_create(&address, static_cast<size_t>(max_clients > 0 ? max_clients : 16), PW_ENET_CHANNELS, 0, 0);
     if (!host) {
-        status_text = "Failed to bind ENet server port " + std::to_string(port);
+        status_text = "Failed to bind server port";
         return false;
     }
     enet_host_compress_with_range_coder(host);
     hosting = true;
     connected = true;
+    connecting = false;
     next_peer_id = 1;
-    status_text = "Host listening on UDP " + std::to_string(port);
+    status_text = "Hosting";
     return true;
 }
 
@@ -83,9 +95,9 @@ bool PixelWarNet::connect_to_host(const String &host_ip, int port) {
     disconnect_all();
     if (!enet_global_init) return false;
 
-    host = enet_host_create(nullptr, 1, 3, 0, 0);
+    host = enet_host_create(nullptr, 1, PW_ENET_CHANNELS, 0, 0);
     if (!host) {
-        status_text = "Failed to create ENet client";
+        status_text = "Failed to create client";
         return false;
     }
     enet_host_compress_with_range_coder(host);
@@ -95,23 +107,38 @@ bool PixelWarNet::connect_to_host(const String &host_ip, int port) {
     if (enet_address_set_host(&address, ip_utf8.c_str()) != 0) {
         enet_host_destroy(host);
         host = nullptr;
-        status_text = "Invalid host IP: " + ip_utf8;
+        status_text = "Invalid host IP";
         return false;
     }
     address.port = static_cast<enet_uint16>(port);
 
-    server_peer = enet_host_connect(host, &address, 3, 0);
+    server_peer = enet_host_connect(host, &address, PW_ENET_CHANNELS, 0);
     if (!server_peer) {
         enet_host_destroy(host);
         host = nullptr;
-        status_text = "Failed to initiate ENet connect";
+        status_text = "Failed to initiate connect";
         return false;
     }
-    enet_peer_timeout(server_peer, 32, 8000, 30000);
+    // Faster handshake detection while still tolerant of brief VPN jitter
+    enet_peer_timeout(server_peer, 16, 4000, 12000);
+    enet_peer_ping_interval(server_peer, 500);
+    enet_host_flush(host); // Immediately transmit ENet SYN packet without waiting for next tick!
+
     hosting = false;
     connected = false;
-    status_text = "Connecting to " + ip_utf8 + ":" + std::to_string(port) + "...";
+    connecting = true;
+    status_text = "Connecting";
     return true;
+}
+
+void PixelWarNet::disconnect_peer(int peer_id, int reason_code) {
+    if (!hosting || !host) return;
+    auto it = peers_by_id.find(peer_id);
+    if (it != peers_by_id.end() && it->second) {
+        enet_host_flush(host); // Flush any pending reject/kick message first!
+        enet_peer_disconnect_later(it->second, static_cast<enet_uint32>(reason_code));
+        enet_host_flush(host);
+    }
 }
 
 void PixelWarNet::disconnect_all() {
@@ -132,6 +159,7 @@ void PixelWarNet::disconnect_all() {
     incoming_queue.clear();
     hosting = false;
     connected = false;
+    connecting = false;
     status_text = "Offline";
 }
 
@@ -214,10 +242,31 @@ void PixelWarNet::send_lobby_packet_to_peer(int peer_id, int pkt_type, const Pac
     }
 }
 
+void PixelWarNet::send_unreliable_to_server(int pkt_type, const PackedByteArray &payload) {
+    if (!hosting && connected && server_peer) {
+        send_packet_to_peer(server_peer, static_cast<uint8_t>(pkt_type), payload, 3, false);
+    }
+}
+
+void PixelWarNet::broadcast_unreliable(int pkt_type, const PackedByteArray &payload, int exclude_peer_id) {
+    if (!hosting || !host) return;
+    for (auto &kv : peers_by_id) {
+        if (kv.first == exclude_peer_id) continue;
+        send_packet_to_peer(kv.second, static_cast<uint8_t>(pkt_type), payload, 3, false);
+    }
+}
+
+void PixelWarNet::send_unreliable_to_peer(int peer_id, int pkt_type, const PackedByteArray &payload) {
+    auto it = peers_by_id.find(peer_id);
+    if (it != peers_by_id.end()) {
+        send_packet_to_peer(it->second, static_cast<uint8_t>(pkt_type), payload, 3, false);
+    }
+}
+
 void PixelWarNet::poll_network() {
     if (!host) return;
     ENetEvent event{};
-    int budget = 64;
+    int budget = 128;
     while (budget-- > 0 && enet_host_service(host, &event, 0) > 0) {
         switch (event.type) {
             case ENET_EVENT_TYPE_CONNECT: {
@@ -225,14 +274,16 @@ void PixelWarNet::poll_network() {
                     int pid = next_peer_id++;
                     peers_by_id[pid] = event.peer;
                     ids_by_peer[event.peer] = pid;
-                    // Notify GDScript lobby & GameBridge of connected peer
+                    enet_peer_timeout(event.peer, 24, 6000, 20000);
+                    enet_peer_ping_interval(event.peer, 500);
                     QueuedNetPacket q_conn;
                     q_conn.peer_id = pid;
                     q_conn.type = 10; // PEER_CONNECTED
                     incoming_queue.push_back(std::move(q_conn));
-                    status_text = "Host active (" + std::to_string(peers_by_id.size()) + " peer(s))";
+                    status_text = "Hosting (" + std::to_string(peers_by_id.size()) + ")";
                 } else {
                     connected = true;
+                    connecting = false;
                     status_text = "Connected";
                     QueuedNetPacket q_conn;
                     q_conn.peer_id = 0;
@@ -268,15 +319,16 @@ void PixelWarNet::poll_network() {
                         q_disc.type = 11; // PEER_DISCONNECTED
                         incoming_queue.push_back(std::move(q_disc));
                     }
-                    status_text = "Host active (" + std::to_string(peers_by_id.size()) + " peer(s))";
+                    status_text = "Hosting (" + std::to_string(peers_by_id.size()) + ")";
                 } else {
                     connected = false;
+                    connecting = false;
                     server_peer = nullptr;
                     QueuedNetPacket q_disc;
                     q_disc.peer_id = 0;
                     q_disc.type = 11; // DISCONNECTED_FROM_HOST
                     incoming_queue.push_back(std::move(q_disc));
-                    status_text = "Disconnected from host";
+                    status_text = "Disconnected";
                 }
                 break;
             }
@@ -313,6 +365,15 @@ int PixelWarNet::get_ping_ms() const {
         int sum = 0;
         for (const auto &kv : peers_by_id) sum += static_cast<int>(kv.second->roundTripTime);
         return sum / static_cast<int>(peers_by_id.size());
+    }
+    return 0;
+}
+
+int PixelWarNet::get_peer_ping_ms(int peer_id) const {
+    if (peer_id == 0) return 0;
+    auto it = peers_by_id.find(peer_id);
+    if (it != peers_by_id.end() && it->second) {
+        return static_cast<int>(it->second->roundTripTime);
     }
     return 0;
 }

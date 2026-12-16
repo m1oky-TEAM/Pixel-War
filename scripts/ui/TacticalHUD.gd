@@ -39,6 +39,12 @@ var _wars_lbl: Label
 var _date_lbl: Label
 var _ping_box: HBoxContainer
 var _ping_lbl: Label
+var _coop_btn: Button
+var _coop_panel: PanelContainer
+var _coop_members_box: VBoxContainer
+var _inmatch_coop_modal: Control
+var _inmatch_coop_msg: Label
+var _inmatch_coop_req: Dictionary = {}
 var _speed_btns: Array[Button] = []
 
 # Left icon rail + Tween slide-out drawer
@@ -179,9 +185,14 @@ func _ready() -> void:
 	offset_right = 0.0
 	offset_bottom = 0.0
 	_build_ui()
+	_build_coop_management_ui()
 	GameBridge.state_updated.connect(refresh_hud)
 	GameBridge.event_received.connect(_on_structured_event)
 	GameBridge.notification_received.connect(_on_legacy_notification)
+	GameBridge.mp_speed_changed.connect(_on_mp_speed_changed)
+	GameBridge.mp_roster_changed.connect(_refresh_coop_members_panel)
+	GameBridge.coop_request_received.connect(_on_inmatch_coop_request)
+	GameBridge.coop_access_revoked.connect(_on_inmatch_coop_revoked)
 
 
 func bind_controllers(ctrl: WorldMapController, pdlg: CountryPassportDialog, adlg: CountryActionDialog = null,
@@ -381,6 +392,20 @@ func _build_ui() -> void:
 	_ping_lbl = m_pg[1]
 	_ping_box.visible = false
 
+	_coop_btn = Button.new()
+	_coop_btn.text = "Участники"
+	_coop_btn.icon = IconLibrary.get_icon("users")
+	_coop_btn.tooltip_text = "Участники совместного управления страной (лидер может отозвать доступ)"
+	_coop_btn.visible = false
+	_coop_btn.custom_minimum_size = Vector2(106, 28)
+	_coop_btn.pressed.connect(func():
+		_coop_panel.visible = not _coop_panel.visible
+		if _coop_panel.visible:
+			_refresh_coop_members_panel()
+		AudioSynth.play_click()
+	)
+	tb.add_child(_coop_btn)
+
 	_date_lbl = Label.new()
 	_date_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
 	_date_lbl.add_theme_font_size_override("font_size", 13)
@@ -401,7 +426,7 @@ func _build_ui() -> void:
 		sb.custom_minimum_size = Vector2(30, 28)
 		var spd_idx := i
 		sb.pressed.connect(func():
-			GameBridge.game_speed = spd_idx
+			GameBridge.set_mp_game_speed(spd_idx)
 			_update_speed_buttons()
 			AudioSynth.play_click()
 		)
@@ -2504,7 +2529,12 @@ func refresh_hud() -> void:
 			str(c.get("flag_emblem", "none")), 48, 32, iso
 		)
 
-	_country_name_lbl.text = str(c.get("name", ""))
+	_country_name_lbl.text = ("%s — %s" % [GameBridge.player_nickname, str(c.get("name", ""))]) if GameBridge.is_multiplayer else str(c.get("name", ""))
+	if _coop_btn != null:
+		_coop_btn.visible = GameBridge.is_multiplayer
+		if GameBridge.is_multiplayer:
+			var mcnt := maxi(1, GameBridge.get_country_players(cid).size())
+			_coop_btn.text = "Страна (%d)" % mcnt
 
 	# 1. Казна (+доход/д) + detailed resource tooltip
 	var inc := float(c.get("daily_income", 0.0))
@@ -3381,7 +3411,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	match k.keycode:
 		KEY_SPACE:
-			GameBridge.game_speed = 0 if GameBridge.game_speed > 0 else 1
+			GameBridge.set_mp_game_speed(0 if GameBridge.game_speed > 0 else 1)
 			_update_speed_buttons()
 		KEY_ESCAPE:
 			if _lasso_panel != null and _lasso_panel.visible:
@@ -3450,3 +3480,160 @@ func _on_territory_deal_requested(target_cid: int) -> void:
 func _on_incoming_territory_deal(deal: Dictionary, _from_peer_id: int) -> void:
 	if territory_deal_dlg != null:
 		territory_deal_dlg.open_incoming_proposal(deal)
+
+
+func _build_coop_management_ui() -> void:
+	_coop_panel = PanelContainer.new()
+	_coop_panel.visible = false
+	_coop_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	_coop_panel.offset_left = -360
+	_coop_panel.offset_right = -14
+	_coop_panel.offset_top = 56
+	_coop_panel.offset_bottom = 290
+	_coop_panel.add_theme_stylebox_override("panel", _make_compact_style(Color(0.052, 0.072, 0.112, 0.97), Color(0.26, 0.48, 0.78, 1.0), 12, 12.0, 10.0))
+	add_child(_coop_panel)
+
+	var cvb := VBoxContainer.new()
+	cvb.add_theme_constant_override("separation", 8)
+	_coop_panel.add_child(cvb)
+
+	var ch := HBoxContainer.new()
+	cvb.add_child(ch)
+	var ct := Label.new()
+	ct.text = "УЧАСТНИКИ УПРАВЛЕНИЯ СТРАНОЙ"
+	ct.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ct.add_theme_font_override("font", IconLibrary.get_mono_font(true))
+	ct.add_theme_font_size_override("font_size", 11)
+	ct.add_theme_color_override("font_color", Color(0.46, 0.84, 1.0))
+	ch.add_child(ct)
+	var cclose := Button.new()
+	cclose.icon = IconLibrary.get_icon("close")
+	cclose.pressed.connect(func(): _coop_panel.visible = false)
+	ch.add_child(cclose)
+
+	_coop_members_box = VBoxContainer.new()
+	_coop_members_box.add_theme_constant_override("separation", 6)
+	cvb.add_child(_coop_members_box)
+
+	_inmatch_coop_modal = PanelContainer.new()
+	_inmatch_coop_modal.visible = false
+	_inmatch_coop_modal.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	_inmatch_coop_modal.offset_left = -220
+	_inmatch_coop_modal.offset_right = 220
+	_inmatch_coop_modal.offset_top = -95
+	_inmatch_coop_modal.offset_bottom = 95
+	_inmatch_coop_modal.add_theme_stylebox_override("panel", _make_compact_style(Color(0.052, 0.076, 0.122, 0.98), Color(0.30, 0.62, 0.96, 1.0), 14, 16.0, 14.0))
+	add_child(_inmatch_coop_modal)
+
+	var mvb := VBoxContainer.new()
+	mvb.add_theme_constant_override("separation", 10)
+	_inmatch_coop_modal.add_child(mvb)
+	var mh := Label.new()
+	mh.text = "ЗАПРОС НА СОВМЕСТНУЮ ИГРУ"
+	mh.add_theme_font_override("font", IconLibrary.get_mono_font(true))
+	mh.add_theme_font_size_override("font_size", 13)
+	mh.add_theme_color_override("font_color", Color(0.46, 0.84, 1.0))
+	mvb.add_child(mh)
+	_inmatch_coop_msg = Label.new()
+	_inmatch_coop_msg.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_inmatch_coop_msg.add_theme_font_size_override("font_size", 13)
+	mvb.add_child(_inmatch_coop_msg)
+	var mrow := HBoxContainer.new()
+	mrow.add_theme_constant_override("separation", 10)
+	mvb.add_child(mrow)
+	var mdec := Button.new()
+	mdec.text = "Отклонить"
+	mdec.icon = IconLibrary.get_icon("close")
+	mdec.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mdec.custom_minimum_size = Vector2(0, 38)
+	mdec.pressed.connect(func():
+		_inmatch_coop_modal.visible = false
+		GameBridge.respond_coop_request(
+			int(_inmatch_coop_req.get("requester_peer_id", -1)),
+			int(_inmatch_coop_req.get("country_id", 0)),
+			false,
+			str(_inmatch_coop_req.get("country_name", ""))
+		)
+		AudioSynth.play_diplo_reject()
+	)
+	mrow.add_child(mdec)
+	var macc := Button.new()
+	macc.text = "Принять"
+	macc.icon = IconLibrary.get_icon("check")
+	macc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	macc.custom_minimum_size = Vector2(0, 38)
+	_style_btn(macc, Color(0.08, 0.36, 0.22, 0.98), Color(0.11, 0.48, 0.30, 1.0), Color(0.24, 0.82, 0.52, 1.0))
+	macc.pressed.connect(func():
+		_inmatch_coop_modal.visible = false
+		GameBridge.respond_coop_request(
+			int(_inmatch_coop_req.get("requester_peer_id", -1)),
+			int(_inmatch_coop_req.get("country_id", 0)),
+			true,
+			str(_inmatch_coop_req.get("country_name", ""))
+		)
+		AudioSynth.play_alliance()
+	)
+	mrow.add_child(macc)
+
+
+func _refresh_coop_members_panel() -> void:
+	if _coop_members_box == null:
+		return
+	for ch in _coop_members_box.get_children():
+		_coop_members_box.remove_child(ch)
+		ch.queue_free()
+	var plist := GameBridge.get_country_players(GameBridge.player_country_id)
+	var am_leader := GameBridge.is_country_leader(GameBridge.player_country_id)
+	if plist.is_empty():
+		var el := Label.new()
+		el.text = "Вы не привязаны к управлению страной."
+		el.add_theme_font_size_override("font_size", 11)
+		_coop_members_box.add_child(el)
+		return
+	for p in plist:
+		var pid := int(p.get("id", 0))
+		var role_ru := "Лидер" if str(p.get("role", "")) == "leader" else "Соправитель"
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		var lbl := Label.new()
+		lbl.text = "%s (%s)" % [str(p.get("name", "Игрок")), role_ru]
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.add_theme_font_size_override("font_size", 12)
+		row.add_child(lbl)
+		if am_leader and pid != GameBridge.my_peer_id:
+			var rev_b := Button.new()
+			rev_b.text = "Отозвать доступ"
+			rev_b.icon = IconLibrary.get_icon("close")
+			rev_b.custom_minimum_size = Vector2(126, 28)
+			var cap_pid := pid
+			rev_b.pressed.connect(func():
+				GameBridge.revoke_coop_member(cap_pid)
+				AudioSynth.play_click()
+			)
+			row.add_child(rev_b)
+		_coop_members_box.add_child(row)
+
+
+func _on_inmatch_coop_request(req: Dictionary) -> void:
+	if not visible:
+		return
+	_inmatch_coop_req = req
+	var rnick := str(req.get("requester_nick", "Игрок"))
+	var cname := str(req.get("country_name", ""))
+	_inmatch_coop_msg.text = "Игрок %s просит разрешения играть вместе с вами за %s." % [rnick, cname]
+	_inmatch_coop_modal.visible = true
+	AudioSynth.play_alliance()
+
+
+func _on_inmatch_coop_revoked(_cid: int, reason: String) -> void:
+	if not visible:
+		return
+	_show_toast(reason, true)
+	_refresh_coop_members_panel()
+
+
+func _on_mp_speed_changed(new_speed: int, changed_by: String) -> void:
+	_update_speed_buttons()
+	if visible and GameBridge.is_multiplayer and changed_by != GameBridge.player_nickname:
+		var txt := ("Игрок %s поставил игру на паузу" % changed_by) if new_speed == 0 else ("Игрок %s установил скорость %dx" % [changed_by, new_speed])
+		_show_toast(txt, false)

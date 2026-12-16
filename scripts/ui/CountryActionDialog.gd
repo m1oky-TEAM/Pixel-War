@@ -439,6 +439,11 @@ func refresh_content() -> void:
 	var emb := "eagle" if iso == "RUS" else str(tc.get("flag_emblem", "shield"))
 	_emblem_rect.texture = FlagGenerator.get_emblem_texture(emb, 44)
 	_name_lbl.text = "%s (%s)" % [str(tc.get("name", "")), str(tc.get("capital", ""))]
+	var mp_pl_lbl := GameBridge.get_country_players_label(_target_cid) if GameBridge.is_multiplayer else ""
+	if mp_pl_lbl != "":
+		_leader_val.text = mp_pl_lbl
+	else:
+		_leader_val.text = str(tc.get("leader", "Правитель"))
 
 	var at_war := bool(tc.get("at_war_with_player", false))
 	var is_ally := bool(tc.get("ally_with_player", false))
@@ -466,7 +471,8 @@ func refresh_content() -> void:
 	_rel_score_lbl.add_theme_color_override("font_color",
 		Color(0.36, 0.92, 0.56) if rel_val >= 35 else (Color(0.96, 0.40, 0.36) if rel_val <= -20 else Color(0.80, 0.86, 0.94)))
 
-	_leader_val.text = str(tc.get("leader", "Правитель"))
+	if mp_pl_lbl == "":
+		_leader_val.text = str(tc.get("leader", "Правитель"))
 	_gov_val.text = IconLibrary.gov_to_ru(str(tc.get("government", "democracy")))
 	_pop_val.text = IconLibrary.format_int(int(tc.get("population", 0)))
 	var ucnt := int(tc.get("unit_count", 0))

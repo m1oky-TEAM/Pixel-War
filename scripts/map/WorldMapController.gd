@@ -61,6 +61,7 @@ var _deal_give_regions: Array[int] = []
 var _deal_take_regions: Array[int] = []
 var _deal_give_polygons: Array = []
 var _deal_take_polygons: Array = []
+var _coop_cursor_timer: float = 0.0
 var selected_unit_id: int = -1
 var selected_unit_ids: Array[int] = []
 
@@ -632,6 +633,23 @@ func _process(delta: float) -> void:
 
 	if not visible:
 		return
+
+	# Live 15 Hz Co-op teammate cursor & selection-box broadcast (unreliable Ch 3)
+	if GameBridge.is_multiplayer and GameBridge.mp_in_match:
+		_coop_cursor_timer += delta
+		if _coop_cursor_timer >= 0.065:
+			_coop_cursor_timer = 0.0
+			var vp_rect := get_viewport_rect()
+			var vp_mouse := get_viewport().get_mouse_position()
+			if vp_rect.has_point(vp_mouse):
+				var cur_w := get_global_mouse_position()
+				var inv_ms := 1.0 / maxf(0.001, map_scale)
+				var c_cell := (cur_w * inv_ms).clamp(Vector2.ZERO, Vector2(grid_size))
+				var b0 := (_box_start_world * inv_ms).clamp(Vector2.ZERO, Vector2(grid_size))
+				var b1 := (_box_end_world * inv_ms).clamp(Vector2.ZERO, Vector2(grid_size))
+				GameBridge.send_coop_cursor(c_cell.x, c_cell.y, _box_dragging, b0.x, b0.y, b1.x, b1.y, tool_mode)
+		if not GameBridge.coop_cursors.is_empty():
+			tactical_overlay.queue_redraw()
 
 	for mat: ShaderMaterial in _chunk_mats:
 		mat.set_shader_parameter("time_sec", _time_sec)
@@ -1592,7 +1610,40 @@ func _draw_tactical_overlay() -> void:
 		tactical_overlay.draw_rect(srect, Color(0.24, 0.90, 0.56, 0.16), true)
 		tactical_overlay.draw_rect(srect, Color(0.32, 0.96, 0.62, 0.92), false, 1.6 * inv_z)
 
-	# 5. Ballistic Missile Arcs & Nuclear Detonations
+	# 5. Live Co-op Teammate Cursors & Selection Boxes (same country)
+	if GameBridge.is_multiplayer and not GameBridge.coop_cursors.is_empty():
+		if _battle_font == null:
+			_battle_font = IconLibrary.get_mono_font(true)
+		var ally_col := Color(0.24, 0.90, 1.0, 0.96)
+		for cpid_k in GameBridge.coop_cursors.keys():
+			var cd: Dictionary = GameBridge.coop_cursors[cpid_k]
+			if int(cd.get("country_id", 0)) != GameBridge.player_country_id:
+				continue
+			var cpos := Vector2(float(cd.get("x", 0.0)), float(cd.get("y", 0.0))) * map_scale
+			var cnick := str(cd.get("nickname", "Союзник"))
+			if bool(cd.get("box_active", false)):
+				var p_a := Vector2(float(cd.get("bx0", 0.0)), float(cd.get("by0", 0.0))) * map_scale
+				var p_b := Vector2(float(cd.get("bx1", 0.0)), float(cd.get("by1", 0.0))) * map_scale
+				var cmin := Vector2(minf(p_a.x, p_b.x), minf(p_a.y, p_b.y))
+				var cmax := Vector2(maxf(p_a.x, p_b.x), maxf(p_a.y, p_b.y))
+				var crect := Rect2(cmin, cmax - cmin)
+				tactical_overlay.draw_rect(crect, Color(0.22, 0.86, 1.0, 0.14), true)
+				tactical_overlay.draw_rect(crect, ally_col, false, 1.6 * inv_z)
+			if cam_rect.has_point(cpos):
+				var cr := 7.0 * inv_z
+				tactical_overlay.draw_line(cpos + Vector2(-cr, 0), cpos + Vector2(cr, 0), ally_col, 1.8 * inv_z)
+				tactical_overlay.draw_line(cpos + Vector2(0, -cr), cpos + Vector2(0, cr), ally_col, 1.8 * inv_z)
+				tactical_overlay.draw_arc(cpos, cr * 0.72, 0.0, TAU, 16, ally_col, 1.4 * inv_z)
+				var pw := (14.0 + float(cnick.length()) * 6.8) * inv_z
+				var ph := 16.0 * inv_z
+				var pp := cpos + Vector2(10.0 * inv_z, -14.0 * inv_z)
+				tactical_overlay.draw_rect(Rect2(pp, Vector2(pw, ph)), Color(0.05, 0.10, 0.17, 0.92), true)
+				tactical_overlay.draw_rect(Rect2(pp, Vector2(pw, ph)), ally_col, false, 1.1 * inv_z)
+				tactical_overlay.draw_set_transform(pp + Vector2(5.0 * inv_z, 12.0 * inv_z), 0.0, Vector2(inv_z, inv_z))
+				tactical_overlay.draw_string(_battle_font, Vector2.ZERO, cnick, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.86, 0.97, 1.0))
+				tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	# 6. Ballistic Missile Arcs & Nuclear Detonations
 	for fx in _nuke_fx:
 		var t: float = float(fx["t"])
 		var p0: Vector2 = fx["from"]

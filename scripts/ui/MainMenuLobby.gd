@@ -61,27 +61,49 @@ var _pill_gdp: Label
 var _pill_army: Label
 var _pill_bloc: Label
 
-# Multiplayer (Radmin VPN) widgets
+# Multiplayer (Radmin VPN + UPnP) widgets
+var _mp_nick_edit: LineEdit
+var _settings_nick_edit: LineEdit
 var _radmin_dot: TextureRect
 var _radmin_status_lbl: Label
 var _radmin_ip_edit: LineEdit
+var _upnp_dot: TextureRect
+var _upnp_status_lbl: Label
 var _lobby_name_edit: LineEdit
+var _lobby_pass_edit: LineEdit
 var _direct_ip_edit: LineEdit
 var _server_box: VBoxContainer
 var _discovered_cache: Array = []
 var _selected_server_ip: String = ""
 var _selected_server_name: String = ""
+var _selected_server_locked: bool = false
+var _mp_err_lbl: Label
 var _help_panel: PanelContainer
 var _fw_status_lbl: Label
+
+# Modals for Password Entry & Co-op Join Request Approval
+var _pw_modal: Control
+var _pw_modal_title: Label
+var _pw_modal_edit: LineEdit
+var _pw_modal_err: Label
+var _pw_pending_ip: String = ""
+var _pw_pending_room: String = ""
+
+var _coop_modal: Control
+var _coop_modal_msg: Label
+var _coop_pending_req: Dictionary = {}
 
 # Shared Pre-Match Multiplayer Lobby state (integrated into Country Select!)
 var _mp_roster_panel: PanelContainer
 var _mp_room_hdr_lbl: Label
+var _mp_status_lbl: Label
 var _mp_roster_box: VBoxContainer
+var _mp_coop_req_btn: Button
 var _mp_ready_btn: Button
 var _mp_is_ready: bool = false
-var _mp_players: Dictionary = {} # peer_id (0 = host) -> {name, country_id, country_name, ready}
 var _mp_lobby_active: bool = false
+var _mp_connect_timer: float = 0.0
+var _inspected_country_id: int = 1
 
 # Save screen widgets
 var _save_box: VBoxContainer
@@ -104,9 +126,12 @@ func _ready() -> void:
 		GameBridge.radmin.call("send_discovery_probe")
 	GameBridge.lobby_peer_connected.connect(_on_lobby_peer_connected)
 	GameBridge.lobby_peer_disconnected.connect(_on_lobby_peer_disconnected)
-	GameBridge.lobby_client_update_received.connect(_on_lobby_client_update)
-	GameBridge.lobby_state_received.connect(_on_lobby_state_received)
+	GameBridge.handshake_accepted.connect(_on_handshake_accepted)
+	GameBridge.handshake_rejected.connect(_on_handshake_rejected)
+	GameBridge.mp_roster_changed.connect(_on_mp_roster_changed)
 	GameBridge.lobby_match_started.connect(_on_lobby_match_started)
+	GameBridge.coop_request_received.connect(_on_lobby_coop_request)
+	GameBridge.coop_response_received.connect(_on_lobby_coop_response)
 
 
 func _load_preview_assets() -> void:
@@ -573,9 +598,24 @@ func _build_country_select_screen() -> void:
 	_mp_room_hdr_lbl.add_theme_font_size_override("font_size", 12)
 	_mp_room_hdr_lbl.add_theme_color_override("font_color", Color(0.48, 0.82, 1.0))
 	mrvb.add_child(_mp_room_hdr_lbl)
+	_mp_status_lbl = Label.new()
+	_mp_status_lbl.text = ""
+	_mp_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_mp_status_lbl.add_theme_font_size_override("font_size", 11)
+	_mp_status_lbl.add_theme_color_override("font_color", Color(0.76, 0.86, 0.96))
+	mrvb.add_child(_mp_status_lbl)
 	_mp_roster_box = VBoxContainer.new()
 	_mp_roster_box.add_theme_constant_override("separation", 4)
 	mrvb.add_child(_mp_roster_box)
+
+	_mp_coop_req_btn = Button.new()
+	_mp_coop_req_btn.text = "Запросить совместную игру"
+	_mp_coop_req_btn.icon = IconLibrary.get_icon("users")
+	_mp_coop_req_btn.custom_minimum_size = Vector2(0, 40)
+	_mp_coop_req_btn.visible = false
+	_style_btn(_mp_coop_req_btn, Color(0.14, 0.30, 0.48, 0.98), Color(0.18, 0.38, 0.62, 1.0), Color(0.38, 0.72, 1.0, 1.0), 10)
+	_mp_coop_req_btn.pressed.connect(_on_coop_request_btn_pressed)
+	rvb.add_child(_mp_coop_req_btn)
 
 	rvb.add_child(HSeparator.new())
 
@@ -643,12 +683,42 @@ func _build_multiplayer_screen() -> void:
 	hdr.add_child(back_b)
 
 	var title := Label.new()
-	title.text = "СЕТЕВАЯ ИГРА (RADMIN VPN)"
+	title.text = "СЕТЕВАЯ ИГРА"
 	title.add_theme_font_override("font", IconLibrary.get_mono_font(true))
 	title.add_theme_font_size_override("font_size", 20)
 	title.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0))
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(title)
+
+	# Player Nickname inline profile bar in header
+	var nick_panel := PanelContainer.new()
+	nick_panel.add_theme_stylebox_override("panel", _make_style(Color(0.065, 0.092, 0.140, 0.95), Color(0.22, 0.34, 0.52, 1.0), 10, 10.0, 4.0))
+	hdr.add_child(nick_panel)
+	var nrow := HBoxContainer.new()
+	nrow.add_theme_constant_override("separation", 8)
+	nick_panel.add_child(nrow)
+	var nic := TextureRect.new()
+	nic.texture = IconLibrary.get_icon("users")
+	nic.custom_minimum_size = Vector2(16, 16)
+	nic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	nic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	nrow.add_child(nic)
+	var nlbl := Label.new()
+	nlbl.text = "Ваш никнейм:"
+	nlbl.add_theme_font_size_override("font_size", 12)
+	nlbl.add_theme_color_override("font_color", Color(0.74, 0.84, 0.96))
+	nrow.add_child(nlbl)
+	_mp_nick_edit = LineEdit.new()
+	_mp_nick_edit.text = GameBridge.player_nickname
+	_mp_nick_edit.placeholder_text = "Имя в сети"
+	_mp_nick_edit.max_length = 20
+	_mp_nick_edit.custom_minimum_size = Vector2(170, 32)
+	_mp_nick_edit.text_changed.connect(func(nt: String):
+		GameBridge.set_player_nickname(nt)
+		if _settings_nick_edit != null and _settings_nick_edit.text != nt:
+			_settings_nick_edit.text = nt
+	)
+	nrow.add_child(_mp_nick_edit)
 
 	var help_btn := Button.new()
 	help_btn.text = "Помощь с подключением"
@@ -717,6 +787,22 @@ func _build_multiplayer_screen() -> void:
 	_radmin_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rad_row.add_child(_radmin_status_lbl)
 
+	var upnp_row := HBoxContainer.new()
+	upnp_row.add_theme_constant_override("separation", 8)
+	hvb.add_child(upnp_row)
+	_upnp_dot = TextureRect.new()
+	_upnp_dot.texture = IconLibrary.get_icon("dot_amber")
+	_upnp_dot.custom_minimum_size = Vector2(12, 12)
+	_upnp_dot.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_upnp_dot.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	upnp_row.add_child(_upnp_dot)
+	_upnp_status_lbl = Label.new()
+	_upnp_status_lbl.text = "Прямое подключение через роутер (UPnP): готово к запуску"
+	_upnp_status_lbl.add_theme_font_size_override("font_size", 11)
+	_upnp_status_lbl.add_theme_color_override("font_color", Color(0.66, 0.76, 0.88))
+	_upnp_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	upnp_row.add_child(_upnp_status_lbl)
+
 	var ip_lbl := Label.new()
 	ip_lbl.text = "Ваш IP адрес для подключения друга:"
 	ip_lbl.add_theme_font_size_override("font_size", 12)
@@ -759,6 +845,30 @@ func _build_multiplayer_screen() -> void:
 	_lobby_name_edit.placeholder_text = "Введите название комнаты"
 	_lobby_name_edit.custom_minimum_size = Vector2(0, 38)
 	hvb.add_child(_lobby_name_edit)
+
+	var rpass_lbl := Label.new()
+	rpass_lbl.text = "Пароль комнаты (необязательно — оставьте пустым для открытого входа):"
+	rpass_lbl.add_theme_font_size_override("font_size", 12)
+	rpass_lbl.add_theme_color_override("font_color", Color(0.62, 0.72, 0.85))
+	hvb.add_child(rpass_lbl)
+	var rpass_row := HBoxContainer.new()
+	rpass_row.add_theme_constant_override("separation", 6)
+	hvb.add_child(rpass_row)
+	_lobby_pass_edit = LineEdit.new()
+	_lobby_pass_edit.placeholder_text = "Без пароля"
+	_lobby_pass_edit.secret = true
+	_lobby_pass_edit.max_length = 24
+	_lobby_pass_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_lobby_pass_edit.custom_minimum_size = Vector2(0, 36)
+	rpass_row.add_child(_lobby_pass_edit)
+	var show_pw_btn := Button.new()
+	show_pw_btn.text = "Показать"
+	show_pw_btn.custom_minimum_size = Vector2(92, 36)
+	show_pw_btn.pressed.connect(func():
+		_lobby_pass_edit.secret = not _lobby_pass_edit.secret
+		show_pw_btn.text = "Скрыть" if not _lobby_pass_edit.secret else "Показать"
+	)
+	rpass_row.add_child(show_pw_btn)
 
 	var hsp := Control.new()
 	hsp.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -835,6 +945,13 @@ func _build_multiplayer_screen() -> void:
 	_direct_ip_edit.custom_minimum_size = Vector2(0, 38)
 	jvb.add_child(_direct_ip_edit)
 
+	_mp_err_lbl = Label.new()
+	_mp_err_lbl.visible = false
+	_mp_err_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_mp_err_lbl.add_theme_font_size_override("font_size", 12)
+	_mp_err_lbl.add_theme_color_override("font_color", Color(0.98, 0.46, 0.42))
+	jvb.add_child(_mp_err_lbl)
+
 	var join_btn := Button.new()
 	join_btn.text = "Подключиться к комнате"
 	join_btn.icon = IconLibrary.get_icon("network")
@@ -847,11 +964,18 @@ func _build_multiplayer_screen() -> void:
 			ip = _direct_ip_edit.text.strip_edges()
 		if ip == "":
 			ip = "127.0.0.1"
-		var rname := _selected_server_name if _selected_server_name != "" else ("Сервер " + ip)
+		var rname := _selected_server_name if _selected_server_name != "" else ("Комната " + ip)
+		var need_pw := _selected_server_locked and (ip == _selected_server_ip)
+		_mp_err_lbl.visible = false
 		AudioSynth.play_confirm()
-		_enter_client_lobby(ip, rname)
+		if need_pw:
+			_open_password_modal(ip, rname, "")
+		else:
+			_enter_client_lobby(ip, rname, "")
 	)
 	jvb.add_child(join_btn)
+
+	_build_mp_modals()
 
 
 # =========================================================================
@@ -967,6 +1091,22 @@ func _build_settings_screen() -> void:
 	vb.add_child(title)
 	vb.add_child(HSeparator.new())
 
+	# Player Nickname in Settings
+	var sn_row := HBoxContainer.new()
+	sn_row.add_theme_constant_override("separation", 12)
+	vb.add_child(sn_row)
+	var sn_l := Label.new(); sn_l.text = "Ваш никнейм (имя в сети):"; sn_l.custom_minimum_size = Vector2(220, 0)
+	_settings_nick_edit = LineEdit.new()
+	_settings_nick_edit.text = GameBridge.player_nickname
+	_settings_nick_edit.max_length = 20
+	_settings_nick_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_nick_edit.text_changed.connect(func(nt: String):
+		GameBridge.set_player_nickname(nt)
+		if _mp_nick_edit != null and _mp_nick_edit.text != nt:
+			_mp_nick_edit.text = nt
+	)
+	sn_row.add_child(sn_l); sn_row.add_child(_settings_nick_edit)
+
 	# Master SFX Volume
 	var vol_row := HBoxContainer.new()
 	vol_row.add_theme_constant_override("separation", 12)
@@ -1033,6 +1173,7 @@ func _build_settings_screen() -> void:
 	back_b.custom_minimum_size = Vector2(0, 44)
 	_style_btn(back_b, Color(0.11, 0.25, 0.45, 0.96), Color(0.15, 0.34, 0.58, 1.0), Color(0.34, 0.62, 0.98, 1.0), 10)
 	back_b.pressed.connect(func():
+		GameBridge.save_profile()
 		AudioSynth.play_confirm()
 		_show_screen("start")
 	)
@@ -1058,6 +1199,7 @@ func _open_country_select(mp_mode: String, host_ip: String, save_path: String) -
 	_pending_save_path = save_path
 	_mp_lobby_active = false
 	_mp_roster_panel.visible = false
+	_mp_coop_req_btn.visible = false
 	_mp_ready_btn.visible = false
 	_diff_opt.disabled = false
 	_launch_btn.visible = true
@@ -1071,33 +1213,212 @@ func _open_country_select(mp_mode: String, host_ip: String, save_path: String) -
 	_show_screen("select")
 
 
+func _build_mp_modals() -> void:
+	# 1. Password Entry Modal (shown when joining a password-protected room or on wrong password)
+	_pw_modal = ColorRect.new()
+	_pw_modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_pw_modal.color = Color(0.02, 0.03, 0.05, 0.72)
+	_pw_modal.visible = false
+	add_child(_pw_modal)
+
+	var pw_center := CenterContainer.new()
+	pw_center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_pw_modal.add_child(pw_center)
+
+	var pw_card := PanelContainer.new()
+	pw_card.custom_minimum_size = Vector2(420, 210)
+	pw_card.add_theme_stylebox_override("panel", _make_style(Color(0.055, 0.075, 0.118, 0.98), Color(0.30, 0.50, 0.80, 1.0), 14, 20.0, 18.0))
+	pw_center.add_child(pw_card)
+
+	var pvb := VBoxContainer.new()
+	pvb.add_theme_constant_override("separation", 10)
+	pw_card.add_child(pvb)
+
+	var phdr := HBoxContainer.new()
+	phdr.add_theme_constant_override("separation", 8)
+	pvb.add_child(phdr)
+	var pic := TextureRect.new()
+	pic.texture = IconLibrary.get_icon("lock")
+	pic.custom_minimum_size = Vector2(20, 20)
+	pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	phdr.add_child(pic)
+	_pw_modal_title = Label.new()
+	_pw_modal_title.text = "КОМНАТА ЗАЩИЩЕНА ПАРОЛЕМ"
+	_pw_modal_title.add_theme_font_override("font", IconLibrary.get_mono_font(true))
+	_pw_modal_title.add_theme_font_size_override("font_size", 14)
+	phdr.add_child(_pw_modal_title)
+
+	_pw_modal_edit = LineEdit.new()
+	_pw_modal_edit.placeholder_text = "Введите пароль комнаты"
+	_pw_modal_edit.secret = true
+	_pw_modal_edit.custom_minimum_size = Vector2(0, 38)
+	_pw_modal_edit.text_submitted.connect(func(_t: String): _submit_password_modal())
+	pvb.add_child(_pw_modal_edit)
+
+	_pw_modal_err = Label.new()
+	_pw_modal_err.visible = false
+	_pw_modal_err.add_theme_font_size_override("font_size", 12)
+	_pw_modal_err.add_theme_color_override("font_color", Color(0.98, 0.44, 0.40))
+	pvb.add_child(_pw_modal_err)
+
+	var prow := HBoxContainer.new()
+	prow.add_theme_constant_override("separation", 10)
+	pvb.add_child(prow)
+	var pcancel := Button.new()
+	pcancel.text = "Отмена"
+	pcancel.custom_minimum_size = Vector2(120, 40)
+	pcancel.pressed.connect(func():
+		_pw_modal.visible = false
+		AudioSynth.play_click()
+	)
+	prow.add_child(pcancel)
+	var pok := Button.new()
+	pok.text = "Войти в комнату"
+	pok.icon = IconLibrary.get_icon("check")
+	pok.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pok.custom_minimum_size = Vector2(0, 40)
+	_style_btn(pok, Color(0.08, 0.36, 0.22, 0.98), Color(0.11, 0.46, 0.29, 1.0), Color(0.24, 0.80, 0.50, 1.0), 10)
+	pok.pressed.connect(_submit_password_modal)
+	prow.add_child(pok)
+
+	# 2. Co-op Country Join Approval Modal (shown to Country Leader in Lobby!)
+	_coop_modal = ColorRect.new()
+	_coop_modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_coop_modal.color = Color(0.02, 0.03, 0.05, 0.68)
+	_coop_modal.visible = false
+	add_child(_coop_modal)
+
+	var cc := CenterContainer.new()
+	cc.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_coop_modal.add_child(cc)
+
+	var ccard := PanelContainer.new()
+	ccard.custom_minimum_size = Vector2(460, 190)
+	ccard.add_theme_stylebox_override("panel", _make_style(Color(0.055, 0.080, 0.125, 0.98), Color(0.28, 0.62, 0.96, 1.0), 14, 20.0, 18.0))
+	cc.add_child(ccard)
+
+	var cvb := VBoxContainer.new()
+	cvb.add_theme_constant_override("separation", 12)
+	ccard.add_child(cvb)
+
+	var chdr := Label.new()
+	chdr.text = "ЗАПРОС НА СОВМЕСТНОЕ УПРАВЛЕНИЕ СТРАНОЙ"
+	chdr.add_theme_font_override("font", IconLibrary.get_mono_font(true))
+	chdr.add_theme_font_size_override("font_size", 13)
+	chdr.add_theme_color_override("font_color", Color(0.46, 0.84, 1.0))
+	cvb.add_child(chdr)
+
+	_coop_modal_msg = Label.new()
+	_coop_modal_msg.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_coop_modal_msg.add_theme_font_size_override("font_size", 14)
+	_coop_modal_msg.add_theme_color_override("font_color", Color(0.95, 0.97, 1.0))
+	cvb.add_child(_coop_modal_msg)
+
+	var crow := HBoxContainer.new()
+	crow.add_theme_constant_override("separation", 10)
+	cvb.add_child(crow)
+	var cdec := Button.new()
+	cdec.text = "Отклонить"
+	cdec.icon = IconLibrary.get_icon("close")
+	cdec.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cdec.custom_minimum_size = Vector2(0, 42)
+	_style_btn(cdec, Color(0.42, 0.10, 0.12, 0.96), Color(0.54, 0.14, 0.16, 1.0), Color(0.92, 0.30, 0.30, 1.0), 10)
+	cdec.pressed.connect(func():
+		_coop_modal.visible = false
+		GameBridge.respond_coop_request(
+			int(_coop_pending_req.get("requester_peer_id", -1)),
+			int(_coop_pending_req.get("country_id", 0)),
+			false,
+			str(_coop_pending_req.get("country_name", ""))
+		)
+		AudioSynth.play_diplo_reject()
+	)
+	crow.add_child(cdec)
+	var cacc := Button.new()
+	cacc.text = "Принять"
+	cacc.icon = IconLibrary.get_icon("check")
+	cacc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cacc.custom_minimum_size = Vector2(0, 42)
+	_style_btn(cacc, Color(0.08, 0.36, 0.22, 0.98), Color(0.11, 0.48, 0.30, 1.0), Color(0.24, 0.82, 0.52, 1.0), 10)
+	cacc.pressed.connect(func():
+		_coop_modal.visible = false
+		GameBridge.respond_coop_request(
+			int(_coop_pending_req.get("requester_peer_id", -1)),
+			int(_coop_pending_req.get("country_id", 0)),
+			true,
+			str(_coop_pending_req.get("country_name", ""))
+		)
+		AudioSynth.play_alliance()
+	)
+	crow.add_child(cacc)
+
+
+func _open_password_modal(ip: String, room_name: String, err_msg: String) -> void:
+	_pw_pending_ip = ip
+	_pw_pending_room = room_name
+	_pw_modal_title.text = "ПАРОЛЬ КОМНАТЫ: %s" % room_name
+	_pw_modal_edit.text = ""
+	_pw_modal_err.text = err_msg
+	_pw_modal_err.visible = (err_msg != "")
+	_pw_modal.visible = true
+	_pw_modal_edit.grab_focus()
+
+
+func _submit_password_modal() -> void:
+	var pw := _pw_modal_edit.text.strip_edges()
+	_pw_modal.visible = false
+	AudioSynth.play_confirm()
+	_enter_client_lobby(_pw_pending_ip, _pw_pending_room, pw)
+
+
 func _enter_host_lobby(save_path: String) -> void:
 	var room_name := get_lobby_name()
 	if room_name == "":
 		room_name = "Партия Pixel-War"
-	GameBridge.active_room_name = room_name
-	GameBridge.is_multiplayer = true
-	GameBridge.is_host = true
+	var room_pw := _lobby_pass_edit.text.strip_edges() if _lobby_pass_edit != null else ""
+	if _mp_nick_edit != null and _mp_nick_edit.text.strip_edges() != "":
+		GameBridge.set_player_nickname(_mp_nick_edit.text)
+
+	var cname := _get_country_name(_selected_country_id)
+	GameBridge.host_init_lobby_state(room_name, room_pw, _selected_country_id, cname, _diff_opt.selected)
 	_pending_mp_mode = "host_lobby"
 	_pending_host_ip = _radmin_ip_edit.text
 	_pending_save_path = save_path
 	_mp_lobby_active = true
 	_mp_is_ready = true
-	_mp_players.clear()
+	_inspected_country_id = _selected_country_id
 
-	var cname := _get_country_name(_selected_country_id)
-	_mp_players[0] = {"name": "Хост (Вы)", "country_id": _selected_country_id, "country_name": cname, "ready": true}
+	if GameBridge.radmin != null:
+		if GameBridge.radmin.has_method("ensure_firewall_silent"):
+			GameBridge.radmin.call("ensure_firewall_silent", GAME_PORT, DISCOVERY_PORT)
+		if GameBridge.radmin.has_method("set_host_meta"):
+			GameBridge.radmin.call("set_host_meta", GameBridge.player_nickname, room_pw != "")
+		if GameBridge.radmin.has_method("upnp_request_port_mapping"):
+			GameBridge.radmin.call("upnp_request_port_mapping", GAME_PORT, "Pixel-War")
 
+	var started_ok := true
 	if GameBridge.net != null:
 		GameBridge.net.call("disconnect_all")
-		GameBridge.net.call("start_server", "0.0.0.0", GAME_PORT, 8)
+		started_ok = bool(GameBridge.net.call("start_server", "0.0.0.0", GAME_PORT, 8))
+	if not started_ok:
+		_mp_lobby_active = false
+		GameBridge.reset_multiplayer_session()
+		_mp_err_lbl.text = "Не удалось запустить сервер: возможно, другая комната уже открыта на этом ПК."
+		_mp_err_lbl.visible = true
+		return
+
 	if GameBridge.radmin != null:
 		GameBridge.radmin.call("start_beacon_host", room_name, GAME_PORT,
 			"Современный мир", 1, 8, save_path != "", cname)
 
-	_select_title_lbl.text = "ЛОББИ КОМНАТЫ: %s (ХОСТ)" % room_name
+	var lock_tag := " [Пароль]" if room_pw != "" else ""
+	_select_title_lbl.text = "ЛОББИ КОМНАТЫ: %s%s (ХОСТ)" % [room_name, lock_tag]
 	_mp_room_hdr_lbl.text = "КОМНАТА «%s»  |  IP: %s" % [room_name, _radmin_ip_edit.text]
+	_mp_status_lbl.text = "Ожидание подключения друзей... Вы можете выбрать страну или принять соправителя."
+	_mp_status_lbl.add_theme_color_override("font_color", Color(0.56, 0.88, 0.72))
 	_mp_roster_panel.visible = true
+	_mp_coop_req_btn.visible = false
 	_mp_ready_btn.visible = false
 	_diff_opt.disabled = false
 	_launch_btn.visible = true
@@ -1107,51 +1428,67 @@ func _enter_host_lobby(save_path: String) -> void:
 	_show_screen("select")
 
 
-func _enter_client_lobby(host_ip: String, room_name: String) -> void:
+func _enter_client_lobby(host_ip: String, room_name: String, password: String = "") -> void:
+	if _mp_nick_edit != null and _mp_nick_edit.text.strip_edges() != "":
+		GameBridge.set_player_nickname(_mp_nick_edit.text)
 	GameBridge.active_room_name = room_name
 	GameBridge.is_multiplayer = true
 	GameBridge.is_host = false
+	GameBridge.mp_in_match = false
+	GameBridge.mp_handshake_done = false
+	GameBridge.pending_connect_password = password
+	GameBridge.mp_players.clear()
+	GameBridge.mp_country_owners.clear()
+
 	_pending_mp_mode = "client_lobby"
 	_pending_host_ip = host_ip
 	_pending_save_path = ""
 	_mp_lobby_active = true
 	_mp_is_ready = false
-	_mp_players.clear()
-	_mp_players[0] = {"name": "Хост", "country_id": 1, "country_name": "Подключение...", "ready": false}
-	_mp_players[-1] = {"name": "Вы", "country_id": _selected_country_id, "country_name": _get_country_name(_selected_country_id), "ready": false}
+	_mp_connect_timer = 0.0
+	_inspected_country_id = _selected_country_id
 
+	var conn_ok := false
 	if GameBridge.net != null:
 		GameBridge.net.call("disconnect_all")
-		GameBridge.net.call("connect_to_host", host_ip, GAME_PORT)
+		conn_ok = bool(GameBridge.net.call("connect_to_host", host_ip, GAME_PORT))
+	if not conn_ok:
+		_mp_lobby_active = false
+		GameBridge.reset_multiplayer_session()
+		_mp_err_lbl.text = "Некорректный IP-адрес сервера: %s" % host_ip
+		_mp_err_lbl.visible = true
+		return
 
 	_select_title_lbl.text = "ЛОББИ КОМНАТЫ: %s" % room_name
-	_mp_room_hdr_lbl.text = "КОМНАТА «%s»  |  Ожидание старта хоста" % room_name
+	_mp_room_hdr_lbl.text = "КОМНАТА «%s»  |  Подключение к %s..." % [room_name, host_ip]
+	_mp_status_lbl.text = "Установка соединения с сервером хоста..."
+	_mp_status_lbl.add_theme_color_override("font_color", Color(0.96, 0.80, 0.36))
 	_mp_roster_panel.visible = true
+	_mp_coop_req_btn.visible = false
 	_mp_ready_btn.visible = true
+	_mp_ready_btn.disabled = true
 	_mp_ready_btn.text = "Готов к игре"
 	_style_btn(_mp_ready_btn, Color(0.11, 0.25, 0.45, 0.96), Color(0.15, 0.34, 0.58, 1.0), Color(0.34, 0.62, 0.98, 1.0), 10)
 	_diff_opt.disabled = true
 	_launch_btn.visible = true
 	_launch_btn.disabled = true
-	_launch_btn.text = "Ожидание запуска от хоста..."
+	_launch_btn.text = "Подключение к хосту..."
 	_rebuild_mp_roster()
 	_show_screen("select")
 
 
 func _leave_mp_lobby() -> void:
 	_mp_lobby_active = false
-	_mp_players.clear()
 	_mp_roster_panel.visible = false
+	_mp_coop_req_btn.visible = false
 	_mp_ready_btn.visible = false
+	_coop_modal.visible = false
 	_diff_opt.disabled = false
 	_launch_btn.disabled = false
-	if GameBridge.net != null:
-		GameBridge.net.call("disconnect_all")
+	GameBridge.reset_multiplayer_session()
 	if GameBridge.radmin != null:
-		GameBridge.radmin.call("stop_beacon_host")
 		GameBridge.radmin.call("start_discovery_listener")
 		GameBridge.radmin.call("send_discovery_probe")
-	GameBridge.is_multiplayer = false
 
 
 func _on_toggle_mp_ready() -> void:
@@ -1169,14 +1506,18 @@ func _on_toggle_mp_ready() -> void:
 func _on_launch_pressed() -> void:
 	AudioSynth.play_confirm()
 	if _mp_lobby_active and _pending_mp_mode == "host_lobby":
+		var seed_val := int(Time.get_unix_time_from_system()) & 0x7FFFFFFF
+		GameBridge.difficulty = _diff_opt.selected
 		var cfg := {
+			"random_seed": seed_val,
 			"difficulty": _diff_opt.selected,
 			"save_path": _pending_save_path,
 			"room_name": GameBridge.active_room_name,
 		}
 		GameBridge.broadcast_lobby_start(cfg)
 		_mp_lobby_active = false
-		start_modern_world.emit(_selected_country_id, _diff_opt.selected, "host_lobby", _pending_host_ip, GAME_PORT, _pending_save_path)
+		_coop_modal.visible = false
+		start_modern_world.emit(GameBridge.player_country_id, _diff_opt.selected, "host_lobby", _pending_host_ip, GAME_PORT, _pending_save_path)
 	else:
 		start_modern_world.emit(_selected_country_id, _diff_opt.selected, _pending_mp_mode, _pending_host_ip, GAME_PORT, _pending_save_path)
 
@@ -1192,99 +1533,146 @@ func _sync_local_lobby_selection() -> void:
 		return
 	var cname := _get_country_name(_selected_country_id)
 	if _pending_mp_mode == "host_lobby":
-		_mp_players[0] = {"name": "Хост (Вы)", "country_id": _selected_country_id, "country_name": cname, "ready": true}
-		if GameBridge.radmin != null:
-			GameBridge.radmin.call("update_beacon_info", _mp_players.size(), cname)
-		_broadcast_host_lobby_state()
+		GameBridge.difficulty = _diff_opt.selected
+		GameBridge.host_select_country(_selected_country_id, cname)
 		_rebuild_mp_roster()
-	elif _pending_mp_mode == "client_lobby":
-		_mp_players[-1] = {"name": "Вы", "country_id": _selected_country_id, "country_name": cname, "ready": _mp_is_ready}
-		GameBridge.send_lobby_client_update(_selected_country_id, cname, _mp_is_ready, "Друг")
-		_rebuild_mp_roster()
+	elif _pending_mp_mode == "client_lobby" and GameBridge.mp_handshake_done:
+		GameBridge.send_lobby_client_update(_selected_country_id, cname, _mp_is_ready, GameBridge.player_nickname)
 
 
-func _broadcast_host_lobby_state() -> void:
-	var list: Array = []
-	for k in _mp_players.keys():
-		var p: Dictionary = _mp_players[k]
-		list.append({
-			"id": int(k),
-			"name": "Хост" if int(k) == 0 else str(p.get("name", "Игрок")),
-			"country_id": int(p.get("country_id", 1)),
-			"country_name": str(p.get("country_name", "")),
-			"ready": bool(p.get("ready", false)),
-		})
-	GameBridge.broadcast_lobby_state({
-		"room_name": GameBridge.active_room_name,
-		"difficulty": _diff_opt.selected,
-		"players": list,
-	})
-
-
-func _on_lobby_peer_connected(peer_id: int) -> void:
+func _on_lobby_peer_connected(_peer_id: int) -> void:
 	if not _mp_lobby_active:
 		return
-	if _pending_mp_mode == "host_lobby":
-		_mp_players[peer_id] = {"name": "Друг #%d" % peer_id, "country_id": 2, "country_name": "Выбирает страну...", "ready": false}
-		if GameBridge.radmin != null:
-			GameBridge.radmin.call("update_beacon_info", _mp_players.size(), _get_country_name(_selected_country_id))
-		_broadcast_host_lobby_state()
-		_rebuild_mp_roster()
-		AudioSynth.play_alliance()
-	elif _pending_mp_mode == "client_lobby":
-		_sync_local_lobby_selection()
-		AudioSynth.play_confirm()
+	if _pending_mp_mode == "client_lobby":
+		_mp_status_lbl.text = "Соединение установлено, выполняется вход в комнату..."
+		_mp_status_lbl.add_theme_color_override("font_color", Color(0.46, 0.84, 1.0))
 
 
-func _on_lobby_peer_disconnected(peer_id: int) -> void:
-	if not _mp_lobby_active:
-		return
-	if _pending_mp_mode == "host_lobby":
-		_mp_players.erase(peer_id)
-		if GameBridge.radmin != null:
-			GameBridge.radmin.call("update_beacon_info", _mp_players.size(), _get_country_name(_selected_country_id))
-		_broadcast_host_lobby_state()
-		_rebuild_mp_roster()
-	elif _pending_mp_mode == "client_lobby":
-		_mp_room_hdr_lbl.text = "Соединение с хостом потеряно"
-		AudioSynth.play_diplo_reject()
-
-
-func _on_lobby_client_update(peer_id: int, update: Dictionary) -> void:
-	if not _mp_lobby_active or _pending_mp_mode != "host_lobby":
-		return
-	_mp_players[peer_id] = {
-		"name": str(update.get("player_name", "Друг #%d" % peer_id)),
-		"country_id": int(update.get("country_id", 1)),
-		"country_name": str(update.get("country_name", "")),
-		"ready": bool(update.get("ready", false)),
-	}
-	_broadcast_host_lobby_state()
-	_rebuild_mp_roster()
-
-
-func _on_lobby_state_received(state: Dictionary) -> void:
+func _on_handshake_accepted(_assigned_peer_id: int, room_name: String, _in_match: bool) -> void:
 	if not _mp_lobby_active or _pending_mp_mode != "client_lobby":
 		return
-	var rname := str(state.get("room_name", GameBridge.active_room_name))
-	var diff_i := clampi(int(state.get("difficulty", 1)), 0, DIFF_NAMES.size() - 1)
-	_diff_opt.selected = diff_i
-	_mp_room_hdr_lbl.text = "КОМНАТА «%s»  |  Сложность: %s" % [rname, DIFF_NAMES[diff_i]]
-	_mp_players.clear()
-	var plist: Array = state.get("players", [])
-	for p in plist:
-		if p is Dictionary:
-			_mp_players[int(p.get("id", 0))] = p
+	_mp_room_hdr_lbl.text = "КОМНАТА «%s»  |  Подключено" % room_name
+	_mp_status_lbl.text = "Вы в комнате. Выберите свободную страну или запросите совместную игру за занятую."
+	_mp_status_lbl.add_theme_color_override("font_color", Color(0.38, 0.92, 0.60))
+	_mp_ready_btn.disabled = false
+	_launch_btn.text = "Ожидание запуска от хоста..."
+	_selected_country_id = GameBridge.player_country_id
+	_inspected_country_id = _selected_country_id
+	_sync_local_lobby_selection()
 	_rebuild_mp_roster()
+	AudioSynth.play_confirm()
+
+
+func _on_handshake_rejected(reason: String) -> void:
+	if not _mp_lobby_active or _pending_mp_mode != "client_lobby":
+		return
+	var rip := _pending_host_ip
+	var rname := GameBridge.active_room_name
+	_leave_mp_lobby()
+	_show_screen("mp")
+	AudioSynth.play_diplo_reject()
+	if reason.to_lower().contains("пароль"):
+		_open_password_modal(rip, rname, reason)
+	else:
+		_mp_err_lbl.text = reason
+		_mp_err_lbl.visible = true
+
+
+func _on_lobby_peer_disconnected(_peer_id: int) -> void:
+	if not _mp_lobby_active:
+		return
+	if _pending_mp_mode == "client_lobby":
+		_mp_room_hdr_lbl.text = "Соединение с хостом потеряно"
+		_mp_status_lbl.text = "Не удалось удержать связь с хостом. Проверьте IP или настройки брандмауэра."
+		_mp_status_lbl.add_theme_color_override("font_color", Color(0.98, 0.44, 0.40))
+		_mp_ready_btn.disabled = true
+		_launch_btn.text = "Нет связи с хостом"
+		AudioSynth.play_diplo_reject()
+	else:
+		_rebuild_mp_roster()
+
+
+func _on_mp_roster_changed() -> void:
+	if not _mp_lobby_active:
+		return
+	if _pending_mp_mode == "client_lobby":
+		var diff_i := clampi(GameBridge.difficulty, 0, DIFF_NAMES.size() - 1)
+		_diff_opt.selected = diff_i
+		_mp_room_hdr_lbl.text = "КОМНАТА «%s»  |  Сложность: %s (%d/8)" % [
+			GameBridge.active_room_name, DIFF_NAMES[diff_i], maxi(1, GameBridge.mp_players.size())
+		]
+		if GameBridge.mp_players.has(GameBridge.my_peer_id):
+			var my_cid := int(GameBridge.mp_players[GameBridge.my_peer_id].get("country_id", _selected_country_id))
+			if my_cid > 0 and my_cid != _selected_country_id:
+				_selected_country_id = my_cid
+	_update_coop_button_visibility()
+	_rebuild_mp_roster()
+
+
+func _on_lobby_coop_request(req: Dictionary) -> void:
+	if not _mp_lobby_active:
+		return
+	_coop_pending_req = req
+	var rnick := str(req.get("requester_nick", "Игрок"))
+	var cname := str(req.get("country_name", _get_country_name(int(req.get("country_id", 1)))))
+	_coop_modal_msg.text = "Игрок %s просит разрешения играть вместе с вами за %s." % [rnick, cname]
+	_coop_modal.visible = true
+	AudioSynth.play_alliance()
+
+
+func _on_lobby_coop_response(resp: Dictionary) -> void:
+	if not _mp_lobby_active:
+		return
+	var cname := str(resp.get("country_name", ""))
+	if bool(resp.get("accepted", false)):
+		_selected_country_id = int(resp.get("country_id", _selected_country_id))
+		_inspected_country_id = _selected_country_id
+		_mp_status_lbl.text = "Запрос принят! Вы играете совместно за %s." % cname
+		_mp_status_lbl.add_theme_color_override("font_color", Color(0.38, 0.94, 0.60))
+		AudioSynth.play_alliance()
+	else:
+		_mp_status_lbl.text = "Владелец страны %s отклонил запрос на совместную игру." % cname
+		_mp_status_lbl.add_theme_color_override("font_color", Color(0.98, 0.56, 0.42))
+		AudioSynth.play_diplo_reject()
+	_update_coop_button_visibility()
+	_rebuild_mp_roster()
+
+
+func _on_coop_request_btn_pressed() -> void:
+	if not _mp_lobby_active or _inspected_country_id <= 0:
+		return
+	var cname := _get_country_name(_inspected_country_id)
+	GameBridge.send_coop_request(_inspected_country_id, cname)
+	_mp_status_lbl.text = "Запрос на совместную игру за %s отправлен владельцу..." % cname
+	_mp_status_lbl.add_theme_color_override("font_color", Color(0.96, 0.80, 0.36))
+	AudioSynth.play_click()
+
+
+func _update_coop_button_visibility() -> void:
+	if not _mp_lobby_active or not GameBridge.mp_handshake_done:
+		_mp_coop_req_btn.visible = false
+		return
+	if GameBridge.is_country_occupied_by_other(_inspected_country_id):
+		var cname := _get_country_name(_inspected_country_id)
+		_mp_coop_req_btn.text = "Запросить совместную игру за %s" % cname
+		_mp_coop_req_btn.visible = true
+	else:
+		_mp_coop_req_btn.visible = false
 
 
 func _on_lobby_match_started(cfg: Dictionary) -> void:
 	if not _mp_lobby_active or _pending_mp_mode != "client_lobby":
 		return
 	_mp_lobby_active = false
+	_coop_modal.visible = false
 	var diff_i := clampi(int(cfg.get("difficulty", 1)), 0, DIFF_NAMES.size() - 1)
+	var my_cid := GameBridge.player_country_id
+	if GameBridge.mp_players.has(GameBridge.my_peer_id):
+		var assigned := int(GameBridge.mp_players[GameBridge.my_peer_id].get("country_id", my_cid))
+		if assigned > 0:
+			my_cid = assigned
 	AudioSynth.play_confirm()
-	start_modern_world.emit(_selected_country_id, diff_i, "client_lobby", _pending_host_ip, GAME_PORT, "")
+	start_modern_world.emit(my_cid, diff_i, "client_lobby", _pending_host_ip, GAME_PORT, "")
 
 
 func _rebuild_mp_roster() -> void:
@@ -1294,9 +1682,37 @@ func _rebuild_mp_roster() -> void:
 		_mp_roster_box.remove_child(ch)
 		ch.queue_free()
 
-	for k in _mp_players.keys():
-		var p: Dictionary = _mp_players[k]
-		var cid := int(p.get("country_id", 1))
+	if GameBridge.mp_players.is_empty():
+		var wl := Label.new()
+		wl.text = "Ожидание ответа сервера..."
+		wl.add_theme_font_size_override("font_size", 11)
+		wl.add_theme_color_override("font_color", Color(0.68, 0.78, 0.90))
+		_mp_roster_box.add_child(wl)
+		return
+
+	# Group players cleanly by country_id so Co-op teams appear under ONE flag!
+	var groups: Dictionary = {} # country_id -> Array[Dictionary]
+	var group_order: Array[int] = []
+	var pkeys := GameBridge.mp_players.keys()
+	pkeys.sort()
+	for k in pkeys:
+		var p: Dictionary = GameBridge.mp_players[k]
+		var cid := int(p.get("country_id", 0))
+		if not groups.has(cid):
+			groups[cid] = []
+			group_order.append(cid)
+		(groups[cid] as Array).append(p)
+
+	for cid in group_order:
+		var plist: Array = groups[cid]
+		plist.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+			var la := 0 if str(a.get("role", "")) == "leader" else 1
+			var lb := 0 if str(b.get("role", "")) == "leader" else 1
+			if la != lb:
+				return la < lb
+			return int(a.get("id", 0)) < int(b.get("id", 0))
+		)
+
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 6)
 
@@ -1313,23 +1729,44 @@ func _rebuild_mp_roster() -> void:
 			)
 		row.add_child(fl)
 
+		var cname := _get_country_name(cid) if cid > 0 else "Без страны"
+		var desc_txt := ""
+		var all_ready := true
+		if plist.size() == 1:
+			var sp: Dictionary = plist[0]
+			var pname := str(sp.get("name", "Игрок"))
+			if int(sp.get("id", -1)) == GameBridge.my_peer_id:
+				pname += " (Вы)"
+			desc_txt = "%s — %s" % [pname, cname]
+			all_ready = bool(sp.get("ready", false))
+		else:
+			var parts: Array[String] = []
+			for sp in plist:
+				var rtag := "Лидер" if str(sp.get("role", "")) == "leader" else "Соправитель"
+				var pn := str(sp.get("name", "Игрок"))
+				if int(sp.get("id", -1)) == GameBridge.my_peer_id:
+					pn += " (Вы)"
+				parts.append("%s: %s" % [rtag, pn])
+				if not bool(sp.get("ready", false)):
+					all_ready = false
+			desc_txt = "%s\n%s" % [cname, " | ".join(parts)]
+
 		var nl := Label.new()
-		nl.text = "%s: %s" % [str(p.get("name", "Игрок")), str(p.get("country_name", ""))]
+		nl.text = desc_txt
 		nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		nl.add_theme_font_size_override("font_size", 11)
-		nl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		nl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		row.add_child(nl)
 
 		var rl := Label.new()
-		var is_r := bool(p.get("ready", false))
-		rl.text = "Готов" if is_r else "Выбирает"
+		rl.text = "Готов" if all_ready else "Выбирает"
 		rl.add_theme_font_size_override("font_size", 11)
-		rl.add_theme_color_override("font_color", Color(0.36, 0.94, 0.56) if is_r else Color(0.96, 0.78, 0.34))
+		rl.add_theme_color_override("font_color", Color(0.36, 0.94, 0.56) if all_ready else Color(0.96, 0.78, 0.34))
 		row.add_child(rl)
 		_mp_roster_box.add_child(row)
 
 	if _pending_mp_mode == "host_lobby":
-		_launch_btn.text = "Начать партию (%d/8)" % maxi(1, _mp_players.size())
+		_launch_btn.text = "Начать партию (%d/8)" % maxi(1, GameBridge.mp_players.size())
 
 
 func _build_country_rows_once() -> void:
@@ -1412,7 +1849,10 @@ func _apply_country_filters() -> void:
 func _select_country(cid: int) -> void:
 	if not _country_meta_by_id.has(cid):
 		return
-	_selected_country_id = cid
+	_inspected_country_id = cid
+	var occupied_by_other := _mp_lobby_active and GameBridge.mp_handshake_done and GameBridge.is_country_occupied_by_other(cid)
+	if not occupied_by_other:
+		_selected_country_id = cid
 	var c: Dictionary = _country_meta_by_id[cid]
 	var iso := str(c.get("iso", ""))
 	_show_flag_rect.texture = FlagGenerator.get_flag_texture(
@@ -1450,7 +1890,9 @@ func _select_country(cid: int) -> void:
 	if _map_canvas != null:
 		_map_canvas.queue_redraw()
 	if _mp_lobby_active:
-		_sync_local_lobby_selection()
+		if not occupied_by_other:
+			_sync_local_lobby_selection()
+		_update_coop_button_visibility()
 
 
 # =========================================================================
@@ -1546,11 +1988,37 @@ func _process(delta: float) -> void:
 			_probe_timer = 0.0
 			GameBridge.radmin.call("send_discovery_probe")
 	_poll_timer += delta
-	if _poll_timer >= 0.8 and GameBridge.radmin != null:
+	if _poll_timer >= 0.75 and GameBridge.radmin != null:
 		_poll_timer = 0.0
 		_discovered_cache = GameBridge.radmin.call("get_discovered_servers")
 		if _screen_mp.visible:
 			_rebuild_server_list()
+			_refresh_upnp_status_label()
+	if _mp_lobby_active and _pending_mp_mode == "client_lobby" and not GameBridge.mp_handshake_done:
+		_mp_connect_timer += delta
+		if _mp_connect_timer >= 6.0 and _mp_status_lbl != null:
+			_mp_status_lbl.text = "Хост не отвечает (%s). Убедитесь, что хост открыл лобби и разрешил доступ в брандмауэре." % _pending_host_ip
+			_mp_status_lbl.add_theme_color_override("font_color", Color(0.98, 0.52, 0.40))
+
+
+func _refresh_upnp_status_label() -> void:
+	if _upnp_status_lbl == null or GameBridge.radmin == null or not GameBridge.radmin.has_method("get_upnp_status"):
+		return
+	var st: Dictionary = GameBridge.radmin.call("get_upnp_status")
+	var sname := str(st.get("state", "idle"))
+	var msg := str(st.get("message", ""))
+	if sname == "mapped":
+		_upnp_dot.texture = IconLibrary.get_icon("dot_green")
+		_upnp_status_lbl.text = msg
+		_upnp_status_lbl.add_theme_color_override("font_color", Color(0.36, 0.92, 0.58))
+	elif sname == "probing":
+		_upnp_dot.texture = IconLibrary.get_icon("dot_amber")
+		_upnp_status_lbl.text = msg
+		_upnp_status_lbl.add_theme_color_override("font_color", Color(0.95, 0.78, 0.34))
+	elif sname == "unavailable":
+		_upnp_dot.texture = IconLibrary.get_icon("dot_amber")
+		_upnp_status_lbl.text = msg
+		_upnp_status_lbl.add_theme_color_override("font_color", Color(0.66, 0.76, 0.88))
 
 
 func _rebuild_server_list() -> void:
@@ -1559,7 +2027,7 @@ func _rebuild_server_list() -> void:
 		ch.queue_free()
 	if _discovered_cache.is_empty():
 		var l := Label.new()
-		l.text = "Поиск комнат в сети Radmin VPN... Убедитесь, что друг нажал «Запустить сервер и открыть лобби»."
+		l.text = "Поиск комнат в сети... Убедитесь, что друг нажал «Запустить сервер и открыть лобби»."
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD
 		l.add_theme_font_size_override("font_size", 12)
 		l.add_theme_color_override("font_color", Color(0.56, 0.66, 0.78))
@@ -1571,30 +2039,90 @@ func _rebuild_server_list() -> void:
 		var pcur := int(s.get("players", 1))
 		var pmax := int(s.get("max_players", 8))
 		var host_c := str(s.get("host_country", ""))
-		var mode_s := str(s.get("mode", "Современный мир"))
-		var ver_s := str(s.get("version", "1.0"))
+		var host_nick := str(s.get("host_nickname", "Хост"))
+		var has_pw := bool(s.get("has_password", false))
+		var ping_ms := maxi(1, int(s.get("ping_ms", 1)))
 		var stag := " [Сохранение]" if bool(s.get("is_saved_game", false)) else ""
 
-		var b := Button.new()
-		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.custom_minimum_size = Vector2(0, 56)
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.icon = IconLibrary.get_icon("dot_green" if bool(s.get("is_radmin", false)) else "network")
-		b.text = "%s — %d/%d игроков%s\n%s  |  Хост: %s  |  v%s  |  %s" % [
-			lname, pcur, pmax, stag, mode_s, (host_c if host_c != "" else "Выбор страны"), ver_s, sip
-		]
-		if sip == _selected_server_ip and lname == _selected_server_name:
-			_style_btn(b, Color(0.12, 0.28, 0.48, 0.98), Color(0.16, 0.34, 0.56, 1.0), Color(0.38, 0.68, 1.0, 1.0), 10)
+		var card := PanelContainer.new()
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var is_sel := (sip == _selected_server_ip and lname == _selected_server_name)
+		card.add_theme_stylebox_override("panel", _make_style(
+			Color(0.11, 0.22, 0.38, 0.96) if is_sel else Color(0.068, 0.095, 0.145, 0.94),
+			Color(0.38, 0.68, 1.0, 1.0) if is_sel else Color(0.18, 0.26, 0.38, 1.0),
+			10, 10.0, 8.0))
+		_server_box.add_child(card)
+
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		card.add_child(row)
+
+		var ic := TextureRect.new()
+		ic.texture = IconLibrary.get_icon("lock" if has_pw else ("dot_green" if bool(s.get("is_radmin", false)) else "network"))
+		ic.custom_minimum_size = Vector2(20, 20)
+		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		row.add_child(ic)
+
+		var mid := VBoxContainer.new()
+		mid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		mid.add_theme_constant_override("separation", 2)
+		row.add_child(mid)
+
+		var t1 := Label.new()
+		t1.text = "%s%s" % [lname, stag]
+		t1.add_theme_font_override("font", IconLibrary.get_mono_font(true))
+		t1.add_theme_font_size_override("font_size", 13)
+		t1.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0))
+		mid.add_child(t1)
+
+		var t2 := Label.new()
+		t2.text = "Хост: %s (%s)  |  %s" % [host_nick, (host_c if host_c != "" else "Выбор страны"), sip]
+		t2.add_theme_font_size_override("font_size", 11)
+		t2.add_theme_color_override("font_color", Color(0.68, 0.78, 0.90))
+		mid.add_child(t2)
+
+		var meta_vb := VBoxContainer.new()
+		meta_vb.alignment = BoxContainer.ALIGNMENT_CENTER
+		meta_vb.add_theme_constant_override("separation", 2)
+		row.add_child(meta_vb)
+
+		var cnt_l := Label.new()
+		cnt_l.text = "%d/%d" % [pcur, pmax]
+		cnt_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		cnt_l.add_theme_font_override("font", IconLibrary.get_mono_font(true))
+		cnt_l.add_theme_font_size_override("font_size", 13)
+		cnt_l.add_theme_color_override("font_color", Color(0.42, 0.92, 0.62))
+		meta_vb.add_child(cnt_l)
+
+		var png_l := Label.new()
+		png_l.text = "%d мс" % ping_ms
+		png_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		png_l.add_theme_font_override("font", IconLibrary.get_mono_font(false))
+		png_l.add_theme_font_size_override("font_size", 11)
+		png_l.add_theme_color_override("font_color", Color(0.54, 0.80, 0.96))
+		meta_vb.add_child(png_l)
+
+		var pick_b := Button.new()
+		pick_b.text = "Войти"
+		pick_b.icon = IconLibrary.get_icon("lock" if has_pw else "play")
+		pick_b.custom_minimum_size = Vector2(96, 36)
 		var cap_ip := sip
 		var cap_name := lname
-		b.pressed.connect(func():
+		var cap_pw := has_pw
+		pick_b.pressed.connect(func():
 			_selected_server_ip = cap_ip
 			_selected_server_name = cap_name
+			_selected_server_locked = cap_pw
 			_direct_ip_edit.text = cap_ip
-			AudioSynth.play_click()
-			_rebuild_server_list()
+			_mp_err_lbl.visible = false
+			AudioSynth.play_confirm()
+			if cap_pw:
+				_open_password_modal(cap_ip, cap_name, "")
+			else:
+				_enter_client_lobby(cap_ip, cap_name, "")
 		)
-		_server_box.add_child(b)
+		row.add_child(pick_b)
 
 
 func _scan_radmin_quietly() -> void:
