@@ -39,6 +39,7 @@ set(PIXELWAR_SOURCES
     src/radmin_network.cpp
     src/enet_transport.cpp
     src/world_sim.cpp
+    src/world_sim_trade_missiles.cpp
 )
 
 add_library(pixelwar_core SHARED ${PIXELWAR_SOURCES})
@@ -52,7 +53,7 @@ if(WIN32)
         target_compile_options(pixelwar_core PRIVATE /std:c++20 /O2 /bigobj /utf-8 /EHsc)
     else()
         target_compile_options(pixelwar_core PRIVATE -std=c++20 -O2)
-        target_link_options(pixelwar_core PRIVATE -static-libgcc -static-libstdc++)
+        target_link_options(pixelwar_core PRIVATE -static -static-libgcc -static-libstdc++ -s)
     endif()
 endif()
 

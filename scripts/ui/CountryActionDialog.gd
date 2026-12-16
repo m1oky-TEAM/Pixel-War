@@ -7,6 +7,7 @@ extends PanelContainer
 signal action_completed()
 signal peace_conference_requested(target_cid: int)
 signal territory_deal_requested(target_cid: int)
+signal trade_market_requested(target_cid: int)
 
 var map_ctrl: WorldMapController = null
 var passport_dlg: CountryPassportDialog = null
@@ -37,6 +38,7 @@ var _btn_improve: Button
 var _btn_war: Button
 var _btn_peace: Button
 var _btn_territory_deal: Button
+var _btn_trade: Button
 var _btn_alliance: Button
 var _btn_mil_access: Button
 var _btn_unify: Button
@@ -275,6 +277,18 @@ func _build_ui() -> void:
 		territory_deal_requested.emit(_target_cid)
 	)
 	_actions_box.add_child(_btn_territory_deal)
+
+	_btn_trade = Button.new()
+	_btn_trade.text = "Торговля (сырьё, техника, флот, наёмники)"
+	_btn_trade.icon = IconLibrary.get_icon("trade")
+	_btn_trade.custom_minimum_size = Vector2(0, 38)
+	_style_btn(_btn_trade, Color(0.08, 0.26, 0.22, 0.96), Color(0.11, 0.36, 0.30, 1.0), Color(0.24, 0.80, 0.56, 0.96))
+	_btn_trade.pressed.connect(func():
+		AudioSynth.play_click()
+		visible = false
+		trade_market_requested.emit(_target_cid)
+	)
+	_actions_box.add_child(_btn_trade)
 
 	_btn_alliance = Button.new()
 	_btn_alliance.text = "Пригласить в союз"
@@ -526,6 +540,10 @@ func refresh_content() -> void:
 	_btn_territory_deal.visible = not at_war
 	_btn_territory_deal.disabled = at_war
 	_btn_territory_deal.tooltip_text = "Купить, продать или обменять области, города, зоны лассо, технику и технологии"
+	if _btn_trade != null:
+		_btn_trade.visible = not at_war
+		_btn_trade.disabled = at_war
+		_btn_trade.tooltip_text = "Открыть контракты на нефть, газ, уголь, сталь, редкие металлы и закупку техники/флота у этого государства"
 
 	var my_al := int(me.get("alliance_id", 0))
 	var t_al := int(tc.get("alliance_id", 0))

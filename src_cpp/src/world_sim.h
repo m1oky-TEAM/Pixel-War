@@ -4,8 +4,10 @@
 #include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
+#include <godot_cpp/variant/packed_float32_array.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/packed_vector2_array.hpp>
+#include <godot_cpp/variant/rect2.hpp>
 #include <godot_cpp/variant/rect2i.hpp>
 #include <godot_cpp/variant/string.hpp>
 #include <godot_cpp/variant/vector2i.hpp>
@@ -169,10 +171,19 @@ struct RegionData {
     int32_t shelters = 1;
     int32_t nuclear_silos = 0;
     int32_t oil_wells = 1;
+    int32_t gas_fields = 1;
+    int32_t coal_mines = 1;
     int32_t steel_mines = 1;
     int32_t tungsten_mines = 0;
     int32_t uranium_mines = 0;
     int32_t farms = 2;
+
+    // Real-world natural resource deposit richness (0..5)
+    uint8_t dep_oil = 1;
+    uint8_t dep_gas = 1;
+    uint8_t dep_coal = 1;
+    uint8_t dep_steel = 1;
+    uint8_t dep_rare = 1;
 };
 
 struct CountryData {
@@ -221,15 +232,46 @@ struct CountryData {
     int64_t mobilization_daily_rate = 0;
 
     double res_oil = 200.0;
+    double res_gas = 180.0;
+    double res_coal = 200.0;
     double res_steel = 300.0;
-    double res_tungsten = 80.0;
+    double res_tungsten = 80.0; // Rare metals / electronics / ballistic guidance
     double res_uranium = 30.0;
     double res_food = 300.0;
     double res_power = 100.0;
     double res_enriched_uranium = 0.0;
 
+    // Daily resource balance breakdown (runtime + synced in MP delta)
+    double prod_oil = 0.0;
+    double prod_gas = 0.0;
+    double prod_coal = 0.0;
+    double prod_steel = 0.0;
+    double prod_rare = 0.0;
+    double cons_oil_army = 0.0;
+    double cons_oil_ind = 0.0;
+    double cons_gas_ind = 0.0;
+    double cons_coal_ind = 0.0;
+    double cons_steel_ind = 0.0;
+    double cons_rare_ind = 0.0;
+    double trade_oil = 0.0;
+    double trade_gas = 0.0;
+    double trade_coal = 0.0;
+    double trade_steel = 0.0;
+    double trade_rare = 0.0;
+    double trade_treasury_daily = 0.0;
+    bool oil_deficit = false;
+    bool gas_deficit = false;
+    bool coal_deficit = false;
+    bool steel_deficit = false;
+    bool rare_deficit = false;
+
     int32_t nukes_tactical = 0;
     int32_t nukes_strategic = 0;
+
+    // Conventional Missile Arsenal (Iskander-M, Oreshnik, TOS-1A Solntsepek)
+    int32_t missiles_iskander = 0;
+    int32_t missiles_oreshnik = 0;
+    int32_t missiles_solntsepek = 0;
 
     std::string active_research_id;
     double research_progress = 0.0;
@@ -295,6 +337,9 @@ struct UnitData {
     int32_t garrison_base_id = 0;   // >0 when stored inside a MilitaryBaseData (hidden from map)
     int32_t heading_to_base_id = 0; // >0 when marching to dock into a MilitaryBaseData
     uint8_t stuck_ticks = 0;
+    float last_fire_tx = 0.0f;
+    float last_fire_ty = 0.0f;
+    uint64_t last_fire_tick = 0;
     std::vector<Vector2> path_waypoints; // Coarse A* navigation path (runtime, rebuilt on move/stuck)
 };
 
@@ -398,6 +443,77 @@ struct SimEvent {
     bool extra_flag = false;
 };
 
+struct ResourceTradeContract {
+    int32_t id = 0;
+    int32_t buyer_id = 0;
+    int32_t seller_id = 0;
+    std::string resource_type; // "oil", "gas", "coal", "steel", "rare"
+    double daily_amount = 10.0;
+    double unit_price = 3.0;
+    double daily_cost = 30.0;
+    std::string route_type = "land"; // "land" or "sea"
+    bool active = true;
+};
+
+struct ArmsShipment {
+    int32_t id = 0;
+    int32_t buyer_id = 0;
+    int32_t seller_id = 0;
+    std::string unit_type;
+    std::string model_name;
+    int32_t count = 1;
+    double total_cost = 0.0;
+    int32_t dest_region_id = 0; // >0 region/port/airfield, <0 -base_id
+    int32_t days_left = 3;
+    int32_t total_days = 3;
+    bool is_mercenary = false;
+};
+
+struct MissileProductionOrder {
+    int32_t id = 0;
+    int32_t country_id = 0;
+    std::string missile_type; // "iskander", "oreshnik", "solntsepek"
+    int32_t count = 1;
+    int32_t days_left = 4;
+    int32_t total_days = 4;
+};
+
+struct CombatProjectile {
+    bool active = false;
+    uint8_t kind = 0;       // 0=tracer,1=tank,2=arty,3=air,4=aa_sam,5=naval,6=iskander,7=oreshnik,8=solntsepek,9=oreshnik_mirv
+    uint8_t payload_id = 0; // 0=visual, 1=iskander, 2=oreshnik, 3=solntsepek, 4=oreshnik_mirv
+    bool intercepted = false;
+    bool split_done = false;
+    float x0 = 0.0f;
+    float y0 = 0.0f;
+    float x1 = 0.0f;
+    float y1 = 0.0f;
+    float x = 0.0f;
+    float y = 0.0f;
+    float prev_x = 0.0f;
+    float prev_y = 0.0f;
+    float altitude = 0.0f;
+    float arc_height = 0.0f;
+    float progress = 0.0f;
+    float speed = 0.16f;
+    float maneuver_phase = 0.0f;
+    int32_t attacker_cid = 0;
+    int32_t target_cid = 0;
+    int32_t id = 0;
+};
+
+struct CombatExplosion {
+    bool active = false;
+    uint8_t kind = 0; // 0=small, 1=medium, 2=iskander, 3=thermobaric, 4=oreshnik_kinetic, 5=aa_intercept
+    float x = 0.0f;
+    float y = 0.0f;
+    float radius = 6.0f;
+    float age = 0.0f;
+    float max_age = 1.0f;
+    float seed = 0.0f;
+    int32_t id = 0;
+};
+
 class PixelWarSim : public Node {
     GDCLASS(PixelWarSim, Node)
 
@@ -426,7 +542,22 @@ private:
     int32_t next_un_res_id = 1;
     int32_t next_base_id = 1;
     int32_t next_peace_conf_id = 1;
+    int32_t next_trade_contract_id = 1;
+    int32_t next_arms_shipment_id = 1;
+    int32_t next_missile_prod_id = 1;
+    int32_t next_proj_id = 1;
+    int32_t next_exp_id = 1;
     int32_t human_country_id = 1;
+
+    static constexpr size_t MAX_PROJECTILES = 512;
+    static constexpr size_t MAX_EXPLOSIONS = 256;
+    std::vector<CombatProjectile> projectile_pool;
+    std::vector<CombatExplosion> explosion_pool;
+    size_t proj_pool_cursor = 0;
+    size_t exp_pool_cursor = 0;
+    std::vector<ResourceTradeContract> trade_contracts;
+    std::vector<ArmsShipment> arms_shipments;
+    std::vector<MissileProductionOrder> missile_production_queue;
 
     std::vector<uint16_t> cell_owner;
     std::vector<uint16_t> cell_region;
@@ -555,11 +686,26 @@ private:
     void step_economy_and_demographics();
     void step_construction_queue();
     void step_unit_production_queue();
+    void step_missile_production_queue();
+    void step_trade_daily();
     void step_research_and_nukes();
     void step_ai_brains();
     void step_units_and_combat();
+    void step_projectiles_and_explosions();
     void step_lasso_capture();
     void step_fallout_and_colonies();
+
+    void init_world_resource_deposits();
+    void init_starting_missiles();
+    void cancel_trade_between(int32_t a, int32_t b, const std::string &reason);
+    bool country_has_coastal_access(int32_t cid) const;
+    bool has_land_trade_corridor(int32_t a, int32_t b) const;
+    int32_t spawn_projectile(uint8_t kind, uint8_t payload_id, float x0, float y0, float x1, float y1,
+                             float speed, float arc_height, int32_t attacker_cid, int32_t target_cid,
+                             bool intercepted = false);
+    int32_t spawn_explosion(uint8_t kind, float x, float y, float radius, float max_age);
+    void resolve_missile_impact(const CombatProjectile &p);
+    double get_missile_range_cells(const std::string &mtype) const;
 
     void paint_bunker_or_aa_in_region(int32_t region_id, bool is_aa, uint8_t new_level);
     int32_t submit_lasso_internal(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode,
@@ -681,6 +827,28 @@ public:
     int32_t cmd_deploy_units_from_base(int32_t country_id, int32_t base_id, const PackedInt32Array &unit_ids, float deploy_tx, float deploy_ty);
     Array get_military_bases_snapshot() const;
     Dictionary get_military_base_info(int32_t base_id) const;
+
+    // Strategic Resources, International Trade & Arms Market
+    Dictionary check_trade_route(int32_t country_a, int32_t country_b) const;
+    Dictionary evaluate_resource_trade(int32_t buyer_id, int32_t seller_id, const String &res_type, double daily_amount) const;
+    Dictionary cmd_create_trade_contract(int32_t buyer_id, int32_t seller_id, const String &res_type, double daily_amount, bool force_accept = false);
+    bool cmd_cancel_trade_contract(int32_t country_id, int32_t contract_id);
+    Array get_trade_contracts(int32_t country_id) const;
+    Dictionary evaluate_arms_deal(int32_t buyer_id, int32_t seller_id, const String &unit_type, int32_t count, bool is_mercenary) const;
+    Dictionary cmd_execute_arms_trade(int32_t buyer_id, int32_t seller_id, const String &unit_type, int32_t count, int32_t dest_region_id, bool is_mercenary, bool force_accept = false);
+    Dictionary cmd_sell_arms_to_country(int32_t seller_id, int32_t buyer_id, const String &unit_type, int32_t count, bool force_accept = false);
+    Array get_arms_shipments(int32_t country_id) const;
+    Dictionary get_world_market_info(int32_t country_id) const;
+
+    // Conventional Ballistic & Rocket Complexes (Iskander-M, Oreshnik, TOS-1A Solntsepek)
+    Dictionary get_missile_arsenal_info(int32_t country_id) const;
+    bool cmd_produce_missile(int32_t country_id, const String &missile_type, int32_t count);
+    Dictionary cmd_launch_missile(int32_t country_id, const String &missile_type, float from_x, float from_y, float tx, float ty, int32_t base_id);
+
+    // Viewport-Culled Zero-Allocation Combat VFX Exports
+    PackedFloat32Array get_visible_projectiles_packed(const Rect2 &view_rect) const;
+    PackedFloat32Array get_visible_explosions_packed(const Rect2 &view_rect) const;
+    Array get_active_strategic_missiles() const;
 
     // Multiplayer Delta Sync & Compressed .pwsave Binary Save/Load
     PackedByteArray pop_network_delta();

@@ -17,6 +17,13 @@ var un_charter_dlg: UNCharterDialog
 var military_base_dlg: MilitaryBaseDialog
 var peace_treaty_dlg: PeaceTreatyDialog
 var territory_deal_dlg: TerritoryDealDialog
+var trade_market_dlg: TradeMarketDialog
+var missile_strike_dlg: MissileStrikeDialog
+
+# Top 5-Strategic-Resource balance strip widgets
+var _res_strip_boxes: Dictionary = {} # key -> PanelContainer
+var _res_strip_vals: Dictionary = {}  # key -> Label
+var _res_strip_nets: Dictionary = {}  # key -> Label
 
 # Top bar widgets (clear labeled blocks + tooltips)
 var _flag_btn: TextureButton
@@ -197,7 +204,8 @@ func _ready() -> void:
 
 func bind_controllers(ctrl: WorldMapController, pdlg: CountryPassportDialog, adlg: CountryActionDialog = null,
 		wdlg: WarAnalyzerDialog = null, udlg: UNCharterDialog = null, bdlg: MilitaryBaseDialog = null,
-		peacedlg: PeaceTreatyDialog = null, dealdlg: TerritoryDealDialog = null) -> void:
+		peacedlg: PeaceTreatyDialog = null, dealdlg: TerritoryDealDialog = null,
+		tradedlg: TradeMarketDialog = null, missiledlg: MissileStrikeDialog = null) -> void:
 	map_ctrl = ctrl
 	passport_dlg = pdlg
 	country_action_dlg = adlg
@@ -206,6 +214,8 @@ func bind_controllers(ctrl: WorldMapController, pdlg: CountryPassportDialog, adl
 	military_base_dlg = bdlg
 	peace_treaty_dlg = peacedlg
 	territory_deal_dlg = dealdlg
+	trade_market_dlg = tradedlg
+	missile_strike_dlg = missiledlg
 	if country_action_dlg != null:
 		country_action_dlg.map_ctrl = map_ctrl
 		country_action_dlg.passport_dlg = passport_dlg
@@ -215,6 +225,14 @@ func bind_controllers(ctrl: WorldMapController, pdlg: CountryPassportDialog, adl
 			country_action_dlg.peace_conference_requested.connect(_on_peace_requested_for_target)
 		if not country_action_dlg.territory_deal_requested.is_connected(_on_territory_deal_requested):
 			country_action_dlg.territory_deal_requested.connect(_on_territory_deal_requested)
+		if not country_action_dlg.trade_market_requested.is_connected(_on_trade_market_requested):
+			country_action_dlg.trade_market_requested.connect(_on_trade_market_requested)
+	if military_base_dlg != null:
+		if not military_base_dlg.missile_strike_requested.is_connected(_on_missile_strike_from_base):
+			military_base_dlg.missile_strike_requested.connect(_on_missile_strike_from_base)
+	if missile_strike_dlg != null:
+		if not missile_strike_dlg.targeting_requested.is_connected(_on_missile_targeting_requested):
+			missile_strike_dlg.targeting_requested.connect(_on_missile_targeting_requested)
 	if war_analyzer_dlg != null:
 		if not war_analyzer_dlg.peace_requested.is_connected(_on_peace_conference_open):
 			war_analyzer_dlg.peace_requested.connect(_on_peace_conference_open)
@@ -446,6 +464,83 @@ func _build_ui() -> void:
 	menu_btn.pressed.connect(func(): return_to_menu_requested.emit())
 	tb.add_child(menu_btn)
 
+	# ==================== COMPACT 5-RESOURCE STRATEGIC BALANCE STRIP ====================
+	var res_strip := PanelContainer.new()
+	res_strip.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	res_strip.offset_left = 72
+	res_strip.offset_top = 58
+	res_strip.offset_right = 768
+	res_strip.offset_bottom = 86
+	res_strip.mouse_filter = Control.MOUSE_FILTER_STOP
+	res_strip.add_theme_stylebox_override("panel", _make_card_style(Color(0.050, 0.068, 0.104, 0.90), Color(0.18, 0.27, 0.40, 0.92), 8))
+	add_child(res_strip)
+
+	var rsh := HBoxContainer.new()
+	rsh.add_theme_constant_override("separation", 10)
+	res_strip.add_child(rsh)
+
+	var res_strip_defs := [
+		["oil", "Нефть", "oil", Color(0.80, 0.86, 0.94)],
+		["gas", "Газ", "gas", Color(0.42, 0.84, 1.0)],
+		["coal", "Уголь", "coal", Color(0.74, 0.78, 0.84)],
+		["steel", "Сталь", "steel", Color(0.86, 0.90, 0.96)],
+		["rare", "Редк.", "rare", Color(0.76, 0.62, 1.0)],
+	]
+	for rsd in res_strip_defs:
+		var rkey: String = str(rsd[0])
+		var pill := PanelContainer.new()
+		pill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pill.mouse_filter = Control.MOUSE_FILTER_STOP
+		pill.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		pill.add_theme_stylebox_override("panel", _make_card_style(Color(0.065, 0.090, 0.135, 0.85), Color(0.16, 0.24, 0.36, 0.75), 6))
+		pill.gui_input.connect(func(inp: InputEvent):
+			if inp is InputEventMouseButton:
+				var mb := inp as InputEventMouseButton
+				if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+					if trade_market_dlg != null:
+						trade_market_dlg.open_market(0, 0)
+					AudioSynth.play_click()
+		)
+		var ph := HBoxContainer.new()
+		ph.add_theme_constant_override("separation", 4)
+		ph.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		pill.add_child(ph)
+
+		var ric := TextureRect.new()
+		ric.texture = IconLibrary.get_icon(str(rsd[2]))
+		ric.custom_minimum_size = Vector2(14, 14)
+		ric.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ric.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ric.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ph.add_child(ric)
+
+		var rn := Label.new()
+		rn.text = str(rsd[1])
+		rn.add_theme_font_size_override("font_size", 10)
+		rn.add_theme_color_override("font_color", Color(0.60, 0.70, 0.82))
+		rn.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ph.add_child(rn)
+
+		var rv := Label.new()
+		rv.text = "0"
+		rv.add_theme_font_override("font", IconLibrary.get_mono_font(true))
+		rv.add_theme_font_size_override("font_size", 11)
+		rv.add_theme_color_override("font_color", rsd[3])
+		rv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ph.add_child(rv)
+
+		var rnet := Label.new()
+		rnet.text = "+0.0"
+		rnet.add_theme_font_override("font", IconLibrary.get_mono_font(false))
+		rnet.add_theme_font_size_override("font_size", 10)
+		rnet.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ph.add_child(rnet)
+
+		rsh.add_child(pill)
+		_res_strip_boxes[rkey] = pill
+		_res_strip_vals[rkey] = rv
+		_res_strip_nets[rkey] = rnet
+
 	# ==================== LEFT COMPACT ICON RAIL + TWEEN SLIDE DRAWER ====================
 	var rail := PanelContainer.new()
 	rail.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
@@ -515,6 +610,30 @@ func _build_ui() -> void:
 		AudioSynth.play_click()
 	)
 	rail_vb.add_child(war_rail_btn)
+
+	var trade_rail_btn := Button.new()
+	trade_rail_btn.icon = IconLibrary.get_icon("trade")
+	trade_rail_btn.tooltip_text = "Торговля и мировой рынок (сырьё, техника, флот, подлодки, наёмники)"
+	trade_rail_btn.custom_minimum_size = Vector2(36, 38)
+	trade_rail_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	trade_rail_btn.pressed.connect(func():
+		if trade_market_dlg != null:
+			trade_market_dlg.open_market(0, 0)
+		AudioSynth.play_click()
+	)
+	rail_vb.add_child(trade_rail_btn)
+
+	var missile_rail_btn := Button.new()
+	missile_rail_btn.icon = IconLibrary.get_icon("missile")
+	missile_rail_btn.tooltip_text = "Ракетные комплексы: Искандер-М, Орешник, Солнцепёк"
+	missile_rail_btn.custom_minimum_size = Vector2(36, 38)
+	missile_rail_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	missile_rail_btn.pressed.connect(func():
+		if missile_strike_dlg != null:
+			missile_strike_dlg.open_dialog(0)
+		AudioSynth.play_click()
+	)
+	rail_vb.add_child(missile_rail_btn)
 
 	_drawer_panel = PanelContainer.new()
 	_drawer_panel.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
@@ -640,6 +759,32 @@ func _build_ui() -> void:
 		AudioSynth.play_click()
 	)
 	bb.add_child(deal_tool_btn)
+
+	var trade_tool_btn := Button.new()
+	trade_tool_btn.text = "Торговля"
+	trade_tool_btn.icon = IconLibrary.get_icon("trade")
+	trade_tool_btn.tooltip_text = "Мировой рынок: контракты на нефть, газ, уголь, сталь, редкие металлы и покупка техники/флота/пехоты"
+	trade_tool_btn.add_theme_color_override("font_color", Color(0.38, 0.94, 0.66))
+	trade_tool_btn.pressed.connect(func():
+		_hide_lasso_planner(false)
+		if trade_market_dlg != null:
+			trade_market_dlg.open_market(0, 0)
+		AudioSynth.play_click()
+	)
+	bb.add_child(trade_tool_btn)
+
+	var missile_tool_btn := Button.new()
+	missile_tool_btn.text = "Ракетный удар"
+	missile_tool_btn.icon = IconLibrary.get_icon("missile")
+	missile_tool_btn.tooltip_text = "Пуск и производство ракетных комплексов: Искандер-М, Орешник, Солнцепёк"
+	missile_tool_btn.add_theme_color_override("font_color", Color(0.98, 0.60, 0.28))
+	missile_tool_btn.pressed.connect(func():
+		_hide_lasso_planner(false)
+		if missile_strike_dlg != null:
+			missile_strike_dlg.open_dialog(0)
+		AudioSynth.play_click()
+	)
+	bb.add_child(missile_tool_btn)
 
 	_tool_lbl = Label.new()
 	_tool_lbl.text = "Режим: Выбор"
@@ -1305,9 +1450,11 @@ func _build_economy_tab() -> void:
 		["ПВО / ПРО (340 | 10 дн.)", "aa_battery", "radar", "Цена: 340 казны, 40 стали, 14 вольфрама (электроника) | Стройка: 10 дн.\nПерехватывает авиацию и ядерные ракеты"],
 		["Убежище ГО (150 | 6 дн.)", "shelter", "shelter", "Цена: 150 казны, 20 стали | Стройка: 6 дн.\nСнижает потери населения при ударах"],
 		["Ядерная шахта (850 | 18 дн.)", "nuclear_silo", "nuke", "Цена: 850 казны, 120 стали | Стройка: 18 дн.\nТребует изучения ядерной ветки"],
-		["Нефтяная вышка (160 | 6 дн.)", "oil_well", "oil", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча нефти для техники и флота"],
-		["Стальной рудник (160 | 6 дн.)", "steel_mine", "steel", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча стали для строительства и танков"],
-		["Вольфрам (160 | 6 дн.)", "tungsten_mine", "steel", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча вольфрама для тяжёлой бронетехники"],
+		["Нефтяная вышка (160 | 6 дн.)", "oil_well", "oil", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча нефти для техники, авиации, флота и ракет"],
+		["Газовый промысел (160 | 6 дн.)", "gas_field", "gas", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча природного газа для энергетики и химпрома"],
+		["Угольная шахта (160 | 6 дн.)", "coal_mine", "coal", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча угля для тяжёлой индустрии и металлургии"],
+		["Железорудн. рудник (160 | 6 дн.)", "steel_mine", "steel", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча железной руды и стали для бронетехники и флота"],
+		["Редкие металлы (160 | 6 дн.)", "tungsten_mine", "rare", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча редких металлов для электроники, ПВО и баллистических ракет"],
 		["Урановая шахта (160 | 6 дн.)", "uranium_mine", "nuke", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча урана для ядерной программы"],
 		["Агрокомплекс (160 | 6 дн.)", "farm", "housing", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nПродовольствие для роста населения"],
 	]
@@ -2357,6 +2504,22 @@ func _on_base_deploy_target_requested(base_id: int, unit_ids: Array) -> void:
 	_show_toast("Укажите кликом ЛКМ на карте точку развёртывания гарнизона", false)
 
 
+func _on_trade_market_requested(target_cid: int) -> void:
+	if trade_market_dlg != null:
+		trade_market_dlg.open_market(target_cid, 0)
+
+
+func _on_missile_strike_from_base(base_id: int) -> void:
+	if missile_strike_dlg != null:
+		missile_strike_dlg.open_dialog(base_id)
+
+
+func _on_missile_targeting_requested(missile_type: String, base_id: int, from_pos: Vector2, range_cells: float, missile_name: String) -> void:
+	if map_ctrl != null:
+		map_ctrl.set_missile_target_mode(missile_type, base_id, from_pos, range_cells, missile_name)
+	_show_toast("Наведение %s: кликните ЛКМ по цели внутри круга дальности (ПКМ — отмена)" % missile_name, false)
+
+
 func _on_battle_clicked(attacker_id: int, defender_id: int) -> void:
 	if war_analyzer_dlg != null:
 		war_analyzer_dlg.open_dialog(attacker_id, defender_id)
@@ -2386,9 +2549,11 @@ func _on_map_cell_hovered(cid: int, rid: int, _cell: Vector2i) -> void:
 		return
 	var cinfo: Dictionary = GameBridge.sim.call("get_country_info", cid)
 	var rinfo: Dictionary = GameBridge.sim.call("get_region_info", rid)
-	_hover_lbl.text = "%s  |  %s (г. %s)  |  Население: %s  |  Бункеры: %d  ПВО: %d" % [
+	_hover_lbl.text = "%s  |  %s (г. %s)  |  Нас.: %s  |  Мест-я: Н%d Г%d У%d С%d Р%d  |  Бунк.: %d ПВО: %d" % [
 		str(cinfo.get("name", "")), str(rinfo.get("name", "")), str(rinfo.get("city", "")),
 		IconLibrary.format_int(int(rinfo.get("population", 0))),
+		int(rinfo.get("dep_oil", 0)), int(rinfo.get("dep_gas", 0)), int(rinfo.get("dep_coal", 0)),
+		int(rinfo.get("dep_steel", 0)), int(rinfo.get("dep_rare", 0)),
 		int(rinfo.get("bunkers", 0)), int(rinfo.get("aa_batteries", 0))
 	]
 
@@ -2405,6 +2570,7 @@ func _on_tool_changed(t: String) -> void:
 		"deal_lasso": _tool_lbl.text = "Сделка (Лассо): обведите произвольный участок земли на карте"
 		"nuke_tac": _tool_lbl.text = "Тактический ядерный удар: укажите цель"
 		"nuke_strat": _tool_lbl.text = "Стратегическая МБР: укажите цель"
+		"missile_strike": _tool_lbl.text = "Ракетный удар: выберите цель в радиусе действия (ЛКМ)"
 	if _mil_pick_btn != null:
 		if t == "pick_spawn":
 			_style_compact_btn(_mil_pick_btn, Color(0.45, 0.32, 0.08, 0.96), Color(0.56, 0.40, 0.10, 1.0), Color(0.98, 0.78, 0.26, 1.0), 7.0, 3.0)
@@ -2542,14 +2708,55 @@ func refresh_hud() -> void:
 	_income_lbl.text = "(%+.1f/д)" % inc
 	_income_lbl.add_theme_color_override("font_color", Color(0.35, 0.92, 0.56) if inc >= 0.0 else Color(0.96, 0.36, 0.34))
 	_treasury_box.tooltip_text = (
-		"Казна государства: %s (доход %+.1f/день)\n" +
-		"ВВП: $%.1f млрд\n" +
-		"Запасы сырья: Нефть %.0f | Сталь %.0f | Вольфрам %.0f | Уран %.0f | Энергия %+.0f"
+		"Казна государства: %s (доход %+.1f/день, торговля %+.1f/д)\n" +
+		"ВВП: $%.1f млрд | Энергобаланс: %+.0f\n" +
+		"Ракеты в арсенале: Искандер-М %d | Орешник %d | Солнцепёк %d"
 	) % [
-		IconLibrary.format_int(int(c.get("treasury", 0.0))), inc, float(c.get("gdp", 0.0)),
-		float(c.get("oil", 0.0)), float(c.get("steel", 0.0)), float(c.get("tungsten", 0.0)),
-		float(c.get("uranium", 0.0)), float(c.get("power", 0.0))
+		IconLibrary.format_int(int(c.get("treasury", 0.0))), inc, float(c.get("trade_treasury_daily", 0.0)),
+		float(c.get("gdp", 0.0)), float(c.get("power", 0.0)),
+		int(c.get("missiles_iskander", 0)), int(c.get("missiles_oreshnik", 0)), int(c.get("missiles_solntsepek", 0))
 	]
+
+	# Update 5 Strategic Resources top strip + rich hover tooltips!
+	var rbal: Dictionary = c.get("res_balance", {})
+	var res_ru_names := {
+		"oil": ["Нефть (топливо)", "При дефиците скорость танков, авиации и флота снижается на 42%!"],
+		"gas": ["Природный газ", "Обеспечивает электростанции и химическую промышленность."],
+		"coal": ["Уголь", "Питает тяжёлую промышленность и металлургию."],
+		"steel": ["Железная руда / Сталь", "При дефиците замедляется выпуск техники, флота и ракет (-50%)."],
+		"rare": ["Редкие металлы", "Необходимы для электроники, ПВО и баллистических ракет (дефицит замедляет сборку на 50%)."],
+	}
+	for rk in ["oil", "gas", "coal", "steel", "rare"]:
+		if not _res_strip_vals.has(rk):
+			continue
+		var rd: Dictionary = rbal.get(rk, {})
+		var st_v := float(rd.get("stock", c.get(rk, 0.0)))
+		var net_v := float(rd.get("net", 0.0))
+		var prod_v := float(rd.get("prod", 0.0))
+		var ca_v := float(rd.get("cons_army", 0.0))
+		var ci_v := float(rd.get("cons_ind", 0.0))
+		var tr_v := float(rd.get("trade", 0.0))
+		var is_def := bool(rd.get("deficit", false))
+		(_res_strip_vals[rk] as Label).text = "%.0f" % st_v
+		var nl: Label = _res_strip_nets[rk]
+		nl.text = "%+.1f" % net_v
+		nl.add_theme_color_override("font_color", Color(0.98, 0.34, 0.30) if (is_def or net_v < -0.2) else (Color(0.36, 0.92, 0.56) if net_v > 0.1 else Color(0.76, 0.82, 0.90)))
+		var box: PanelContainer = _res_strip_boxes[rk]
+		if is_def:
+			box.add_theme_stylebox_override("panel", _make_card_style(Color(0.24, 0.08, 0.08, 0.94), Color(0.96, 0.34, 0.30, 0.95), 6))
+		else:
+			box.add_theme_stylebox_override("panel", _make_card_style(Color(0.065, 0.090, 0.135, 0.85), Color(0.16, 0.24, 0.36, 0.75), 6))
+		var rmeta: Array = res_ru_names[rk]
+		box.tooltip_text = (
+			"%s: запас %.0f ед. (баланс %+.1f/день)\n" +
+			"  Добыча в регионах: +%.1f/д\n" +
+			"  Потребление армией: -%.1f/д | Заводами: -%.1f/д\n" +
+			"  Торговля (экспорт/импорт): %+.1f/д\n%s\n%s"
+		) % [
+			str(rmeta[0]), st_v, net_v, prod_v, ca_v, ci_v, tr_v,
+			("ВНИМАНИЕ: ДЕФИЦИТ! " + str(rmeta[1])) if is_def else str(rmeta[1]),
+			"ЛКМ — открыть окно «Торговля и мировой рынок»"
+		]
 
 	# 2. Точное население
 	var tot_pop := int(c.get("population", 0))
@@ -2678,6 +2885,7 @@ func _refresh_region_stats() -> void:
 	_eco_region_stats.text = (
 		"Население: %s / Жилой фонд: %s (%d кв. домов)\n" +
 		"Заводы: %d гражд. / %d воен. / %d верфей | Электро: %d\n" +
+		"Добыча: Нефть %d (мест.%d/5) | Газ %d (%d/5) | Уголь %d (%d/5) | Руда %d (%d/5) | Редк. %d (%d/5)\n" +
 		"Оборона: Бункеры %d/5 | ПВО %d/5 | Убежища %d/10 | Шахты: %d"
 	) % [
 		IconLibrary.format_int(int(r.get("population", 0))),
@@ -2685,6 +2893,11 @@ func _refresh_region_stats() -> void:
 		int(r.get("housing_districts", 0)),
 		int(r.get("civ_factories", 0)), int(r.get("mil_factories", 0)), int(r.get("dockyards", 0)),
 		int(r.get("power_plants", 0)),
+		int(r.get("oil_wells", 0)), int(r.get("dep_oil", 0)),
+		int(r.get("gas_fields", 0)), int(r.get("dep_gas", 0)),
+		int(r.get("coal_mines", 0)), int(r.get("dep_coal", 0)),
+		int(r.get("steel_mines", 0)), int(r.get("dep_steel", 0)),
+		int(r.get("tungsten_mines", 0)), int(r.get("dep_rare", 0)),
 		int(r.get("bunkers", 0)), int(r.get("aa_batteries", 0)), int(r.get("shelters", 0)), int(r.get("nuclear_silos", 0))
 	]
 

@@ -7,6 +7,7 @@ extends PanelContainer
 ## - Upgrade base level (increases capacity +10 divs, fortifications, and air defense).
 
 signal deploy_target_mode_requested(base_id: int, unit_ids: Array)
+signal missile_strike_requested(base_id: int)
 
 var _base_id: int = -1
 var _title_lbl: Label
@@ -18,6 +19,7 @@ var _deploy_sel_btn: Button
 var _deploy_all_btn: Button
 var _deploy_front_btn: Button
 var _upgrade_btn: Button
+var _missile_btn: Button
 
 
 func _ready() -> void:
@@ -173,6 +175,20 @@ func _build_ui() -> void:
 	_style_btn(_upgrade_btn, Color(0.14, 0.18, 0.28, 0.96), Color(0.20, 0.26, 0.40, 1.0), Color(0.44, 0.58, 0.80, 1.0))
 	_upgrade_btn.pressed.connect(_on_upgrade_pressed)
 	r2.add_child(_upgrade_btn)
+
+	_missile_btn = Button.new()
+	_missile_btn.text = "Ракетный удар с этой базы (Искандер-М / Орешник / Солнцепёк)"
+	_missile_btn.icon = IconLibrary.get_icon("missile")
+	_missile_btn.custom_minimum_size = Vector2(0, 34)
+	_missile_btn.add_theme_font_size_override("font_size", 11)
+	_style_btn(_missile_btn, Color(0.42, 0.14, 0.08, 0.96), Color(0.56, 0.20, 0.12, 1.0), Color(0.96, 0.56, 0.24, 1.0))
+	_missile_btn.pressed.connect(func():
+		if _base_id > 0:
+			missile_strike_requested.emit(_base_id)
+			visible = false
+			AudioSynth.play_click()
+	)
+	root.add_child(_missile_btn)
 
 
 func open_for_base(base_id: int) -> void:
@@ -334,3 +350,5 @@ func refresh() -> void:
 	else:
 		_upgrade_btn.text = "Ур.%d (%dк, %dст)" % [lvl + 1, int(info.get("upgrade_cost_treasury", 280)), int(info.get("upgrade_cost_steel", 30))]
 		_upgrade_btn.disabled = not can_ctrl
+	if _missile_btn != null:
+		_missile_btn.disabled = not can_ctrl

@@ -17,7 +17,7 @@ namespace godot {
 namespace {
 
 constexpr uint32_t PWSV_MAGIC = 0x56535750u; // "PWSV"
-constexpr uint32_t PWSV_VERSION = 6u;
+constexpr uint32_t PWSV_VERSION = 7u;
 
 std::string format_date_ru(int32_t day, int32_t month, int32_t year) {
     char buf[32];
@@ -36,9 +36,11 @@ std::string building_type_to_ru(const std::string &bt) {
     if (bt == "aa_battery") return "Комплекс ПВО/ПРО";
     if (bt == "shelter") return "Гражданское убежище";
     if (bt == "nuclear_silo") return "Ядерная шахта";
-    if (bt == "oil_well") return "Нефтяная скважина";
-    if (bt == "steel_mine") return "Сталелитейный комбинат";
-    if (bt == "tungsten_mine") return "Вольфрамовый рудник";
+    if (bt == "oil_well") return "Нефтяная вышка";
+    if (bt == "gas_field") return "Газовый промысел";
+    if (bt == "coal_mine") return "Угольная шахта";
+    if (bt == "steel_mine") return "Железорудный рудник";
+    if (bt == "tungsten_mine") return "Рудник редких металлов";
     if (bt == "uranium_mine") return "Урановый рудник";
     if (bt == "farm") return "Агрокомплекс";
     return bt;
@@ -291,7 +293,10 @@ float fbm(float x, float y, int seed) {
 
 } // namespace
 
-PixelWarSim::PixelWarSim() = default;
+PixelWarSim::PixelWarSim() {
+    projectile_pool.resize(MAX_PROJECTILES);
+    explosion_pool.resize(MAX_EXPLOSIONS);
+}
 
 void PixelWarSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("is_initialized"), &PixelWarSim::is_initialized);
@@ -430,6 +435,36 @@ void PixelWarSim::_bind_methods() {
                          &PixelWarSim::cmd_deploy_units_from_base);
     ClassDB::bind_method(D_METHOD("get_military_bases_snapshot"), &PixelWarSim::get_military_bases_snapshot);
     ClassDB::bind_method(D_METHOD("get_military_base_info", "base_id"), &PixelWarSim::get_military_base_info);
+
+    // Strategic Resources, Trade & Arms Market
+    ClassDB::bind_method(D_METHOD("check_trade_route", "country_a", "country_b"), &PixelWarSim::check_trade_route);
+    ClassDB::bind_method(D_METHOD("evaluate_resource_trade", "buyer_id", "seller_id", "res_type", "daily_amount"),
+                         &PixelWarSim::evaluate_resource_trade);
+    ClassDB::bind_method(D_METHOD("cmd_create_trade_contract", "buyer_id", "seller_id", "res_type", "daily_amount", "force_accept"),
+                         &PixelWarSim::cmd_create_trade_contract, DEFVAL(false));
+    ClassDB::bind_method(D_METHOD("cmd_cancel_trade_contract", "country_id", "contract_id"),
+                         &PixelWarSim::cmd_cancel_trade_contract);
+    ClassDB::bind_method(D_METHOD("get_trade_contracts", "country_id"), &PixelWarSim::get_trade_contracts);
+    ClassDB::bind_method(D_METHOD("evaluate_arms_deal", "buyer_id", "seller_id", "unit_type", "count", "is_mercenary"),
+                         &PixelWarSim::evaluate_arms_deal);
+    ClassDB::bind_method(D_METHOD("cmd_execute_arms_trade", "buyer_id", "seller_id", "unit_type", "count", "dest_region_id", "is_mercenary", "force_accept"),
+                         &PixelWarSim::cmd_execute_arms_trade, DEFVAL(false));
+    ClassDB::bind_method(D_METHOD("cmd_sell_arms_to_country", "seller_id", "buyer_id", "unit_type", "count", "force_accept"),
+                         &PixelWarSim::cmd_sell_arms_to_country, DEFVAL(false));
+    ClassDB::bind_method(D_METHOD("get_arms_shipments", "country_id"), &PixelWarSim::get_arms_shipments);
+    ClassDB::bind_method(D_METHOD("get_world_market_info", "country_id"), &PixelWarSim::get_world_market_info);
+
+    // Conventional Missile Arsenal (Iskander-M, Oreshnik, TOS-1A Solntsepek)
+    ClassDB::bind_method(D_METHOD("get_missile_arsenal_info", "country_id"), &PixelWarSim::get_missile_arsenal_info);
+    ClassDB::bind_method(D_METHOD("cmd_produce_missile", "country_id", "missile_type", "count"),
+                         &PixelWarSim::cmd_produce_missile);
+    ClassDB::bind_method(D_METHOD("cmd_launch_missile", "country_id", "missile_type", "from_x", "from_y", "tx", "ty", "base_id"),
+                         &PixelWarSim::cmd_launch_missile);
+
+    // Viewport-Culled Zero-Alloc Combat VFX Pools
+    ClassDB::bind_method(D_METHOD("get_visible_projectiles_packed", "view_rect"), &PixelWarSim::get_visible_projectiles_packed);
+    ClassDB::bind_method(D_METHOD("get_visible_explosions_packed", "view_rect"), &PixelWarSim::get_visible_explosions_packed);
+    ClassDB::bind_method(D_METHOD("get_active_strategic_missiles"), &PixelWarSim::get_active_strategic_missiles);
 
     ClassDB::bind_method(D_METHOD("pop_network_delta"), &PixelWarSim::pop_network_delta);
     ClassDB::bind_method(D_METHOD("apply_network_delta", "bytes"), &PixelWarSim::apply_network_delta);
@@ -1313,11 +1348,23 @@ bool PixelWarSim::load_baked_world(const String &ownership_png_path, const Strin
     active_battles.clear();
     construction_queue.clear();
     unit_production_queue.clear();
+    trade_contracts.clear();
+    arms_shipments.clear();
+    missile_production_queue.clear();
+    projectile_pool.assign(MAX_PROJECTILES, CombatProjectile{});
+    explosion_pool.assign(MAX_EXPLOSIONS, CombatExplosion{});
+    proj_pool_cursor = 0;
+    exp_pool_cursor = 0;
     next_unit_prod_id = 1;
     next_war_id = 1;
     next_un_res_id = 1;
     next_base_id = 1;
     next_peace_conf_id = 1;
+    next_trade_contract_id = 1;
+    next_arms_shipment_id = 1;
+    next_missile_prod_id = 1;
+    next_proj_id = 1;
+    next_exp_id = 1;
     recent_events.clear();
     net_dirty_cells.clear();
     net_dirty_set.clear();
@@ -1455,6 +1502,8 @@ bool PixelWarSim::load_baked_world(const String &ownership_png_path, const Strin
     }
     rebuild_country_neighbors();
     init_country_cell_counts();
+    init_world_resource_deposits();
+    init_starting_missiles();
     recompute_country_aggregates();
     spawn_starting_forces();
     recompute_supply_encirclements();
@@ -1494,11 +1543,23 @@ bool PixelWarSim::generate_procedural_world(int32_t seed, int32_t width, int32_t
     active_battles.clear();
     construction_queue.clear();
     unit_production_queue.clear();
+    trade_contracts.clear();
+    arms_shipments.clear();
+    missile_production_queue.clear();
+    projectile_pool.assign(MAX_PROJECTILES, CombatProjectile{});
+    explosion_pool.assign(MAX_EXPLOSIONS, CombatExplosion{});
+    proj_pool_cursor = 0;
+    exp_pool_cursor = 0;
     next_unit_prod_id = 1;
     next_war_id = 1;
     next_un_res_id = 1;
     next_base_id = 1;
     next_peace_conf_id = 1;
+    next_trade_contract_id = 1;
+    next_arms_shipment_id = 1;
+    next_missile_prod_id = 1;
+    next_proj_id = 1;
+    next_exp_id = 1;
     recent_events.clear();
     net_dirty_cells.clear();
     net_dirty_set.clear();
@@ -1644,6 +1705,13 @@ bool PixelWarSim::generate_procedural_world(int32_t seed, int32_t width, int32_t
     }
 
     rebuild_region_cell_counts();
+    trade_contracts.clear();
+    arms_shipments.clear();
+    missile_production_queue.clear();
+    projectile_pool.assign(MAX_PROJECTILES, CombatProjectile{});
+    explosion_pool.assign(MAX_EXPLOSIONS, CombatExplosion{});
+    init_world_resource_deposits();
+    init_starting_missiles();
     recompute_country_aggregates();
     rebuild_country_neighbors();
     init_country_cell_counts();
@@ -1960,6 +2028,8 @@ void PixelWarSim::apply_finished_building(CountryData &c, RegionData &r, const s
     } else if (bt == "nuclear_silo") {
         r.nuclear_silos += count;
     } else if (bt == "oil_well") r.oil_wells += count;
+    else if (bt == "gas_field") r.gas_fields += count;
+    else if (bt == "coal_mine") r.coal_mines += count;
     else if (bt == "steel_mine") r.steel_mines += count;
     else if (bt == "tungsten_mine") r.tungsten_mines += count;
     else if (bt == "uranium_mine") r.uranium_mines += count;
@@ -1995,7 +2065,8 @@ bool PixelWarSim::cmd_build_in_region(int32_t country_id, int32_t region_id,
         if (!has_tech(c, "nuc_icbm") && !has_tech(c, "nuc_warheads")) return false;
         cost_t = 850.0; cost_steel = 120.0; base_days = 18;
     }
-    else if (bt == "oil_well" || bt == "steel_mine" || bt == "tungsten_mine" ||
+    else if (bt == "oil_well" || bt == "gas_field" || bt == "coal_mine" ||
+             bt == "steel_mine" || bt == "tungsten_mine" ||
              bt == "uranium_mine" || bt == "farm") {
         cost_t = 160.0; cost_steel = 18.0; base_days = 6;
     } else {
@@ -2235,11 +2306,17 @@ int32_t PixelWarSim::spawn_unit_at_point(int32_t country_id, const UnitTypeDef &
 
 void PixelWarSim::step_unit_production_queue() {
     if (unit_production_queue.empty()) return;
+    bool slow_day = ((sim_tick / 12) % 2 == 1);
     for (auto it = unit_production_queue.begin(); it != unit_production_queue.end();) {
         auto cit = countries.find(it->country_id);
         auto uit = unit_index.find(it->unit_type);
         if (cit == countries.end() || !cit->second.alive || uit == unit_index.end()) {
             it = unit_production_queue.erase(it);
+            continue;
+        }
+        // Steel / Rare Metals deficit slows military hardware assembly by 50%
+        if ((cit->second.steel_deficit || cit->second.rare_deficit) && slow_day) {
+            ++it;
             continue;
         }
         it->days_left--;
@@ -3280,6 +3357,8 @@ void PixelWarSim::declare_war_internal(int32_t a, int32_t b, bool call_allies, c
     auto &ma_b = ib->second.mil_access_with;
     ma_b.erase(std::remove(ma_b.begin(), ma_b.end(), a), ma_b.end());
 
+    cancel_trade_between(a, b, "объявление войны");
+
     int32_t wid = find_or_create_war_record(a, b, goal,
                                             a_reason.empty() ? "Инициатор" : a_reason,
                                             b_reason.empty() ? "Оборона территории" : b_reason,
@@ -3914,6 +3993,8 @@ bool PixelWarSim::cmd_diplomacy_action(int32_t actor_id, int32_t target_id,
         a.gdp_billions += b.gdp_billions;
         a.manpower += b.manpower;
         a.res_oil += b.res_oil;
+        a.res_gas += b.res_gas;
+        a.res_coal += b.res_coal;
         a.res_steel += b.res_steel;
         a.res_tungsten += b.res_tungsten;
         a.res_uranium += b.res_uranium;
@@ -3921,6 +4002,9 @@ bool PixelWarSim::cmd_diplomacy_action(int32_t actor_id, int32_t target_id,
         a.res_enriched_uranium += b.res_enriched_uranium;
         a.nukes_tactical += b.nukes_tactical;
         a.nukes_strategic += b.nukes_strategic;
+        a.missiles_iskander += b.missiles_iskander;
+        a.missiles_oreshnik += b.missiles_oreshnik;
+        a.missiles_solntsepek += b.missiles_solntsepek;
 
         b.alive = false;
         b.overlord_id = 0;
@@ -4103,11 +4187,13 @@ void PixelWarSim::step_economy_and_demographics() {
 
     step_construction_queue();
     step_unit_production_queue();
+    step_missile_production_queue();
     step_military_bases_daily();
     step_international_orgs_daily();
 
     struct CountryEcoAcc {
-        int32_t civ = 0, mil = 0, infra = 0, pow = 0, oil = 0, steel = 0, tung = 0, uran = 0, farm = 0;
+        int32_t civ = 0, mil = 0, infra = 0, pow = 0, uran = 0, farm = 0;
+        double oil_out = 0.0, gas_out = 0.0, coal_out = 0.0, steel_out = 0.0, rare_out = 0.0;
         int32_t unit_cnt = 0;
         int64_t pop = 0, house = 0, active_army = 0;
         double upkeep = 0.0;
@@ -4156,14 +4242,19 @@ void PixelWarSim::step_economy_and_demographics() {
         a.mil += r.mil_factories;
         a.infra += r.infrastructure;
         a.pow += r.power_plants;
-        a.oil += r.oil_wells;
-        a.steel += r.steel_mines;
-        a.tung += r.tungsten_mines;
+        a.oil_out += static_cast<double>(r.oil_wells) * (0.65 + static_cast<double>(r.dep_oil) * 0.45);
+        a.gas_out += static_cast<double>(r.gas_fields) * (0.65 + static_cast<double>(r.dep_gas) * 0.45);
+        a.coal_out += static_cast<double>(r.coal_mines) * (0.65 + static_cast<double>(r.dep_coal) * 0.45);
+        a.steel_out += static_cast<double>(r.steel_mines) * (0.65 + static_cast<double>(r.dep_steel) * 0.45);
+        a.rare_out += static_cast<double>(r.tungsten_mines) * (0.65 + static_cast<double>(r.dep_rare) * 0.45);
         a.uran += r.uranium_mines;
         a.farm += r.farms;
         a.pop += r.population;
         a.house += r.housing_capacity;
     }
+
+    // Execute international trade contracts & pending arms deliveries BEFORE daily balance snapshot
+    step_trade_daily();
 
     for (auto &ckv : countries) {
         CountryData &c = ckv.second;
@@ -4221,6 +4312,8 @@ void PixelWarSim::step_economy_and_demographics() {
         double power_gen = static_cast<double>(a.pow) * 6.5;
         c.res_power = power_gen - power_need;
         double power_eff = (c.res_power >= 0.0) ? 1.0 : 0.72;
+        if (c.res_gas < 1.5) power_eff *= 0.86;
+        if (c.res_coal < 1.5) eco_mod *= 0.88;
 
         double sanctions_inc_mult = 1.0;
         double sanctions_pp_mult = 1.0;
@@ -4244,21 +4337,44 @@ void PixelWarSim::step_economy_and_demographics() {
             double tribute = std::max(0.0, daily_income * 0.25);
             net_income -= tribute;
             countries[c.overlord_id].treasury += tribute;
-            countries[c.overlord_id].res_oil += static_cast<double>(a.oil) * 0.6;
-            countries[c.overlord_id].res_steel += static_cast<double>(a.steel) * 0.8;
+            countries[c.overlord_id].res_oil += a.oil_out * 0.4;
+            countries[c.overlord_id].res_steel += a.steel_out * 0.5;
         }
 
-        c.daily_income = net_income;
+        c.daily_income = net_income + c.trade_treasury_daily;
         c.treasury = std::max(0.0, c.treasury + net_income);
         double pp_gain = (1.6 + (c.stability / 100.0) * 1.4 +
                           (c.government == "authoritarian" ? 0.5 : (c.government == "theocracy" ? 0.6 : 0.0))) * sanctions_pp_mult;
         c.political_power = std::min(2000.0, c.political_power + pp_gain);
         c.gdp_billions = std::max(0.2, c.gdp_billions + (a.civ * 0.05 * power_eff * mob_factory_mult));
-        c.res_oil = std::clamp(c.res_oil + static_cast<double>(a.oil) * 1.6 * eco_mod - a.oil_upkeep, 0.0, 99999.0);
-        c.res_steel = std::min(99999.0, c.res_steel + static_cast<double>(a.steel) * 2.0 * eco_mod);
-        c.res_tungsten = std::min(99999.0, c.res_tungsten + static_cast<double>(a.tung) * 1.1 * eco_mod);
+
+        // 5 Strategic Resources: Production, Consumption (Army + Industry) & Deficit Flags
+        c.prod_oil = a.oil_out * 1.45 * eco_mod;
+        c.prod_gas = a.gas_out * 1.50 * eco_mod;
+        c.prod_coal = a.coal_out * 1.55 * eco_mod;
+        c.prod_steel = a.steel_out * 1.75 * eco_mod;
+        c.prod_rare = a.rare_out * 1.15 * eco_mod;
+
+        c.cons_oil_army = a.oil_upkeep;
+        c.cons_oil_ind = static_cast<double>(a.mil) * 0.12;
+        c.cons_gas_ind = static_cast<double>(a.pow) * 0.34 + static_cast<double>(a.civ) * 0.14;
+        c.cons_coal_ind = static_cast<double>(a.mil) * 0.30 + static_cast<double>(a.civ) * 0.12;
+        c.cons_steel_ind = static_cast<double>(a.mil) * 0.26;
+        c.cons_rare_ind = static_cast<double>(a.mil) * 0.09;
+
+        c.res_oil = std::clamp(c.res_oil + c.prod_oil - c.cons_oil_army - c.cons_oil_ind, 0.0, 99999.0);
+        c.res_gas = std::clamp(c.res_gas + c.prod_gas - c.cons_gas_ind, 0.0, 99999.0);
+        c.res_coal = std::clamp(c.res_coal + c.prod_coal - c.cons_coal_ind, 0.0, 99999.0);
+        c.res_steel = std::clamp(c.res_steel + c.prod_steel - c.cons_steel_ind, 0.0, 99999.0);
+        c.res_tungsten = std::clamp(c.res_tungsten + c.prod_rare - c.cons_rare_ind, 0.0, 99999.0);
         c.res_uranium = std::min(99999.0, c.res_uranium + static_cast<double>(a.uran) * 0.85 * eco_mod);
         c.res_food = std::clamp(c.res_food + static_cast<double>(a.farm) * 2.2 - static_cast<double>(a.pop) * 0.00000008, 0.0, 99999.0);
+
+        c.oil_deficit = (c.res_oil < 1.5);
+        c.gas_deficit = (c.res_gas < 1.5);
+        c.coal_deficit = (c.res_coal < 1.5);
+        c.steel_deficit = (c.res_steel < 5.0);
+        c.rare_deficit = (c.res_tungsten < 3.0);
 
         // Gentle baseline volunteer trickle (1% baseline for AI / idle states); selective mobilization controls 0..25%!
         int64_t base_vol = static_cast<int64_t>(static_cast<double>(c.total_population) * (c.is_ai ? 0.03 : 0.01));
@@ -4677,8 +4793,43 @@ void PixelWarSim::step_units_and_combat() {
                 float dmg_to_b = (a.attack * a_sup * a_siege) / std::max(6.0f, b.defense * b_def_m) * 0.72f;
                 float dmg_to_a = (b.attack * b_sup * b_siege) / std::max(6.0f, a.defense * a_def_m) * 0.72f;
 
-                if (b.domain == 1) dmg_to_b *= (1.0f + static_cast<float>(get_cell_aa(bidx)) * 0.25f);
-                if (a.domain == 1) dmg_to_a *= (1.0f + static_cast<float>(get_cell_aa(aidx)) * 0.25f);
+                if (b.domain == 1) dmg_to_b *= (1.0f + static_cast<float>(get_cell_aa(bidx)) * 0.25f + (a.type_id == "sam" ? 1.25f : 0.0f));
+                if (a.domain == 1) dmg_to_a *= (1.0f + static_cast<float>(get_cell_aa(aidx)) * 0.25f + (b.type_id == "sam" ? 1.25f : 0.0f));
+
+                // Record combat aim & spawn live pooled projectiles (tracers, tank shells, artillery arcs, air bombs, SAM!)
+                a.last_fire_tx = b.x;
+                a.last_fire_ty = b.y;
+                a.last_fire_tick = sim_tick;
+                b.last_fire_tx = a.x;
+                b.last_fire_ty = a.y;
+                b.last_fire_tick = sim_tick;
+
+                auto emit_combat_shot = [&](const UnitData &shooter, const UnitData &target) {
+                    uint8_t pk = 0;
+                    float spd = 0.28f;
+                    float arch = 0.2f;
+                    uint64_t mod = 3;
+                    if (shooter.domain == 1) {
+                        pk = 3; spd = 0.22f; arch = 2.8f * sc; mod = 4;
+                    } else if (shooter.domain == 2) {
+                        pk = 5; spd = 0.20f; arch = 1.6f * sc; mod = 5;
+                    } else if (shooter.type_id == "sam" && target.domain == 1) {
+                        pk = 4; spd = 0.26f; arch = 3.5f * sc; mod = 5;
+                    } else if (shooter.type_id == "artillery" || shooter.type_id == "mlrs") {
+                        pk = 2; spd = 0.14f; arch = 5.2f * sc; mod = 6;
+                    } else if (shooter.type_id == "mbt" || shooter.type_id == "medium_tank" ||
+                               shooter.type_id == "light_tank" || shooter.type_id == "ifv") {
+                        pk = 1; spd = 0.25f; arch = 0.7f * sc; mod = 4;
+                    } else {
+                        pk = 0; spd = 0.34f; arch = 0.15f; mod = 3;
+                    }
+                    if (((sim_tick + static_cast<uint64_t>(shooter.id)) % mod) == 0) {
+                        spawn_projectile(pk, 0, shooter.x, shooter.y, target.x, target.y,
+                                         spd, arch, shooter.country_id, target.country_id, false);
+                    }
+                };
+                emit_combat_shot(a, b);
+                emit_combat_shot(b, a);
 
                 float actual_b = std::min(b.hp, std::max(0.0f, dmg_to_b));
                 float actual_a = std::min(a.hp, std::max(0.0f, dmg_to_a));
@@ -4991,7 +5142,12 @@ void PixelWarSim::step_units_and_combat() {
                 if (t == 3) ter_mult = 0.48f;
                 else if (t == 2 || t == 6) ter_mult = 0.72f;
             }
-            float step = u.speed * 0.26f * move_scale * ter_mult * (0.4f + 0.6f * (u.supply / 100.0f));
+            float fuel_mult = 1.0f;
+            auto cit_f = countries.find(u.country_id);
+            if (cit_f != countries.end() && cit_f->second.oil_deficit && (u.domain > 0 || u.type_id != "infantry")) {
+                fuel_mult = 0.58f; // Oil shortage slows tanks, mechanized, aviation & fleet by 42%
+            }
+            float step = u.speed * 0.26f * move_scale * ter_mult * fuel_mult * (0.4f + 0.6f * (u.supply / 100.0f));
             float step_d = std::min(step, dist);
             float base_ang = std::atan2(dy, dx);
             float nx = u.x + std::cos(base_ang) * step_d;
@@ -5528,6 +5684,7 @@ void PixelWarSim::step_tick() {
     step_research_and_nukes();
     step_ai_brains();
     step_units_and_combat();
+    step_projectiles_and_explosions();
     step_lasso_capture();
     step_capitulations();
     step_fallout_and_colonies();
@@ -5854,14 +6011,44 @@ Dictionary PixelWarSim::get_country_info(int32_t country_id) const {
     d["mobilization_factory_penalty_pct"] = std::round(fac_pen * 10.0) / 10.0;
     d["housing_capacity"] = c.housing_capacity;
     d["oil"] = c.res_oil;
+    d["gas"] = c.res_gas;
+    d["coal"] = c.res_coal;
     d["steel"] = c.res_steel;
     d["tungsten"] = c.res_tungsten;
+    d["rare"] = c.res_tungsten;
     d["uranium"] = c.res_uranium;
     d["enriched_uranium"] = c.res_enriched_uranium;
     d["food"] = c.res_food;
     d["power"] = c.res_power;
+
+    auto mk_res_d = [](double stock, double prod, double ca, double ci, double tr, bool def) -> Dictionary {
+        Dictionary rd;
+        rd["stock"] = std::round(stock * 10.0) / 10.0;
+        rd["prod"] = std::round(prod * 10.0) / 10.0;
+        rd["cons_army"] = std::round(ca * 10.0) / 10.0;
+        rd["cons_ind"] = std::round(ci * 10.0) / 10.0;
+        rd["trade"] = std::round(tr * 10.0) / 10.0;
+        rd["net"] = std::round((prod - ca - ci + tr) * 10.0) / 10.0;
+        rd["deficit"] = def;
+        return rd;
+    };
+    Dictionary rbal;
+    rbal["oil"] = mk_res_d(c.res_oil, c.prod_oil, c.cons_oil_army, c.cons_oil_ind, c.trade_oil, c.oil_deficit);
+    rbal["gas"] = mk_res_d(c.res_gas, c.prod_gas, 0.0, c.cons_gas_ind, c.trade_gas, c.gas_deficit);
+    rbal["coal"] = mk_res_d(c.res_coal, c.prod_coal, 0.0, c.cons_coal_ind, c.trade_coal, c.coal_deficit);
+    rbal["steel"] = mk_res_d(c.res_steel, c.prod_steel, 0.0, c.cons_steel_ind, c.trade_steel, c.steel_deficit);
+    rbal["rare"] = mk_res_d(c.res_tungsten, c.prod_rare, 0.0, c.cons_rare_ind, c.trade_rare, c.rare_deficit);
+    d["res_balance"] = rbal;
+    d["trade_treasury_daily"] = std::round(c.trade_treasury_daily * 10.0) / 10.0;
+    d["oil_deficit"] = c.oil_deficit;
+    d["steel_deficit"] = c.steel_deficit;
+    d["rare_deficit"] = c.rare_deficit;
+
     d["nukes_tactical"] = c.nukes_tactical;
     d["nukes_strategic"] = c.nukes_strategic;
+    d["missiles_iskander"] = c.missiles_iskander;
+    d["missiles_oreshnik"] = c.missiles_oreshnik;
+    d["missiles_solntsepek"] = c.missiles_solntsepek;
     d["can_nuke_tactical"] = has_tech(c, "nuc_warheads");
     d["can_nuke_strategic"] = has_tech(c, "nuc_icbm");
     d["active_research"] = String::utf8(c.active_research_id.c_str());
@@ -6059,10 +6246,17 @@ Dictionary PixelWarSim::get_region_info(int32_t region_id) const {
     d["shelters"] = r.shelters;
     d["nuclear_silos"] = r.nuclear_silos;
     d["oil_wells"] = r.oil_wells;
+    d["gas_fields"] = r.gas_fields;
+    d["coal_mines"] = r.coal_mines;
     d["steel_mines"] = r.steel_mines;
     d["tungsten_mines"] = r.tungsten_mines;
     d["uranium_mines"] = r.uranium_mines;
     d["farms"] = r.farms;
+    d["dep_oil"] = static_cast<int32_t>(r.dep_oil);
+    d["dep_gas"] = static_cast<int32_t>(r.dep_gas);
+    d["dep_coal"] = static_cast<int32_t>(r.dep_coal);
+    d["dep_steel"] = static_cast<int32_t>(r.dep_steel);
+    d["dep_rare"] = static_cast<int32_t>(r.dep_rare);
     return d;
 }
 
@@ -6220,6 +6414,9 @@ Array PixelWarSim::get_units_snapshot() const {
         d["lasso_order_id"] = u.lasso_order_id;
         d["garrison_base_id"] = u.garrison_base_id;
         d["heading_to_base_id"] = u.heading_to_base_id;
+        d["firing_recent"] = (u.last_fire_tick > 0 && sim_tick >= u.last_fire_tick && (sim_tick - u.last_fire_tick) <= 6);
+        d["fire_tx"] = u.last_fire_tx;
+        d["fire_ty"] = u.last_fire_ty;
         arr.append(d);
     }
     return arr;
@@ -8493,6 +8690,63 @@ PackedByteArray PixelWarSim::pop_network_delta() {
         w.write_f32_vec(o.poly_y);
     }
 
+    // PWSV v7 MP/Co-op Delta: 5-Resource Balance, Trade, Arms Shipments, Missiles & Live VFX Pools
+    w.write_pod(static_cast<uint32_t>(countries.size()));
+    for (const auto &ckv : countries) {
+        const auto &c = ckv.second;
+        w.write_pod(c.id);
+        w.write_pod(c.res_gas);
+        w.write_pod(c.res_coal);
+        w.write_pod(c.prod_oil); w.write_pod(c.prod_gas); w.write_pod(c.prod_coal); w.write_pod(c.prod_steel); w.write_pod(c.prod_rare);
+        w.write_pod(c.cons_oil_army); w.write_pod(c.cons_oil_ind); w.write_pod(c.cons_gas_ind); w.write_pod(c.cons_coal_ind);
+        w.write_pod(c.cons_steel_ind); w.write_pod(c.cons_rare_ind);
+        w.write_pod(c.trade_oil); w.write_pod(c.trade_gas); w.write_pod(c.trade_coal); w.write_pod(c.trade_steel); w.write_pod(c.trade_rare);
+        w.write_pod(c.trade_treasury_daily);
+        uint8_t dflags = (c.oil_deficit ? 1u : 0u) | (c.gas_deficit ? 2u : 0u) | (c.coal_deficit ? 4u : 0u) |
+                         (c.steel_deficit ? 8u : 0u) | (c.rare_deficit ? 16u : 0u);
+        w.write_pod(dflags);
+        w.write_pod(c.missiles_iskander);
+        w.write_pod(c.missiles_oreshnik);
+        w.write_pod(c.missiles_solntsepek);
+    }
+    w.write_pod(static_cast<uint32_t>(trade_contracts.size()));
+    for (const auto &tc : trade_contracts) {
+        w.write_pod(tc.id); w.write_pod(tc.buyer_id); w.write_pod(tc.seller_id);
+        w.write_str(tc.resource_type); w.write_pod(tc.daily_amount); w.write_pod(tc.unit_price);
+        w.write_pod(tc.daily_cost); w.write_str(tc.route_type); w.write_pod(tc.active);
+    }
+    w.write_pod(static_cast<uint32_t>(arms_shipments.size()));
+    for (const auto &sh : arms_shipments) {
+        w.write_pod(sh.id); w.write_pod(sh.buyer_id); w.write_pod(sh.seller_id);
+        w.write_str(sh.unit_type); w.write_str(sh.model_name); w.write_pod(sh.count);
+        w.write_pod(sh.total_cost); w.write_pod(sh.dest_region_id); w.write_pod(sh.days_left);
+        w.write_pod(sh.total_days); w.write_pod(sh.is_mercenary);
+    }
+    w.write_pod(static_cast<uint32_t>(missile_production_queue.size()));
+    for (const auto &mo : missile_production_queue) {
+        w.write_pod(mo.id); w.write_pod(mo.country_id); w.write_str(mo.missile_type);
+        w.write_pod(mo.count); w.write_pod(mo.days_left); w.write_pod(mo.total_days);
+    }
+    uint32_t active_p = 0;
+    for (const auto &p : projectile_pool) if (p.active) active_p++;
+    w.write_pod(active_p);
+    for (const auto &p : projectile_pool) {
+        if (!p.active) continue;
+        w.write_pod(p.id); w.write_pod(p.kind); w.write_pod(p.payload_id);
+        w.write_pod(p.x0); w.write_pod(p.y0); w.write_pod(p.x1); w.write_pod(p.y1);
+        w.write_pod(p.x); w.write_pod(p.y); w.write_pod(p.prev_x); w.write_pod(p.prev_y);
+        w.write_pod(p.altitude); w.write_pod(p.arc_height); w.write_pod(p.progress);
+        w.write_pod(p.attacker_cid); w.write_pod(p.target_cid);
+    }
+    uint32_t active_e = 0;
+    for (const auto &e : explosion_pool) if (e.active) active_e++;
+    w.write_pod(active_e);
+    for (const auto &e : explosion_pool) {
+        if (!e.active) continue;
+        w.write_pod(e.id); w.write_pod(e.kind); w.write_pod(e.x); w.write_pod(e.y);
+        w.write_pod(e.radius); w.write_pod(e.age); w.write_pod(e.max_age); w.write_pod(e.seed);
+    }
+
     return zstd_compress_framed(w.buf.data(), w.buf.size());
 }
 
@@ -8718,6 +8972,101 @@ void PixelWarSim::apply_network_delta(const PackedByteArray &bytes) {
                 o.poly_x = r.read_f32_vec();
                 o.poly_y = r.read_f32_vec();
                 lasso_orders[o.id] = std::move(o);
+            }
+        }
+    }
+    // PWSV v7 MP/Co-op Delta: 5-Resource Balance, Trade, Arms Shipments, Missiles & Live VFX Pools
+    if (r.ok && r.pos + 4 <= r.size) {
+        uint32_t v7c = r.read_pod<uint32_t>();
+        for (uint32_t i = 0; i < v7c && r.ok; ++i) {
+            int32_t cid = r.read_pod<int32_t>();
+            double rgas = r.read_pod<double>();
+            double rcoal = r.read_pod<double>();
+            double po = r.read_pod<double>(), pg = r.read_pod<double>(), pc = r.read_pod<double>(), ps = r.read_pod<double>(), pr = r.read_pod<double>();
+            double coa = r.read_pod<double>(), coi = r.read_pod<double>(), cgi = r.read_pod<double>(), cci = r.read_pod<double>();
+            double csi = r.read_pod<double>(), cri = r.read_pod<double>();
+            double to = r.read_pod<double>(), tg = r.read_pod<double>(), tc_v = r.read_pod<double>(), ts = r.read_pod<double>(), tr_v = r.read_pod<double>();
+            double ttd = r.read_pod<double>();
+            uint8_t df = r.read_pod<uint8_t>();
+            int32_t mi = r.read_pod<int32_t>(), mo = r.read_pod<int32_t>(), ms = r.read_pod<int32_t>();
+            if (countries.count(cid)) {
+                auto &c = countries[cid];
+                c.res_gas = rgas; c.res_coal = rcoal;
+                c.prod_oil = po; c.prod_gas = pg; c.prod_coal = pc; c.prod_steel = ps; c.prod_rare = pr;
+                c.cons_oil_army = coa; c.cons_oil_ind = coi; c.cons_gas_ind = cgi; c.cons_coal_ind = cci;
+                c.cons_steel_ind = csi; c.cons_rare_ind = cri;
+                c.trade_oil = to; c.trade_gas = tg; c.trade_coal = tc_v; c.trade_steel = ts; c.trade_rare = tr_v;
+                c.trade_treasury_daily = ttd;
+                c.oil_deficit = (df & 1u) != 0; c.gas_deficit = (df & 2u) != 0; c.coal_deficit = (df & 4u) != 0;
+                c.steel_deficit = (df & 8u) != 0; c.rare_deficit = (df & 16u) != 0;
+                c.missiles_iskander = mi; c.missiles_oreshnik = mo; c.missiles_solntsepek = ms;
+            }
+        }
+    }
+    if (r.ok && r.pos + 4 <= r.size) {
+        uint32_t tcc = r.read_pod<uint32_t>();
+        if (r.ok && tcc < 2048) {
+            trade_contracts.clear();
+            for (uint32_t i = 0; i < tcc && r.ok; ++i) {
+                ResourceTradeContract tc;
+                tc.id = r.read_pod<int32_t>(); tc.buyer_id = r.read_pod<int32_t>(); tc.seller_id = r.read_pod<int32_t>();
+                tc.resource_type = r.read_str(); tc.daily_amount = r.read_pod<double>(); tc.unit_price = r.read_pod<double>();
+                tc.daily_cost = r.read_pod<double>(); tc.route_type = r.read_str(); tc.active = r.read_pod<bool>();
+                trade_contracts.push_back(std::move(tc));
+            }
+        }
+    }
+    if (r.ok && r.pos + 4 <= r.size) {
+        uint32_t shc = r.read_pod<uint32_t>();
+        if (r.ok && shc < 2048) {
+            arms_shipments.clear();
+            for (uint32_t i = 0; i < shc && r.ok; ++i) {
+                ArmsShipment sh;
+                sh.id = r.read_pod<int32_t>(); sh.buyer_id = r.read_pod<int32_t>(); sh.seller_id = r.read_pod<int32_t>();
+                sh.unit_type = r.read_str(); sh.model_name = r.read_str(); sh.count = r.read_pod<int32_t>();
+                sh.total_cost = r.read_pod<double>(); sh.dest_region_id = r.read_pod<int32_t>();
+                sh.days_left = r.read_pod<int32_t>(); sh.total_days = r.read_pod<int32_t>(); sh.is_mercenary = r.read_pod<bool>();
+                arms_shipments.push_back(std::move(sh));
+            }
+        }
+    }
+    if (r.ok && r.pos + 4 <= r.size) {
+        uint32_t moc = r.read_pod<uint32_t>();
+        if (r.ok && moc < 2048) {
+            missile_production_queue.clear();
+            for (uint32_t i = 0; i < moc && r.ok; ++i) {
+                MissileProductionOrder mo;
+                mo.id = r.read_pod<int32_t>(); mo.country_id = r.read_pod<int32_t>(); mo.missile_type = r.read_str();
+                mo.count = r.read_pod<int32_t>(); mo.days_left = r.read_pod<int32_t>(); mo.total_days = r.read_pod<int32_t>();
+                missile_production_queue.push_back(std::move(mo));
+            }
+        }
+    }
+    if (r.ok && r.pos + 4 <= r.size) {
+        uint32_t ap = r.read_pod<uint32_t>();
+        if (r.ok && ap <= MAX_PROJECTILES) {
+            projectile_pool.assign(MAX_PROJECTILES, CombatProjectile{});
+            for (uint32_t i = 0; i < ap && r.ok; ++i) {
+                CombatProjectile &p = projectile_pool[i];
+                p.active = true;
+                p.id = r.read_pod<int32_t>(); p.kind = r.read_pod<uint8_t>(); p.payload_id = r.read_pod<uint8_t>();
+                p.x0 = r.read_pod<float>(); p.y0 = r.read_pod<float>(); p.x1 = r.read_pod<float>(); p.y1 = r.read_pod<float>();
+                p.x = r.read_pod<float>(); p.y = r.read_pod<float>(); p.prev_x = r.read_pod<float>(); p.prev_y = r.read_pod<float>();
+                p.altitude = r.read_pod<float>(); p.arc_height = r.read_pod<float>(); p.progress = r.read_pod<float>();
+                p.attacker_cid = r.read_pod<int32_t>(); p.target_cid = r.read_pod<int32_t>();
+            }
+        }
+    }
+    if (r.ok && r.pos + 4 <= r.size) {
+        uint32_t ae = r.read_pod<uint32_t>();
+        if (r.ok && ae <= MAX_EXPLOSIONS) {
+            explosion_pool.assign(MAX_EXPLOSIONS, CombatExplosion{});
+            for (uint32_t i = 0; i < ae && r.ok; ++i) {
+                CombatExplosion &e = explosion_pool[i];
+                e.active = true;
+                e.id = r.read_pod<int32_t>(); e.kind = r.read_pod<uint8_t>();
+                e.x = r.read_pod<float>(); e.y = r.read_pod<float>();
+                e.radius = r.read_pod<float>(); e.age = r.read_pod<float>(); e.max_age = r.read_pod<float>(); e.seed = r.read_pod<float>();
             }
         }
     }
@@ -9053,6 +9402,49 @@ PackedByteArray PixelWarSim::serialize_world_bytes() const {
         w.write_str(akv.second.charter_type);
         w.write_pod(akv.second.council_cooldown_days);
         w.write_pod(akv.second.exercises_cooldown_days);
+    }
+
+    // PWSV v7: Strategic Resources, Real-World Deposits, Trade Contracts, Arms Shipments & Missiles
+    w.write_pod(next_trade_contract_id);
+    w.write_pod(next_arms_shipment_id);
+    w.write_pod(next_missile_prod_id);
+    w.write_pod(static_cast<uint32_t>(regions.size()));
+    for (const auto &rkv : regions) {
+        w.write_pod(rkv.first);
+        w.write_pod(rkv.second.gas_fields);
+        w.write_pod(rkv.second.coal_mines);
+        w.write_pod(rkv.second.dep_oil);
+        w.write_pod(rkv.second.dep_gas);
+        w.write_pod(rkv.second.dep_coal);
+        w.write_pod(rkv.second.dep_steel);
+        w.write_pod(rkv.second.dep_rare);
+    }
+    w.write_pod(static_cast<uint32_t>(countries.size()));
+    for (const auto &ckv : countries) {
+        w.write_pod(ckv.first);
+        w.write_pod(ckv.second.res_gas);
+        w.write_pod(ckv.second.res_coal);
+        w.write_pod(ckv.second.missiles_iskander);
+        w.write_pod(ckv.second.missiles_oreshnik);
+        w.write_pod(ckv.second.missiles_solntsepek);
+    }
+    w.write_pod(static_cast<uint32_t>(trade_contracts.size()));
+    for (const auto &tc : trade_contracts) {
+        w.write_pod(tc.id); w.write_pod(tc.buyer_id); w.write_pod(tc.seller_id);
+        w.write_str(tc.resource_type); w.write_pod(tc.daily_amount); w.write_pod(tc.unit_price);
+        w.write_pod(tc.daily_cost); w.write_str(tc.route_type); w.write_pod(tc.active);
+    }
+    w.write_pod(static_cast<uint32_t>(arms_shipments.size()));
+    for (const auto &sh : arms_shipments) {
+        w.write_pod(sh.id); w.write_pod(sh.buyer_id); w.write_pod(sh.seller_id);
+        w.write_str(sh.unit_type); w.write_str(sh.model_name); w.write_pod(sh.count);
+        w.write_pod(sh.total_cost); w.write_pod(sh.dest_region_id); w.write_pod(sh.days_left);
+        w.write_pod(sh.total_days); w.write_pod(sh.is_mercenary);
+    }
+    w.write_pod(static_cast<uint32_t>(missile_production_queue.size()));
+    for (const auto &mo : missile_production_queue) {
+        w.write_pod(mo.id); w.write_pod(mo.country_id); w.write_str(mo.missile_type);
+        w.write_pod(mo.count); w.write_pod(mo.days_left); w.write_pod(mo.total_days);
     }
 
     return zstd_compress_framed(w.buf.data(), w.buf.size());
@@ -9463,6 +9855,71 @@ bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
                 alliances[aid].exercises_cooldown_days = ecd;
             }
         }
+    }
+
+    trade_contracts.clear();
+    arms_shipments.clear();
+    missile_production_queue.clear();
+    projectile_pool.assign(MAX_PROJECTILES, CombatProjectile{});
+    explosion_pool.assign(MAX_EXPLOSIONS, CombatExplosion{});
+    next_trade_contract_id = 1;
+    next_arms_shipment_id = 1;
+    next_missile_prod_id = 1;
+    if (ver >= 7u && r.ok) {
+        next_trade_contract_id = r.read_pod<int32_t>();
+        next_arms_shipment_id = r.read_pod<int32_t>();
+        next_missile_prod_id = r.read_pod<int32_t>();
+        uint32_t rv7 = r.read_pod<uint32_t>();
+        for (uint32_t i = 0; i < rv7 && r.ok; ++i) {
+            int32_t rid = r.read_pod<int32_t>();
+            int32_t gf = r.read_pod<int32_t>();
+            int32_t cm = r.read_pod<int32_t>();
+            uint8_t doil = r.read_pod<uint8_t>(), dgas = r.read_pod<uint8_t>(), dcoal = r.read_pod<uint8_t>();
+            uint8_t dsteel = r.read_pod<uint8_t>(), drare = r.read_pod<uint8_t>();
+            if (regions.count(rid)) {
+                auto &reg = regions[rid];
+                reg.gas_fields = gf; reg.coal_mines = cm;
+                reg.dep_oil = doil; reg.dep_gas = dgas; reg.dep_coal = dcoal; reg.dep_steel = dsteel; reg.dep_rare = drare;
+            }
+        }
+        uint32_t cv7 = r.read_pod<uint32_t>();
+        for (uint32_t i = 0; i < cv7 && r.ok; ++i) {
+            int32_t cid = r.read_pod<int32_t>();
+            double rg = r.read_pod<double>(), rc = r.read_pod<double>();
+            int32_t mi = r.read_pod<int32_t>(), mo = r.read_pod<int32_t>(), ms = r.read_pod<int32_t>();
+            if (countries.count(cid)) {
+                auto &c = countries[cid];
+                c.res_gas = rg; c.res_coal = rc;
+                c.missiles_iskander = mi; c.missiles_oreshnik = mo; c.missiles_solntsepek = ms;
+            }
+        }
+        uint32_t tcc = r.read_pod<uint32_t>();
+        for (uint32_t i = 0; i < tcc && r.ok; ++i) {
+            ResourceTradeContract tc;
+            tc.id = r.read_pod<int32_t>(); tc.buyer_id = r.read_pod<int32_t>(); tc.seller_id = r.read_pod<int32_t>();
+            tc.resource_type = r.read_str(); tc.daily_amount = r.read_pod<double>(); tc.unit_price = r.read_pod<double>();
+            tc.daily_cost = r.read_pod<double>(); tc.route_type = r.read_str(); tc.active = r.read_pod<bool>();
+            trade_contracts.push_back(std::move(tc));
+        }
+        uint32_t shc = r.read_pod<uint32_t>();
+        for (uint32_t i = 0; i < shc && r.ok; ++i) {
+            ArmsShipment sh;
+            sh.id = r.read_pod<int32_t>(); sh.buyer_id = r.read_pod<int32_t>(); sh.seller_id = r.read_pod<int32_t>();
+            sh.unit_type = r.read_str(); sh.model_name = r.read_str(); sh.count = r.read_pod<int32_t>();
+            sh.total_cost = r.read_pod<double>(); sh.dest_region_id = r.read_pod<int32_t>();
+            sh.days_left = r.read_pod<int32_t>(); sh.total_days = r.read_pod<int32_t>(); sh.is_mercenary = r.read_pod<bool>();
+            arms_shipments.push_back(std::move(sh));
+        }
+        uint32_t moc = r.read_pod<uint32_t>();
+        for (uint32_t i = 0; i < moc && r.ok; ++i) {
+            MissileProductionOrder mo;
+            mo.id = r.read_pod<int32_t>(); mo.country_id = r.read_pod<int32_t>(); mo.missile_type = r.read_str();
+            mo.count = r.read_pod<int32_t>(); mo.days_left = r.read_pod<int32_t>(); mo.total_days = r.read_pod<int32_t>();
+            missile_production_queue.push_back(std::move(mo));
+        }
+    } else if (ver < 7u) {
+        init_world_resource_deposits();
+        init_starting_missiles();
     }
 
     if (!r.ok) return false;

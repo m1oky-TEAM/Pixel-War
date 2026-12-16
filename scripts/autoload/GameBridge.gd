@@ -26,10 +26,12 @@ signal coop_response_received(resp: Dictionary)
 signal coop_access_revoked(country_id: int, reason: String)
 signal mp_speed_changed(new_speed: int, changed_by: String)
 
-# Peace Treaty & Territory Deal signals
+# Peace Treaty, Territory Deal & International Trade signals
 signal peace_conference_ready(conf: Dictionary)
 signal incoming_territory_deal(deal: Dictionary, from_peer_id: int)
 signal territory_deal_resolved(ok: bool, message: String)
+signal incoming_trade_offer(offer: Dictionary, from_peer_id: int)
+signal trade_offer_resolved(ok: bool, message: String)
 
 const GAME_VERSION := "1.0"
 const PROFILE_CFG_PATH := "user://player_profile.cfg"
@@ -342,6 +344,42 @@ func _process_network_messages() -> void:
 				elif not ok_acc:
 					notification_received.emit("diplomacy", "Игрок отклонил предложение об обмене территориями.")
 					territory_deal_resolved.emit(false, "Предложение отклонено партнёром.")
+			continue
+		elif ptype == 19: # TRADE_OFFER_PROPOSAL (MP player-to-player resource/arms trade)
+			var parsed_to = JSON.parse_string(payload.get_string_from_utf8())
+			if parsed_to is Dictionary:
+				var target_cid_t := int(parsed_to.get("target_id", 0))
+				if target_cid_t == player_country_id:
+					incoming_trade_offer.emit(parsed_to, peer_id)
+				elif is_host:
+					if sim != null and sim.call("is_initialized"):
+						var ti_t: Dictionary = sim.call("get_country_info", target_cid_t)
+						if bool(ti_t.get("is_ai", true)):
+							var tres := _execute_trade_offer_on_sim(parsed_to, false)
+							trade_offer_resolved.emit(bool(tres.get("ok", false)), str(tres.get("message", "")))
+							_delta_push_pending = true
+							state_updated.emit()
+						elif net != null and net.has_method("broadcast_lobby_packet"):
+							net.call("broadcast_lobby_packet", 19, payload)
+			continue
+		elif ptype == 20: # TRADE_OFFER_RESPONSE
+			var parsed_tr = JSON.parse_string(payload.get_string_from_utf8())
+			if parsed_tr is Dictionary:
+				var acc_t := bool(parsed_tr.get("accepted", false))
+				var offer_d: Dictionary = parsed_tr.get("offer", {})
+				if is_host and acc_t and sim != null:
+					var tres2 := _execute_trade_offer_on_sim(offer_d, true)
+					if net != null and net.has_method("broadcast_lobby_packet"):
+						var out_tr := {"done": true, "ok": bool(tres2.get("ok", false)), "message": str(tres2.get("message", ""))}
+						net.call("broadcast_lobby_packet", 20, JSON.stringify(out_tr).to_utf8_buffer())
+					trade_offer_resolved.emit(bool(tres2.get("ok", false)), str(tres2.get("message", "")))
+					_delta_push_pending = true
+					state_updated.emit()
+				elif bool(parsed_tr.get("done", false)):
+					trade_offer_resolved.emit(bool(parsed_tr.get("ok", false)), str(parsed_tr.get("message", "")))
+				elif not acc_t:
+					notification_received.emit("trade", "Игрок отклонил торговое предложение.")
+					trade_offer_resolved.emit(false, "Торговое предложение отклонено партнёром.")
 			continue
 
 		if sim == null:
@@ -1043,6 +1081,71 @@ func respond_territory_deal(deal: Dictionary, accepted: bool) -> void:
 		state_updated.emit()
 
 
+func _execute_trade_offer_on_sim(offer: Dictionary, force_accept: bool) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "message": "Симуляция не инициализирована."}
+	var kind := str(offer.get("offer_kind", "resource"))
+	if kind == "resource":
+		return sim.call("cmd_create_trade_contract",
+			int(offer.get("buyer_id", 0)), int(offer.get("seller_id", 0)),
+			str(offer.get("res_type", "oil")), float(offer.get("daily_amount", 10.0)), force_accept)
+	elif kind == "arms_buy":
+		return sim.call("cmd_execute_arms_trade",
+			int(offer.get("buyer_id", 0)), int(offer.get("seller_id", 0)),
+			str(offer.get("unit_type", "infantry")), int(offer.get("count", 1)),
+			int(offer.get("dest_region_id", 0)), bool(offer.get("is_mercenary", false)), force_accept)
+	elif kind == "arms_sell":
+		return sim.call("cmd_sell_arms_to_country",
+			int(offer.get("seller_id", 0)), int(offer.get("buyer_id", 0)),
+			str(offer.get("unit_type", "infantry")), int(offer.get("count", 1)), force_accept)
+	return {"ok": false, "message": "Неизвестный тип торговой сделки."}
+
+
+func propose_trade_offer(offer: Dictionary) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "message": "Симуляция не инициализирована."}
+	var target_cid := int(offer.get("target_id", 0))
+	var t_info: Dictionary = sim.call("get_country_info", target_cid)
+	var target_is_ai := bool(t_info.get("is_ai", true))
+	if is_multiplayer and not target_is_ai and net != null:
+		var raw := JSON.stringify(offer).to_utf8_buffer()
+		if is_host and net.has_method("broadcast_lobby_packet"):
+			net.call("broadcast_lobby_packet", 19, raw)
+		elif not is_host and net.has_method("send_lobby_packet_to_server"):
+			net.call("send_lobby_packet_to_server", 19, raw)
+		return {"ok": true, "pending_mp": true, "message": "Торговое предложение отправлено игроку. Ожидание ответа..."}
+	if is_multiplayer and not is_host and net != null:
+		submit_command({"action": "execute_trade_offer", "offer": offer, "force_accept": false})
+		return {"ok": true, "pending_mp": true, "message": "Торговый запрос отправлен хосту..."}
+	var res := _execute_trade_offer_on_sim(offer, false)
+	trade_offer_resolved.emit(bool(res.get("ok", false)), str(res.get("message", "")))
+	_delta_push_pending = true
+	state_updated.emit()
+	return res
+
+
+func respond_trade_offer(offer: Dictionary, accepted: bool) -> void:
+	if is_multiplayer and net != null:
+		var pkt := {"accepted": accepted, "offer": offer}
+		var raw := JSON.stringify(pkt).to_utf8_buffer()
+		if is_host:
+			if accepted and sim != null:
+				var res := _execute_trade_offer_on_sim(offer, true)
+				if net.has_method("broadcast_lobby_packet"):
+					net.call("broadcast_lobby_packet", 20, JSON.stringify({"done": true, "ok": bool(res.get("ok", false)), "message": str(res.get("message", ""))}).to_utf8_buffer())
+				trade_offer_resolved.emit(bool(res.get("ok", false)), str(res.get("message", "")))
+				_delta_push_pending = true
+				state_updated.emit()
+			elif net.has_method("broadcast_lobby_packet"):
+				net.call("broadcast_lobby_packet", 20, raw)
+		elif net.has_method("send_lobby_packet_to_server"):
+			net.call("send_lobby_packet_to_server", 20, raw)
+	elif accepted and sim != null:
+		var res2 := _execute_trade_offer_on_sim(offer, true)
+		trade_offer_resolved.emit(bool(res2.get("ok", false)), str(res2.get("message", "")))
+		state_updated.emit()
+
+
 func submit_command(cmd: Dictionary) -> void:
 	if is_multiplayer and mp_players.has(my_peer_id) and str(mp_players[my_peer_id].get("role", "")) == "spectator":
 		notification_received.emit("info_toast", "У вас нет прав управления этой страной.")
@@ -1175,6 +1278,21 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 				if snap_td.size() > 0:
 					net.call("broadcast_full_snapshot", snap_td)
 			territory_deal_resolved.emit(bool(dres.get("ok", false)), str(dres.get("message", "")))
+		"execute_trade_offer":
+			var tres_a := _execute_trade_offer_on_sim(cmd.get("offer", {}), bool(cmd.get("force_accept", false)))
+			trade_offer_resolved.emit(bool(tres_a.get("ok", false)), str(tres_a.get("message", "")))
+		"cancel_trade_contract":
+			sim.call("cmd_cancel_trade_contract", cid, int(cmd.get("contract_id", 0)))
+		"produce_missile":
+			sim.call("cmd_produce_missile", cid, str(cmd.get("missile_type", "iskander")), int(cmd.get("count", 1)))
+		"launch_missile":
+			var mres: Dictionary = sim.call("cmd_launch_missile", cid,
+				str(cmd.get("missile_type", "iskander")),
+				float(cmd.get("from_x", 0.0)), float(cmd.get("from_y", 0.0)),
+				float(cmd.get("x", 0.0)), float(cmd.get("y", 0.0)),
+				int(cmd.get("base_id", 0)))
+			if not bool(mres.get("ok", false)) and str(mres.get("message", "")) != "":
+				notification_received.emit("info_toast", str(mres.get("message", "")))
 
 	_delta_push_pending = true
 	state_updated.emit()

@@ -64,6 +64,12 @@ ICONS = {
     "war_analyzer": ("#F87171", '<path d="M3 19h18"/><rect x="5" y="11" width="3" height="8"/><rect x="10.5" y="7" width="3" height="12"/><rect x="16" y="4" width="3" height="15"/>'),
     "peace": ("#4ADE80", '<path d="M4 20V5"/><path d="M4 6h12l-2 4 2 4H4"/><path d="M14 16l2 2 4-4"/>'),
     "deal": ("#FBBF24", '<polyline points="17 2 21 6 17 10"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><polyline points="7 22 3 18 7 14"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>'),
+    "gas": ("#38BDF8", '<path d="M12 2c2 3.8 6 6.4 6 11a6 6 0 1 1-12 0c0-4.6 4-7.2 6-11z"/><path d="M12 10c1 2 2.5 3 2.5 5a2.5 2.5 0 0 1-5 0c0-2 1.5-3 2.5-5z"/>'),
+    "coal": ("#94A3B8", '<polygon points="6 4 15 3 21 9 19 18 10 21 3 15 6 4"/><line x1="6" y1="4" x2="12" y2="12"/><line x1="12" y1="12" x2="21" y2="9"/><line x1="12" y1="12" x2="10" y2="21"/>'),
+    "rare": ("#A78BFA", '<polygon points="12 2 19 8 15 21 9 21 5 8 12 2"/><line x1="5" y1="8" x2="19" y2="8"/><line x1="12" y1="2" x2="12" y2="21"/>'),
+    "trade": ("#34D399", '<path d="M3 7h13l-3-3"/><path d="M21 17H8l3 3"/><rect x="3" y="11" width="6" height="4" rx="1"/><rect x="15" y="9" width="6" height="4" rx="1"/>'),
+    "missile": ("#FB923C", '<path d="M14 4c3-1 6-1 6-1s0 3-1 6l-7 7-5-5 7-7z"/><path d="M7 11l-3 1 4 4 1-3"/><path d="M4 20l3-3"/><circle cx="15" cy="9" r="1"/>'),
+    "ship": ("#60A5FA", '<path d="M3 17l2 3h14l2-3-9-3-9 3z"/><path d="M7 15V9h10v6"/><line x1="12" y1="9" x2="12" y2="5"/>'),
 }
 
 

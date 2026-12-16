@@ -22,6 +22,11 @@ const SOUND_FILES: Dictionary = {
 	"ui_confirm": "ui_confirm.wav",
 	"diplo_alliance": "diplo_alliance.wav",
 	"diplo_reject": "diplo_reject.wav",
+	"tank_shot": "tank_shot.wav",
+	"shell_explosion": "shell_explosion.wav",
+	"missile_launch": "missile_launch.wav",
+	"thermobaric_boom": "thermobaric_boom.wav",
+	"hypersonic_strike": "hypersonic_strike.wav",
 }
 
 var _pool: Array[AudioStreamPlayer] = []
@@ -270,6 +275,31 @@ func play_sector_capture(cell_x: float = -1.0, cell_y: float = -1.0) -> void:
 func play_battle_gunfire(cell_x: float = -1.0, cell_y: float = -1.0) -> void:
 	if cell_x >= 0.0 and cell_y >= 0.0:
 		play_world_sound("battle_gunfire", cell_x, cell_y, -11.5, 950, 1.20)
+
+
+func play_tank_shot(cell_x: float, cell_y: float) -> void:
+	if cell_x >= 0.0 and cell_y >= 0.0:
+		play_world_sound("tank_shot", cell_x, cell_y, -12.0, 420, 1.25)
+
+
+func play_shell_explosion(cell_x: float, cell_y: float) -> void:
+	if cell_x >= 0.0 and cell_y >= 0.0:
+		play_world_sound("shell_explosion", cell_x, cell_y, -11.0, 520, 1.10)
+
+
+func play_missile_launch(cell_x: float, cell_y: float) -> void:
+	if cell_x >= 0.0 and cell_y >= 0.0:
+		play_world_sound("missile_launch", cell_x, cell_y, -10.0, 550, 0.50)
+
+
+func play_thermobaric_boom(cell_x: float, cell_y: float) -> void:
+	if cell_x >= 0.0 and cell_y >= 0.0:
+		play_world_sound("thermobaric_boom", cell_x, cell_y, -9.5, 650, 0.55)
+
+
+func play_hypersonic_strike(cell_x: float, cell_y: float) -> void:
+	if cell_x >= 0.0 and cell_y >= 0.0:
+		play_world_sound("hypersonic_strike", cell_x, cell_y, -9.0, 700, 0.45)
 
 
 func play_unit_move(cell_x: float, cell_y: float) -> void:

@@ -265,6 +265,101 @@ def gen_diplo_reject() -> list[float]:
     return lowpass_cascade(out, 900.0, 2)
 
 
+def gen_tank_shot() -> list[float]:
+    """Punchy tactical armored cannon report with low breech thump."""
+    dur = 0.42
+    n = int(SAMPLE_RATE * dur)
+    rng = random.Random(4101)
+    raw = [0.0] * n
+    ph = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        f = 138.0 * math.exp(-t * 16.0) + 46.0
+        ph += 2.0 * math.pi * f / SAMPLE_RATE
+        punch = math.sin(ph) * soft_env(t, 0.005, 11.5) * 0.88
+        crack = rng.uniform(-1.0, 1.0) * soft_env(t, 0.004, 18.0) * 0.65
+        raw[i] = math.tanh((punch + crack) * 1.15)
+    return lowpass_cascade(raw, 1150.0, 3)
+
+
+def gen_shell_explosion() -> list[float]:
+    """Tight artillery/tank shell impact blast with warm debris decay."""
+    dur = 0.88
+    n = int(SAMPLE_RATE * dur)
+    rng = random.Random(4202)
+    raw = [0.0] * n
+    ph = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        f = 92.0 * math.exp(-t * 7.5) + 32.0
+        ph += 2.0 * math.pi * f / SAMPLE_RATE
+        thump = math.sin(ph) * soft_env(t, 0.008, 4.8) * 0.85
+        debris = rng.uniform(-1.0, 1.0) * soft_env(t, 0.015, 5.2) * 0.68
+        raw[i] = math.tanh((thump + debris) * 1.1)
+    return lowpass_cascade(raw, 760.0, 3)
+
+
+def gen_missile_launch() -> list[float]:
+    """Heavy solid-fuel ballistic booster ignition roar & rising whoosh."""
+    dur = 1.35
+    n = int(SAMPLE_RATE * dur)
+    rng = random.Random(4303)
+    raw = [0.0] * n
+    ph = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        f = 58.0 + 48.0 * min(1.0, t / 0.55)
+        ph += 2.0 * math.pi * f / SAMPLE_RATE
+        env = min(1.0, t / 0.14) * math.exp(-max(0.0, t - 0.35) * 2.4)
+        rumble = (0.55 * math.sin(ph) + 0.25 * math.sin(ph * 2.0)) * env
+        whoosh = rng.uniform(-1.0, 1.0) * env * 0.78
+        raw[i] = math.tanh((rumble + whoosh) * 1.05)
+    return lowpass_cascade(raw, 940.0, 3)
+
+
+def gen_thermobaric_boom() -> list[float]:
+    """Volumetric double-stage thermobaric fuel-air detonation (TOS-1A Solntsepek)."""
+    dur = 1.65
+    n = int(SAMPLE_RATE * dur)
+    rng = random.Random(4404)
+    raw = [0.0] * n
+    ph = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        f = 74.0 * math.exp(-t * 4.0) + 26.0
+        ph += 2.0 * math.pi * f / SAMPLE_RATE
+        stage1 = (math.sin(ph) * 0.7 + rng.uniform(-1.0, 1.0) * 0.45) * soft_env(t, 0.010, 9.5) * 0.65
+        t2 = max(0.0, t - 0.14)
+        stage2 = (math.sin(ph * 0.85) * 0.92 + rng.uniform(-1.0, 1.0) * 0.72) * (soft_env(t2, 0.025, 2.2) if t >= 0.14 else 0.0)
+        raw[i] = math.tanh((stage1 + stage2) * 1.15)
+    return lowpass_cascade(raw, 520.0, 3)
+
+
+def gen_hypersonic_strike() -> list[float]:
+    """Mach-10 kinetic dive crack + colossal multi-warhead shockwave (Oreshnik)."""
+    dur = 1.85
+    n = int(SAMPLE_RATE * dur)
+    rng = random.Random(4505)
+    raw = [0.0] * n
+    ph_w = 0.0
+    ph_b = 0.0
+    for i in range(n):
+        t = i / SAMPLE_RATE
+        # Brief descending hypersonic shriek before impact at t=0.22s
+        if t < 0.26:
+            fw = 520.0 * math.exp(-t * 4.5) + 140.0
+            ph_w += 2.0 * math.pi * fw / SAMPLE_RATE
+            raw[i] += math.sin(ph_w) * min(1.0, t / 0.05) * (1.0 - t / 0.26) * 0.48
+        if t >= 0.18:
+            tb = t - 0.18
+            fb = 82.0 * math.exp(-tb * 3.8) + 24.0
+            ph_b += 2.0 * math.pi * fb / SAMPLE_RATE
+            boom = math.sin(ph_b) * soft_env(tb, 0.008, 1.85) * 0.95
+            roar = rng.uniform(-1.0, 1.0) * soft_env(tb, 0.014, 2.15) * 0.78
+            raw[i] += math.tanh((boom + roar) * 1.2)
+    return lowpass_cascade(raw, 680.0, 3)
+
+
 def main() -> None:
     generators = {
         "war_declared.wav": (gen_war_declared, 0.62),
@@ -279,6 +374,11 @@ def main() -> None:
         "ui_confirm.wav": (gen_ui_confirm, 0.48),
         "diplo_alliance.wav": (gen_diplo_alliance, 0.54),
         "diplo_reject.wav": (gen_diplo_reject, 0.50),
+        "tank_shot.wav": (gen_tank_shot, 0.60),
+        "shell_explosion.wav": (gen_shell_explosion, 0.62),
+        "missile_launch.wav": (gen_missile_launch, 0.64),
+        "thermobaric_boom.wav": (gen_thermobaric_boom, 0.68),
+        "hypersonic_strike.wav": (gen_hypersonic_strike, 0.70),
     }
     for fname, (fn, peak) in generators.items():
         path = write_wav(fname, fn(), peak)

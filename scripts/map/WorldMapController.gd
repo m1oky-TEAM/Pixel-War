@@ -20,9 +20,9 @@ signal deal_region_toggled(region_id: int, is_give: bool)
 signal deal_polygon_added(poly: PackedVector2Array, is_give: bool)
 
 const UNIT_VISUAL_RANK := {
-	"carrier": 17, "cruiser": 16, "destroyer": 15, "submarine": 14,
-	"bomber": 13, "fighter": 12, "attack_heli": 11,
-	"mbt": 10, "medium_tank": 9, "mlrs": 8, "artillery": 7, "ifv": 6,
+	"carrier": 20, "cruiser": 19, "destroyer": 18, "frigate": 17, "submarine": 16,
+	"bomber": 15, "ground_attack": 14, "fighter": 13, "attack_heli": 12,
+	"mbt": 11, "medium_tank": 10, "mlrs": 9, "sam": 8, "artillery": 7, "ifv": 6,
 	"light_tank": 5, "transport_heli": 4, "motorized": 3, "infantry": 2, "uav": 1,
 }
 
@@ -118,6 +118,18 @@ var _deploy_unit_ids: Array = []
 var _nuke_fx: Array = []
 var _battle_font: Font = null
 
+# Missile Strike Targeting State & Batched MultiMeshInstance2D Combat VFX
+var _missile_type: String = ""
+var _missile_base_id: int = 0
+var _missile_from_cell := Vector2.ZERO
+var _missile_range_cells: float = 120.0
+var _missile_display_name: String = ""
+var _proj_mm_inst: MultiMeshInstance2D = null
+var _shadow_mm_inst: MultiMeshInstance2D = null
+var _visible_projectiles := PackedFloat32Array()
+var _visible_explosions := PackedFloat32Array()
+var _active_missiles_cache: Array = []
+
 
 func _ready() -> void:
 	camera = Camera2D.new()
@@ -138,6 +150,8 @@ func _ready() -> void:
 	tactical_overlay.draw.connect(_draw_tactical_overlay)
 	add_child(tactical_overlay)
 
+	_init_combat_vfx_multimeshes()
+
 	_map_shader = load("res://shaders/world_map.gdshader") as Shader
 	_battle_font = IconLibrary.get_mono_font(true)
 	_load_sprites()
@@ -155,9 +169,9 @@ func set_city_overlay(overlay: CityOverlay) -> void:
 
 func _load_sprites() -> void:
 	var types: Array[String] = [
-		"infantry", "motorized", "artillery", "mlrs", "ifv", "light_tank", "medium_tank", "mbt",
-		"attack_heli", "transport_heli", "uav", "fighter", "bomber",
-		"submarine", "destroyer", "cruiser", "carrier"
+		"infantry", "motorized", "artillery", "mlrs", "sam", "ifv", "light_tank", "medium_tank", "mbt",
+		"attack_heli", "transport_heli", "uav", "fighter", "ground_attack", "bomber",
+		"submarine", "frigate", "destroyer", "cruiser", "carrier"
 	]
 	for t: String in types:
 		var tex := IconLibrary.get_sprite("unit_" + t)
@@ -383,6 +397,168 @@ func set_deploy_base_target_mode(base_id: int, unit_ids: Array) -> void:
 	set_tool_mode("deploy_base_target")
 
 
+func set_missile_target_mode(mtype: String, base_id: int, from_cell: Vector2, range_cells: float, mname: String) -> void:
+	_missile_type = mtype
+	_missile_base_id = base_id
+	_missile_from_cell = from_cell
+	_missile_range_cells = maxf(10.0, range_cells)
+	_missile_display_name = mname
+	focus_on_world_point(from_cell.x, from_cell.y, clampf(camera.zoom.x, 0.75, 2.5))
+	set_tool_mode("missile_strike")
+
+
+func _init_combat_vfx_multimeshes() -> void:
+	# 1. Procedural glowing tapered tracer/projectile sprite (32x10 RGBA8) for 1-draw-call MultiMeshInstance2D
+	var img := Image.create(32, 10, false, Image.FORMAT_RGBA8)
+	for y in range(10):
+		var dy := absf(float(y) - 4.5) / 4.5
+		for x in range(32):
+			var u := float(x) / 31.0 # 0=tail, 1=bright tip
+			var core := pow(maxf(0.0, 1.0 - dy * (1.35 - u * 0.45)), 2.2)
+			var tail_a := clampf(u * 1.15, 0.0, 1.0)
+			if u > 0.85:
+				tail_a *= clampf(1.0 - (u - 0.85) / 0.16, 0.35, 1.0)
+			var a := clampf(core * tail_a, 0.0, 1.0)
+			var lum := clampf(0.75 + u * 0.25, 0.0, 1.0)
+			img.set_pixel(x, y, Color(lum, lum, lum, a))
+	var ptex := ImageTexture.create_from_image(img)
+
+	var qm := QuadMesh.new()
+	qm.size = Vector2(1.0, 1.0)
+
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_2D
+	mm.use_colors = true
+	mm.mesh = qm
+	mm.instance_count = 512
+	mm.visible_instance_count = 0
+
+	_proj_mm_inst = MultiMeshInstance2D.new()
+	_proj_mm_inst.name = "CombatProjectilesMultiMesh"
+	_proj_mm_inst.z_index = 8
+	_proj_mm_inst.multimesh = mm
+	_proj_mm_inst.texture = ptex
+	add_child(_proj_mm_inst)
+
+	# 2. Soft dark ground shadow MultiMesh for high-arcing shells & ballistic missiles
+	var simg := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	for y in range(16):
+		for x in range(16):
+			var dx := (float(x) - 7.5) / 7.5
+			var dy := (float(y) - 7.5) / 7.5
+			var r := sqrt(dx * dx + dy * dy)
+			var a := clampf(1.0 - r, 0.0, 1.0) * 0.48
+			simg.set_pixel(x, y, Color(0.02, 0.03, 0.05, a))
+	var stex := ImageTexture.create_from_image(simg)
+
+	var smm := MultiMesh.new()
+	smm.transform_format = MultiMesh.TRANSFORM_2D
+	smm.use_colors = true
+	smm.mesh = qm
+	smm.instance_count = 256
+	smm.visible_instance_count = 0
+
+	_shadow_mm_inst = MultiMeshInstance2D.new()
+	_shadow_mm_inst.name = "ProjectileShadowsMultiMesh"
+	_shadow_mm_inst.z_index = 7
+	_shadow_mm_inst.multimesh = smm
+	_shadow_mm_inst.texture = stex
+	add_child(_shadow_mm_inst)
+
+
+func _update_batched_combat_vfx() -> void:
+	if GameBridge.sim == null or not GameBridge.sim.call("is_initialized") or _proj_mm_inst == null:
+		return
+	var z := maxf(0.32, camera.zoom.x)
+	var inv_z := 1.0 / z
+	var cam_rect := city_overlay.get_expanded_frustum() if city_overlay != null else Rect2(Vector2.ZERO, Vector2(grid_size) * map_scale)
+	var inv_ms := 1.0 / maxf(0.001, map_scale)
+	var view_cells := Rect2(cam_rect.position * inv_ms, cam_rect.size * inv_ms)
+
+	_visible_projectiles = GameBridge.sim.call("get_visible_projectiles_packed", view_cells)
+	_visible_explosions = GameBridge.sim.call("get_visible_explosions_packed", view_cells)
+	_active_missiles_cache = GameBridge.sim.call("get_active_strategic_missiles")
+
+	var pmm: MultiMesh = _proj_mm_inst.multimesh
+	var smm: MultiMesh = _shadow_mm_inst.multimesh
+	var pcount := mini(_visible_projectiles.size() / 10, 512)
+	pmm.visible_instance_count = pcount
+	var scount := 0
+	var heard_tank := false
+
+	for i in range(pcount):
+		var o := i * 10
+		var cx := _visible_projectiles[o]
+		var cy := _visible_projectiles[o + 1]
+		var px := _visible_projectiles[o + 2]
+		var py := _visible_projectiles[o + 3]
+		var alt := _visible_projectiles[o + 4]
+		var kind := int(_visible_projectiles[o + 5])
+		var prog := _visible_projectiles[o + 6]
+		var arch := _visible_projectiles[o + 7]
+
+		var wpos := Vector2(cx, cy) * map_scale
+		var ppos := Vector2(px, py) * map_scale
+		var prev_alt := 4.0 * maxf(0.0, prog - 0.04) * (1.0 - maxf(0.0, prog - 0.04)) * arch
+		var cur_vis := Vector2(wpos.x, wpos.y - alt * map_scale)
+		var prev_vis := Vector2(ppos.x, ppos.y - prev_alt * map_scale)
+		var dvec := cur_vis - prev_vis
+		var ang := atan2(dvec.y, dvec.x) if dvec.length_squared() > 0.0001 else 0.0
+
+		var alt_scale := 1.0 + clampf(alt / maxf(18.0, 55.0), 0.0, 1.15)
+		var len_px := 10.0 * inv_z
+		var wid_px := 2.4 * inv_z
+		var col := Color(1.0, 0.88, 0.42, 0.94)
+
+		match kind:
+			0: # Infantry tracer burst
+				len_px = 9.5 * inv_z; wid_px = 1.6 * inv_z; col = Color(1.0, 0.84, 0.36, 0.88)
+			1: # Tank armor shell
+				len_px = 14.0 * inv_z; wid_px = 2.8 * inv_z; col = Color(1.0, 0.96, 0.68, 1.0)
+				if not heard_tank and z >= 1.30:
+					heard_tank = true
+					AudioSynth.play_tank_shot(cx, cy)
+			2: # Artillery arcing shell
+				len_px = 13.0 * inv_z * alt_scale; wid_px = 3.2 * inv_z * alt_scale; col = Color(1.0, 0.58, 0.18, 0.98)
+			3: # Air strike bomb / missile
+				len_px = 15.0 * inv_z; wid_px = 3.0 * inv_z; col = Color(1.0, 0.78, 0.38, 0.98)
+			4: # AA / SAM interceptor
+				len_px = 17.0 * inv_z; wid_px = 2.6 * inv_z; col = Color(0.62, 0.94, 1.0, 1.0)
+			5: # Naval salvo
+				len_px = 15.0 * inv_z; wid_px = 3.0 * inv_z; col = Color(0.98, 0.86, 0.52, 0.96)
+			6: # Iskander-M ballistic missile
+				len_px = 26.0 * inv_z * alt_scale; wid_px = 6.2 * inv_z * alt_scale; col = Color(1.0, 0.78, 0.32, 1.0)
+			7: # Oreshnik Mach-10 hypersonic MRBM
+				len_px = 34.0 * inv_z * alt_scale; wid_px = 7.4 * inv_z * alt_scale; col = Color(0.72, 0.96, 1.0, 1.0)
+			8: # TOS-1A Solntsepek thermobaric rocket
+				len_px = 18.0 * inv_z * alt_scale; wid_px = 4.4 * inv_z * alt_scale; col = Color(1.0, 0.46, 0.12, 1.0)
+			9: # Oreshnik MIRV glowing hypersonic sub-block
+				len_px = 28.0 * inv_z * alt_scale; wid_px = 5.6 * inv_z * alt_scale; col = Color(0.92, 0.98, 1.0, 1.0)
+
+		var xf := Transform2D(ang, Vector2(len_px, wid_px), 0.0, cur_vis)
+		pmm.set_instance_transform_2d(i, xf)
+		pmm.set_instance_color(i, col)
+
+		if alt > 1.2 and scount < 256:
+			var sh_r := (6.5 if kind >= 6 else 3.6) * inv_z * clampf(1.0 - alt / 260.0, 0.45, 1.0)
+			var sxf := Transform2D(0.0, Vector2(sh_r * 2.2, sh_r * 1.2), 0.0, wpos)
+			smm.set_instance_transform_2d(scount, sxf)
+			smm.set_instance_color(scount, Color(0.02, 0.04, 0.08, 0.55))
+			scount += 1
+
+	smm.visible_instance_count = scount
+
+	# Trigger throttled spatial shell explosion audio when visible battlefield explosions occur
+	var ecount := _visible_explosions.size() / 6
+	for j in range(ecount):
+		var eo := j * 6
+		var e_age := _visible_explosions[eo + 3]
+		var e_kind := int(_visible_explosions[eo + 4])
+		if e_age < 0.16 and e_kind == 1 and z >= 1.15:
+			AudioSynth.play_shell_explosion(_visible_explosions[eo], _visible_explosions[eo + 1])
+			break
+
+
 func set_deal_context(partner_id: int, give_regs: Array[int], take_regs: Array[int], give_polys: Array, take_polys: Array) -> void:
 	_deal_partner_id = partner_id
 	_deal_give_regions = give_regs.duplicate()
@@ -581,6 +757,22 @@ func _refresh_live_caches() -> void:
 		elif cat == "diplo_rejected" or cat == "border_blocked":
 			if aid == pid or aid == 0:
 				AudioSynth.play_diplo_reject()
+		elif cat == "missile_launch":
+			AudioSynth.play_missile_launch(float(ev.get("from_x", ev_x)), float(ev.get("from_y", ev_y)))
+		elif cat == "missile_impact":
+			AudioSynth.play_shell_explosion(ev_x, ev_y)
+			need_regions_refresh = true
+		elif cat == "thermobaric_impact":
+			AudioSynth.play_thermobaric_boom(ev_x, ev_y)
+			need_regions_refresh = true
+		elif cat == "oreshnik_impact":
+			AudioSynth.play_hypersonic_strike(ev_x, ev_y)
+			need_regions_refresh = true
+		elif cat == "missile_intercepted":
+			AudioSynth.play_shell_explosion(ev_x, ev_y)
+		elif cat == "trade":
+			if aid == pid or tid == pid:
+				AudioSynth.play_confirm()
 		elif cat == "combat_tick":
 			if visible:
 				var best_bx := ev_x
@@ -696,6 +888,8 @@ func _process(delta: float) -> void:
 			city_overlay.queue_redraw()
 		tactical_overlay.queue_redraw()
 
+	_update_batched_combat_vfx()
+
 	if not _nuke_fx.is_empty():
 		for i in range(_nuke_fx.size() - 1, -1, -1):
 			var prev_t: float = float(_nuke_fx[i]["t"])
@@ -709,7 +903,7 @@ func _process(delta: float) -> void:
 			if next_t > 2.4:
 				_nuke_fx.remove_at(i)
 		tactical_overlay.queue_redraw()
-	elif _drawing_lasso or _draft_lasso_active or _box_dragging or not _battles_cache.is_empty() or tool_mode == "build_base" or tool_mode == "deploy_base_target":
+	elif _drawing_lasso or _draft_lasso_active or _box_dragging or not _battles_cache.is_empty() or not _visible_explosions.is_empty() or not _active_missiles_cache.is_empty() or tool_mode == "build_base" or tool_mode == "deploy_base_target" or tool_mode == "missile_strike":
 		tactical_overlay.queue_redraw()
 
 
@@ -1002,6 +1196,25 @@ func _handle_left_click(pressed: bool) -> void:
 		set_tool_mode("select")
 		return
 
+	if tool_mode == "missile_strike" and pressed:
+		var d_cells := cell.distance_to(_missile_from_cell)
+		if d_cells > _missile_range_cells * 1.04:
+			AudioSynth.play_diplo_reject()
+			GameBridge.notification_received.emit("info_toast", "Цель за пределами радиуса действия " + _missile_display_name)
+			return
+		GameBridge.submit_command({
+			"action": "launch_missile",
+			"missile_type": _missile_type,
+			"from_x": _missile_from_cell.x,
+			"from_y": _missile_from_cell.y,
+			"x": cell.x,
+			"y": cell.y,
+			"base_id": _missile_base_id,
+		})
+		AudioSynth.play_missile_launch(_missile_from_cell.x, _missile_from_cell.y)
+		set_tool_mode("select")
+		return
+
 	if pressed:
 		_lmb_down = true
 		_box_dragging = false
@@ -1251,6 +1464,25 @@ func _draw_tactical_overlay() -> void:
 		var mp := get_global_mouse_position()
 		tactical_overlay.draw_circle(mp, 13.0 * inv_z, Color(0.98, 0.78, 0.24, 0.22))
 		tactical_overlay.draw_arc(mp, 13.0 * inv_z, 0.0, TAU, 24, Color(0.98, 0.82, 0.28, 0.96), 2.0 * inv_z)
+	elif tool_mode == "missile_strike":
+		var mp := get_global_mouse_position()
+		var orig_w := _missile_from_cell * map_scale
+		var rng_w := _missile_range_cells * map_scale
+		var in_rng := mp.distance_to(orig_w) <= rng_w * 1.04
+		var r_col := Color(0.56, 0.88, 1.0, 0.90) if _missile_type == "oreshnik" else (Color(0.98, 0.40, 0.22, 0.92) if _missile_type == "solntsepek" else Color(0.98, 0.68, 0.24, 0.92))
+		# Clear range circle around launcher/Military Base
+		tactical_overlay.draw_circle(orig_w, rng_w, Color(r_col.r, r_col.g, r_col.b, 0.065))
+		tactical_overlay.draw_arc(orig_w, rng_w, 0.0, TAU, 72, r_col, 2.2 * inv_z)
+		tactical_overlay.draw_circle(orig_w, 5.0 * inv_z, r_col)
+		# Trajectory preview arc & target reticle
+		var t_col := Color(0.98, 0.34, 0.24, 0.96) if in_rng else Color(0.55, 0.60, 0.68, 0.75)
+		tactical_overlay.draw_line(orig_w, mp, Color(t_col.r, t_col.g, t_col.b, 0.65), 1.6 * inv_z)
+		var blast_r := (12.0 if _missile_type == "oreshnik" else (10.5 if _missile_type == "solntsepek" else 8.5)) * maxf(0.5, float(grid_size.x) / 1536.0) * map_scale
+		tactical_overlay.draw_circle(mp, blast_r, Color(t_col.r, t_col.g, t_col.b, 0.22))
+		tactical_overlay.draw_arc(mp, blast_r, 0.0, TAU, 32, t_col, 2.2 * inv_z)
+		var cr_r := 9.0 * inv_z
+		tactical_overlay.draw_line(mp + Vector2(-cr_r, 0), mp + Vector2(cr_r, 0), t_col, 1.6 * inv_z)
+		tactical_overlay.draw_line(mp + Vector2(0, -cr_r), mp + Vector2(0, cr_r), t_col, 1.6 * inv_z)
 
 	# 3b. Clean Megacity & Capital Architecture ONLY at strong zoom (z >= 2.60) — ZERO grey dome spam!
 	if z >= 2.60 and not _regions_cache.is_empty():
@@ -1482,21 +1714,29 @@ func _draw_tactical_overlay() -> void:
 		if is_sel or in_cbt:
 			tactical_overlay.draw_arc(Vector2(pos.x, pos.y + u_half * 0.42), u_half * 0.64, 0.0, TAU, 22, ring_col, (2.0 if is_sel else 1.5) * inv_z)
 
-		# Draw 2.5D Isometric Miniature (32x32 art rendered compactly at ~28px logical size!)
-		var is_rot_air := (utype == "fighter" or utype == "bomber" or utype == "uav")
+		# Draw 2.5D Isometric Miniature with Firing Micro-Recoil for Tanks/Artillery!
+		var is_rot_air := (utype == "fighter" or utype == "ground_attack" or utype == "bomber" or utype == "uav")
+		var is_armor_gun := (utype in ["mbt", "medium_tank", "light_tank", "ifv", "artillery", "mlrs", "sam"])
+		var fire_ph := fmod(_time_sec * (7.5 if is_armor_gun else 10.5) + float(uid) * 1.73, 1.0)
+		var draw_pos := pos
+		if in_cbt and is_armor_gun and fire_ph < 0.24:
+			# Crisp recoil kickback along barrel axis
+			var rec_k := sin((fire_ph / 0.24) * PI) * 2.8 * inv_z
+			var rec_dir := Vector2(1.0 if facing.x >= -0.15 else -1.0, 0.0)
+			draw_pos -= rec_dir * rec_k
 		if _unit_sprites.has(utype):
 			var stex: Texture2D = _unit_sprites[utype]
 			if is_rot_air:
 				var ang := atan2(facing.y, facing.x)
-				tactical_overlay.draw_set_transform(pos, ang, Vector2.ONE)
+				tactical_overlay.draw_set_transform(draw_pos, ang, Vector2.ONE)
 				tactical_overlay.draw_texture_rect(stex, Rect2(-u_half, -u_half, u_world_sz, u_world_sz), false)
 				tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 			elif facing.x < -0.15:
-				tactical_overlay.draw_set_transform(pos, 0.0, Vector2(-1.0, 1.0))
+				tactical_overlay.draw_set_transform(draw_pos, 0.0, Vector2(-1.0, 1.0))
 				tactical_overlay.draw_texture_rect(stex, Rect2(-u_half, -u_half, u_world_sz, u_world_sz), false)
 				tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 			else:
-				tactical_overlay.draw_texture_rect(stex, Rect2(pos.x - u_half, pos.y - u_half, u_world_sz, u_world_sz), false)
+				tactical_overlay.draw_texture_rect(stex, Rect2(draw_pos.x - u_half, draw_pos.y - u_half, u_world_sz, u_world_sz), false)
 
 		# Small crisp country flag chip (top-left)
 		var fl_w := 11.0 * inv_z
@@ -1535,21 +1775,30 @@ func _draw_tactical_overlay() -> void:
 			var dia := PackedVector2Array([wc + Vector2(0, -dr), wc + Vector2(dr, 0), wc + Vector2(0, dr), wc + Vector2(-dr, 0)])
 			tactical_overlay.draw_colored_polygon(dia, Color(0.98, 0.72, 0.14))
 
-		# Animated muzzle flash, tracer streaks & battle smoke when in combat (visible stacks only!)
-		if in_cbt and z >= 1.25:
-			var ph := fmod(_time_sec * 9.0 + float(uid) * 1.73, 1.0)
-			var muzzle_dir := Vector2(1.0 if facing.x >= -0.15 else -1.0, -0.08) if not is_rot_air else facing
-			var muzzle_pt := pos + muzzle_dir * (u_half * 0.85)
-			if ph < 0.28:
-				var f_r := (4.2 if ph < 0.14 else 2.8) * inv_z
-				tactical_overlay.draw_circle(muzzle_pt, f_r * 1.4, Color(1.0, 0.56, 0.14, 0.55))
-				tactical_overlay.draw_circle(muzzle_pt, f_r * 0.8, Color(1.0, 0.96, 0.76, 0.95))
-				if has_combat_target:
-					var tr_end := muzzle_pt.lerp(combat_target, clampf(ph * 3.2, 0.2, 0.88))
-					tactical_overlay.draw_line(muzzle_pt, tr_end, Color(1.0, 0.86, 0.36, 0.82), 1.3 * inv_z)
-			var sm_ph := fmod(_time_sec * 1.6 + float(uid) * 0.61, 1.0)
-			var sm_pt := muzzle_pt + Vector2(-muzzle_dir.x * sm_ph * 3.5 * inv_z, -sm_ph * 10.0 * inv_z)
-			tactical_overlay.draw_circle(sm_pt, (2.0 + sm_ph * 3.8) * inv_z, Color(0.72, 0.76, 0.82, (1.0 - sm_ph) * 0.40))
+		# Animated muzzle flashes (tank cannon flash + gunsmoke OR synchronized 3-rifle infantry bursts!)
+		if in_cbt and z >= 1.10:
+			var muzzle_dir := Vector2(1.0 if facing.x >= -0.15 else -1.0, -0.06) if not is_rot_air else facing
+			if utype == "infantry" or utype == "motorized":
+				# Synchronized 3-soldier rifle muzzle bursts across infantry formation
+				for s_i in range(3):
+					var sph := fmod(_time_sec * 12.0 + float(uid) * 1.37 + float(s_i) * 0.31, 1.0)
+					if sph < 0.22:
+						var s_off := Vector2(muzzle_dir.x * (u_half * 0.65), (float(s_i) - 1.0) * 4.5 * inv_z)
+						var spt := pos + s_off
+						var sr := 2.4 * inv_z
+						tactical_overlay.draw_circle(spt, sr * 1.45, Color(1.0, 0.64, 0.16, 0.55))
+						tactical_overlay.draw_circle(spt, sr * 0.72, Color(1.0, 0.98, 0.80, 0.96))
+						tactical_overlay.draw_line(spt, spt + muzzle_dir * (5.2 * inv_z), Color(1.0, 0.90, 0.44, 0.85), 1.2 * inv_z)
+			else:
+				var muzzle_pt := draw_pos + muzzle_dir * (u_half * 0.90)
+				if fire_ph < 0.24:
+					var f_r := (5.4 if fire_ph < 0.11 else 3.4) * inv_z
+					tactical_overlay.draw_circle(muzzle_pt, f_r * 1.55, Color(1.0, 0.50, 0.12, 0.52))
+					tactical_overlay.draw_circle(muzzle_pt, f_r * 0.88, Color(1.0, 0.97, 0.78, 0.98))
+					tactical_overlay.draw_line(muzzle_pt, muzzle_pt + muzzle_dir * (f_r * 2.2), Color(1.0, 0.88, 0.42, 0.88), 1.6 * inv_z)
+				var sm_ph := fmod(_time_sec * 1.8 + float(uid) * 0.61, 1.0)
+				var sm_pt := muzzle_pt + Vector2(-muzzle_dir.x * sm_ph * 4.0 * inv_z, -sm_ph * 11.0 * inv_z)
+				tactical_overlay.draw_circle(sm_pt, (2.2 + sm_ph * 4.4) * inv_z, Color(0.74, 0.78, 0.84, (1.0 - sm_ph) * 0.42))
 
 	# 4b. Active Frontline Clash Indicators — strictly on colliding frontline units (clickable -> War Analyzer!)
 	_rendered_battles.clear()
@@ -1643,7 +1892,100 @@ func _draw_tactical_overlay() -> void:
 				tactical_overlay.draw_string(_battle_font, Vector2.ZERO, cnick, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.86, 0.97, 1.0))
 				tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
-	# 6. Ballistic Missile Arcs & Nuclear Detonations
+	# 6. Active Conventional Ballistic Missiles (Iskander-M, Oreshnik MIRV, Solntsepek) Smoke Trails
+	for ms in _active_missiles_cache:
+		var mkind := int(ms.get("kind", 6))
+		var mp0 := Vector2(float(ms.get("x0", 0.0)), float(ms.get("y0", 0.0))) * map_scale
+		var mp1 := Vector2(float(ms.get("x1", 0.0)), float(ms.get("y1", 0.0))) * map_scale
+		var mprog := clampf(float(ms.get("progress", 0.0)), 0.0, 1.0)
+		var march := float(ms.get("arc_h", 40.0)) * map_scale
+		if not cam_rect.has_point(mp0) and not cam_rect.has_point(mp1) and not cam_rect.has_point(Vector2(float(ms.get("x", 0.0)), float(ms.get("y", 0.0))) * map_scale):
+			continue
+		var trail_pts := PackedVector2Array()
+		var steps := 14
+		var t_start := maxf(0.0, mprog - (0.55 if mkind != 9 else 0.45))
+		for s in range(steps + 1):
+			var st := lerpf(t_start, mprog, float(s) / float(steps))
+			var sp := mp0.lerp(mp1, st)
+			var salt := (march * (1.0 - st)) if mkind == 9 else (4.0 * st * (1.0 - st) * march)
+			trail_pts.append(Vector2(sp.x, sp.y - salt))
+		var tcol := Color(0.92, 0.94, 0.98, 0.48)
+		if mkind == 7 or mkind == 9:
+			tcol = Color(0.56, 0.92, 1.0, 0.72)
+		elif mkind == 8:
+			tcol = Color(1.0, 0.54, 0.16, 0.72)
+		elif mkind == 6:
+			tcol = Color(0.98, 0.74, 0.34, 0.62)
+		if trail_pts.size() >= 2:
+			tactical_overlay.draw_polyline(trail_pts, tcol, (2.6 if mkind >= 7 else 2.0) * inv_z, false)
+			var head_p := trail_pts[trail_pts.size() - 1]
+			tactical_overlay.draw_circle(head_p, (4.5 if mkind == 7 else 3.2) * inv_z, Color(1.0, 0.96, 0.78, 0.95))
+
+	# 6b. Multi-Phase 2.5D Battlefield & Missile Explosions (Flash, Shockwave, Sparks & Rising Smoke)
+	var exp_cnt := _visible_explosions.size() / 6
+	for ei in range(exp_cnt):
+		var eo := ei * 6
+		var epos := Vector2(_visible_explosions[eo], _visible_explosions[eo + 1]) * map_scale
+		var erad := maxf(3.5 * inv_z, _visible_explosions[eo + 2] * map_scale)
+		var age_n := clampf(_visible_explosions[eo + 3], 0.0, 1.0)
+		var ekind := int(_visible_explosions[eo + 4])
+		var eseed := _visible_explosions[eo + 5]
+
+		# Phase 2: Expanding 2.5D Ground Shockwave Ring
+		if age_n < 0.72:
+			var sw_t := clampf(age_n / 0.72, 0.0, 1.0)
+			var sw_r := erad * (0.28 + sw_t * 1.15)
+			var sw_a := (1.0 - sw_t) * 0.85
+			var sw_c := Color(1.0, 0.68, 0.24, sw_a)
+			if ekind == 3: sw_c = Color(1.0, 0.42, 0.10, sw_a) # Solntsepek thermobaric pressure wave
+			elif ekind == 4: sw_c = Color(0.68, 0.94, 1.0, sw_a) # Oreshnik hypersonic plasma shockwave
+			elif ekind == 5: sw_c = Color(0.45, 0.90, 1.0, sw_a) # AA interception airburst
+			tactical_overlay.draw_set_transform(epos, 0.0, Vector2(1.0, 0.62))
+			tactical_overlay.draw_arc(Vector2.ZERO, sw_r, 0.0, TAU, 24, sw_c, (2.6 if ekind >= 2 else 1.5) * inv_z)
+			if ekind == 4:
+				tactical_overlay.draw_arc(Vector2.ZERO, sw_r * 0.62, 0.0, TAU, 20, Color(1.0, 0.94, 0.72, sw_a * 0.9), 2.0 * inv_z)
+			tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+		# Phase 1: Blinding Core Fireball & Radial Debris/Sparks
+		if age_n < 0.45:
+			var ft := age_n / 0.45
+			var fr := erad * (0.25 + sin(ft * PI) * 0.68)
+			var fa := clampf(1.0 - ft * 0.85, 0.0, 1.0)
+			var outer_c := Color(1.0, 0.44, 0.10, fa * 0.78)
+			var inner_c := Color(1.0, 0.96, 0.76, fa * 0.95)
+			if ekind == 3:
+				outer_c = Color(1.0, 0.32, 0.06, fa * 0.88)
+				inner_c = Color(1.0, 0.84, 0.34, fa * 0.96)
+			elif ekind == 4:
+				outer_c = Color(0.48, 0.86, 1.0, fa * 0.88)
+				inner_c = Color(1.0, 1.0, 1.0, fa)
+			elif ekind == 5:
+				outer_c = Color(0.42, 0.88, 1.0, fa * 0.78)
+				inner_c = Color(0.95, 0.99, 1.0, fa)
+			tactical_overlay.draw_circle(epos, fr, outer_c)
+			tactical_overlay.draw_circle(epos, fr * 0.52, inner_c)
+			# Flying incandescent fragments
+			var spk_cnt := 8 if ekind >= 2 else 4
+			for k in range(spk_cnt):
+				var sang := eseed * TAU + float(k) * (TAU / float(spk_cnt))
+				var sdist := erad * (0.35 + ft * 1.05)
+				var s_p0 := epos + Vector2(cos(sang), sin(sang) * 0.65) * (sdist * 0.65)
+				var s_p1 := epos + Vector2(cos(sang), sin(sang) * 0.65) * sdist
+				tactical_overlay.draw_line(s_p0, s_p1, Color(1.0, 0.86, 0.42, fa * 0.9), 1.3 * inv_z)
+
+		# Phase 3: Rising Black-Grey Smoke Column
+		if age_n > 0.16 and ekind != 5:
+			var st := clampf((age_n - 0.16) / 0.84, 0.0, 1.0)
+			var sa := (1.0 - st) * (0.62 if ekind >= 2 else 0.44)
+			var puffs := 3 if ekind >= 2 else 2
+			for p_i in range(puffs):
+				var rise := erad * (0.35 + st * 1.35 + float(p_i) * 0.32)
+				var drift_x := sin(eseed * 12.0 + float(p_i) * 2.1) * erad * 0.22 * st
+				var pr := erad * (0.26 + st * 0.42) * (1.0 - float(p_i) * 0.14)
+				var sc_col := Color(0.16, 0.17, 0.19, sa) if p_i == 0 else Color(0.28, 0.30, 0.34, sa * 0.82)
+				tactical_overlay.draw_circle(epos + Vector2(drift_x, -rise), pr, sc_col)
+
+	# 7. Nuclear Ballistic Arcs & Detonations
 	for fx in _nuke_fx:
 		var t: float = float(fx["t"])
 		var p0: Vector2 = fx["from"]

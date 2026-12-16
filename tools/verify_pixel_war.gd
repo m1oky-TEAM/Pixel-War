@@ -230,11 +230,12 @@ func _initialize() -> void:
 			return
 		print("[OK] Division Collision & Active Battle Marker verified (get_active_battles() populated!)")
 
-	# 5. Verify all 11 16-bit PCM 44100 Hz WAV files exist with valid RIFF/WAVE headers
+	# 5. Verify all 16 16-bit PCM 44100 Hz WAV files exist with valid RIFF/WAVE headers
 	var wavs := [
 		"war_declared.wav", "sector_capture.wav", "battle_gunfire.wav", "build_complete.wav",
 		"tech_unlocked.wav", "nuke_alarm.wav", "nuke_explosion.wav", "ui_click.wav",
-		"ui_confirm.wav", "diplo_alliance.wav", "diplo_reject.wav"
+		"ui_confirm.wav", "diplo_alliance.wav", "diplo_reject.wav",
+		"tank_shot.wav", "shell_explosion.wav", "missile_launch.wav", "thermobaric_boom.wav", "hypersonic_strike.wav"
 	]
 	for wname: String in wavs:
 		var wp: String = "res://assets/audio/" + wname
@@ -248,7 +249,7 @@ func _initialize() -> void:
 		if raw.decode_u32(24) != 44100 or raw.decode_u16(34) != 16:
 			_fail("WAV format mismatch in %s (rate=%d bits=%d)" % [wname, raw.decode_u32(24), raw.decode_u16(34)])
 			return
-	print("[OK] All 11 procedural WAV files verified (16-bit PCM, 44100 Hz)")
+	print("[OK] All %d procedural WAV files verified (16-bit PCM, 44100 Hz)" % wavs.size())
 
 	# 6. Verify Radmin VPN Room Discovery by Room Name (Host Beacon + Client Probe Loopback)
 	var rad_host: Node = ClassDB.instantiate("RadminNetworkManager")
@@ -279,26 +280,146 @@ func _initialize() -> void:
 		return
 	print("[OK] Radmin VPN Room Discovery by Name verified: found «Тест-Комната Pixel-War» (%d server(s))" % discovered_list.size())
 
-	# 7. Verify 3840x1920 .pwsave v3 roundtrip (with construction queue, relations & battles)
+	# 8. Verify 5 Strategic Resources, Deposits, Gas/Coal Build, Resource Trade & Arms/Submarine/Mercenary Market
+	var rus_info_r: Dictionary = sim.call("get_country_info", 1)
+	var rbal: Dictionary = rus_info_r.get("res_balance", {})
+	for rk in ["oil", "gas", "coal", "steel", "rare"]:
+		if not rbal.has(rk):
+			_fail("Missing strategic resource balance entry: " + rk)
+			return
+	if not sim.call("cmd_build_in_region", 1, cap_rid, "gas_field", 1):
+		_fail("cmd_build_in_region(gas_field) failed!")
+		return
+	if not sim.call("cmd_build_in_region", 1, cap_rid, "coal_mine", 1):
+		_fail("cmd_build_in_region(coal_mine) failed!")
+		return
+	# Resource contract with China (friendly neighbor!)
+	var tc_res: Dictionary = sim.call("cmd_create_trade_contract", 1, chn_cid, "rare", 10.0, false)
+	if not bool(tc_res.get("ok", false)):
+		_fail("Failed to sign rare metals trade contract with China: " + str(tc_res))
+		return
+	var contracts_r: Array = sim.call("get_trade_contracts", 1)
+	if contracts_r.is_empty():
+		_fail("get_trade_contracts returned empty after signing contract!")
+		return
+	# Buy a submarine & a mercenary infantry battalion from China (delivers in 2-5 days)
+	var sub_res: Dictionary = sim.call("cmd_execute_arms_trade", 1, chn_cid, "submarine", 1, 0, false, false)
+	if not bool(sub_res.get("ok", false)):
+		_fail("Failed to buy submarine on World Arms Market: " + str(sub_res))
+		return
+	var merc_res: Dictionary = sim.call("cmd_execute_arms_trade", 1, chn_cid, "infantry", 1, cap_rid, true, false)
+	if not bool(merc_res.get("ok", false)):
+		_fail("Failed to hire mercenary infantry battalion: " + str(merc_res))
+		return
+	var ships_before: Array = sim.call("get_arms_shipments", 1)
+	if ships_before.size() < 2:
+		_fail("Expected >= 2 arms shipments in transit, got %d" % ships_before.size())
+		return
+	# Advance 6 game days -> shipments deliver to port & capital!
+	for _i in range(6 * 12):
+		sim.call("step_tick")
+	var ships_after: Array = sim.call("get_arms_shipments", 1)
+	if not ships_after.is_empty():
+		_fail("Arms shipments did not deliver after 6 days! remaining=%d" % ships_after.size())
+		return
+	print("[OK] 5 Strategic Resources, Gas/Coal extractors, Trade Contracts & Arms/Submarine/Mercenary delivery verified")
+
+	# 9. Verify Combat Projectiles & Explosions Object Pool + Conventional Missiles (Iskander-M, Oreshnik, Solntsepek)
+	var mars: Dictionary = sim.call("get_missile_arsenal_info", 1)
+	var mstock: Dictionary = mars.get("stock", {})
+	if int(mstock.get("iskander", 0)) < 1 or int(mstock.get("oreshnik", 0)) < 1 or int(mstock.get("solntsepek", 0)) < 1:
+		_fail("RUS starting missile arsenal incomplete: " + str(mstock))
+		return
+	if not sim.call("cmd_produce_missile", 1, "solntsepek", 1):
+		_fail("cmd_produce_missile(solntsepek) failed!")
+		return
+	var rus_cap := Vector2(float(rus_info_r.get("cap_x", 2400.0)), float(rus_info_r.get("cap_y", 400.0)))
+	var ene_cap := Vector2(float(enemy_info_0.get("cap_x", border_ene.x)), float(enemy_info_0.get("cap_y", border_ene.y)))
+	# Launch Solntsepek right across frontline, Iskander-M & Oreshnik (strategic non-nuclear!) at enemy capital
+	var l_sol: Dictionary = sim.call("cmd_launch_missile", 1, "solntsepek", float(border_rus.x), float(border_rus.y), float(border_ene.x), float(border_ene.y), 0)
+	if not bool(l_sol.get("ok", false)):
+		_fail("Solntsepek launch failed: " + str(l_sol))
+		return
+	var l_isk: Dictionary = sim.call("cmd_launch_missile", 1, "iskander", float(border_rus.x), float(border_rus.y), ene_cap.x, ene_cap.y, 0)
+	if not bool(l_isk.get("ok", false)):
+		_fail("Iskander-M launch failed: " + str(l_isk))
+		return
+	var l_ore: Dictionary = sim.call("cmd_launch_missile", 1, "oreshnik", rus_cap.x, rus_cap.y, ene_cap.x, ene_cap.y, 0)
+	if not bool(l_ore.get("ok", false)):
+		_fail("Oreshnik launch failed: " + str(l_ore))
+		return
+	var saw_proj := false
+	var saw_exp := false
+	var saw_mirv := false
+	var world_rect := Rect2(0, 0, float(gsize.x), float(gsize.y))
+	for _t in range(95):
+		sim.call("step_tick")
+		var pp: PackedFloat32Array = sim.call("get_visible_projectiles_packed", world_rect)
+		var pe: PackedFloat32Array = sim.call("get_visible_explosions_packed", world_rect)
+		if pp.size() >= 10:
+			saw_proj = true
+			for k in range(0, pp.size(), 10):
+				if int(pp[k + 5]) == 9:
+					saw_mirv = true
+		if pe.size() >= 6:
+			saw_exp = true
+	if not saw_proj or not saw_exp or not saw_mirv:
+		_fail("Missile/VFX pool check failed: saw_proj=%s saw_exp=%s saw_mirv=%s" % [str(saw_proj), str(saw_exp), str(saw_mirv)])
+		return
+	var rus_post_ore: Dictionary = sim.call("get_country_info", 1)
+	if int(rus_post_ore.get("npt_isolation_days", 0)) != 0:
+		_fail("Non-nuclear Oreshnik strike MUST NOT trigger NPT (ДНЯО) isolation!")
+		return
+	print("[OK] Missiles (Iskander-M, Oreshnik 6x MIRV outside NPT, Solntsepek salvo) + VFX Object Pool verified")
+
+	# 10. Verify 3840x1920 .pwsave v7 roundtrip + MP Delta Sync (queues, relations, contracts, missiles, VFX & Vatican)
 	sim.call("cmd_build_in_region", 1, cap_rid, "bunker", 1)
+	# Ensure an active trade contract with an ally (or clean partner) right before saving
+	var ally_cid := 0
+	for al in rus_post_ore.get("allies", []):
+		if al is Dictionary and int(al.get("id", 0)) > 0:
+			ally_cid = int(al["id"])
+			break
+	if ally_cid > 0:
+		sim.call("cmd_create_trade_contract", 1, ally_cid, "coal", 10.0, true)
+	var pre_contracts_cnt: int = sim.call("get_trade_contracts", 1).size()
+	if pre_contracts_cnt <= 0:
+		_fail("Expected active trade contract before .pwsave v7 save!")
+		return
+
 	DirAccess.make_dir_recursive_absolute("res://saves")
-	var sp := "res://saves/verify_v3.pwsave"
+	var sp := "res://saves/verify_v7.pwsave"
 	if not sim.call("save_world_to_file", sp):
-		_fail("Failed to save .pwsave v3!")
+		_fail("Failed to save .pwsave v7!")
 		return
 	var sb := FileAccess.get_file_as_bytes(sp)
 	var sim2: Node = ClassDB.instantiate("PixelWarSim")
 	if not sim2.call("load_world_from_file", sp):
-		_fail("Failed to reload .pwsave v3!")
+		_fail("Failed to reload .pwsave v7!")
 		return
 	var q2: Array = sim2.call("get_construction_queue", 1)
 	if q2.is_empty():
-		_fail("Construction queue lost across .pwsave v3 reload!")
+		_fail("Construction queue lost across .pwsave v7 reload!")
 		return
 	if absf(float(sim2.call("get_relations", 1, small_cid)) - rel1) > 0.5:
-		_fail("Diplomatic relations lost across .pwsave v3 reload!")
+		_fail("Diplomatic relations lost across .pwsave v7 reload!")
 		return
-	print("[OK] 3840x1920 .pwsave v3 roundtrip verified (%d KB compressed, queues + relations + Vatican intact)" % (sb.size() / 1024))
+	var c2: Array = sim2.call("get_trade_contracts", 1)
+	if c2.size() != pre_contracts_cnt:
+		_fail("Trade contracts lost across .pwsave v7 reload! expected=%d got=%d" % [pre_contracts_cnt, c2.size()])
+		return
+	# Verify MP/Co-op Delta sync transfers new v7 fields (missiles, gas/coal, contracts, projectiles)
+	sim.call("step_tick")
+	var delta_pkt: PackedByteArray = sim.call("pop_network_delta")
+	if delta_pkt.is_empty():
+		_fail("pop_network_delta returned empty!")
+		return
+	sim2.call("apply_network_delta", delta_pkt)
+	var rus2: Dictionary = sim2.call("get_country_info", 1)
+	if int(rus2.get("missiles_iskander", -1)) != int(sim.call("get_country_info", 1).get("missiles_iskander", -2)):
+		_fail("MP delta did not sync missile stockpiles!")
+		return
+	print("[OK] 3840x1920 .pwsave v7 roundtrip & MP Delta Sync verified (%d KB compressed, queues + trade + missiles + Vatican intact)" % (sb.size() / 1024))
 
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(sp))
 	sim2.free()

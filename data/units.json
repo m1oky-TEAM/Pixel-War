@@ -119,6 +119,37 @@
       }
     },
     {
+      "id": "sam",
+      "name": "Комплекс ПВО (ЗРК)",
+      "category": "artillery",
+      "domain": 0,
+      "max_hp": 96,
+      "attack": 36,
+      "defense": 22,
+      "breakthrough": 14,
+      "speed": 1.35,
+      "cost_treasury": 520,
+      "cost_steel": 48,
+      "cost_oil": 20,
+      "cost_tungsten": 24,
+      "cost_manpower": 4500,
+      "req_mil_factories": 2,
+      "build_days": 4,
+      "daily_upkeep": 6.6,
+      "daily_oil": 0.55,
+      "req_tech": "",
+      "national_models": {
+        "RUS": "ЗРК С-400 «Триумф» / Бук-М3",
+        "USA": "MIM-104 Patriot PAC-3",
+        "CHN": "HQ-9B / HQ-16",
+        "DEU": "IRIS-T SLM",
+        "FRA": "SAMP/T Mamba",
+        "ISR": "David's Sling / Barak MX",
+        "TUR": "SİPER / HİSAR-O+",
+        "IND": "Akash-NG / S-400"
+      }
+    },
+    {
       "id": "ifv",
       "name": "Механизированная БМП / БТР",
       "category": "armor",
@@ -360,6 +391,35 @@
       }
     },
     {
+      "id": "ground_attack",
+      "name": "Штурмовик (ударная авиация)",
+      "category": "aviation",
+      "domain": 1,
+      "max_hp": 132,
+      "attack": 58,
+      "defense": 28,
+      "breakthrough": 52,
+      "speed": 3.4,
+      "cost_treasury": 760,
+      "cost_steel": 62,
+      "cost_oil": 42,
+      "cost_tungsten": 28,
+      "cost_manpower": 2500,
+      "req_mil_factories": 3,
+      "build_days": 7,
+      "daily_upkeep": 9.4,
+      "daily_oil": 1.10,
+      "req_tech": "air_1",
+      "national_models": {
+        "RUS": "Су-25СМ3 «Грач» / Су-34",
+        "USA": "A-10C Thunderbolt II / F-15E",
+        "CHN": "Xian JH-7A / J-16",
+        "GBR": "Eurofighter Strike",
+        "FRA": "Mirage 2000D",
+        "IND": "SEPECAT Jaguar / Су-30МКИ"
+      }
+    },
+    {
       "id": "bomber",
       "name": "Стратегический бомбардировщик",
       "category": "aviation",
@@ -412,6 +472,36 @@
         "GBR": "Astute-class",
         "FRA": "Suffren-class Barracuda",
         "IND": "INS Arihant"
+      }
+    },
+    {
+      "id": "frigate",
+      "name": "Фрегат УРО",
+      "category": "navy",
+      "domain": 2,
+      "max_hp": 145,
+      "attack": 38,
+      "defense": 34,
+      "breakthrough": 24,
+      "speed": 2.35,
+      "cost_treasury": 580,
+      "cost_steel": 78,
+      "cost_oil": 28,
+      "cost_tungsten": 16,
+      "cost_manpower": 2600,
+      "req_mil_factories": 2,
+      "build_days": 5,
+      "daily_upkeep": 7.4,
+      "daily_oil": 0.72,
+      "req_tech": "",
+      "national_models": {
+        "RUS": "Фрегат пр. 22350 «Адм. Горшков»",
+        "USA": "Constellation-class FFG-62",
+        "CHN": "Type 054B Jiangkai",
+        "FRA": "FREMM Aquitaine",
+        "GBR": "Type 26 City-class",
+        "DEU": "F125 Baden-Württemberg",
+        "IND": "Nilgiri-class Project 17A"
       }
     },
     {

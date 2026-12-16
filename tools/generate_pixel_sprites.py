@@ -621,6 +621,80 @@ def gen_military_base():
     return compose_with_shadow(sh, im)
 
 
+def gen_sam():
+    """2.5D Mobile SAM Air-Defense Complex (4-tube vertical/angled canisters + radar dish on heavy 8x8 chassis)."""
+    sh = new_img()
+    sd = ImageDraw.Draw(sh)
+    sd.ellipse([4, 19, 28, 28], fill=SHADOW)
+
+    im = new_img()
+    d = ImageDraw.Draw(im)
+    cx, cy = 16.0, 21.0
+    # Heavy 8x8 truck chassis
+    draw_iso_box(d, cx, cy, -9.0, 9.0, -4.0, 4.0, 1.5, 5.2, OLIVE_TOP, OLIVE_L, OLIVE_R)
+    # Armored cab in front
+    draw_iso_box(d, cx, cy, 3.5, 8.8, -3.6, 3.6, 5.2, 8.8, ARMOR_TOP, ARMOR_L, ARMOR_R)
+    # Elevated 4-tube SAM missile canister pack
+    draw_iso_box(d, cx, cy, -8.2, 1.2, -3.2, 3.2, 5.4, 12.2, (132, 152, 114, 255), OLIVE_L, OLIVE_R)
+    # Red warhead cap bands & small search radar dish
+    c0 = iso_pt(cx, cy, -6.0, -1.5, 12.6)
+    c1 = iso_pt(cx, cy, -1.5, 1.5, 12.6)
+    d.line([c0, c1], fill=RED_ACC, width=2)
+    r0 = iso_pt(cx, cy, 5.8, 0.0, 8.8)
+    r1 = iso_pt(cx, cy, 5.8, 0.0, 13.5)
+    d.line([r0, r1], fill=GUN_METAL, width=2)
+    d.rectangle([r1[0] - 2, r1[1] - 2, r1[0] + 2, r1[1] + 1], fill=GLASS)
+    return compose_with_shadow(sh, im)
+
+
+def gen_ground_attack():
+    """2.5D Armored Ground-Attack Aircraft (straight thick wings, twin engines, underwing ordnance)."""
+    sh = new_img()
+    sd = ImageDraw.Draw(sh)
+    sd.ellipse([7, 23, 25, 29], fill=AIR_SHADOW)
+
+    im = new_img()
+    d = ImageDraw.Draw(im)
+    # Fuselage pointing right
+    d.polygon([(5, 14), (24, 13), (29, 15), (24, 17), (5, 16)], fill=ARMOR_TOP)
+    d.polygon([(5, 16), (24, 17), (29, 15), (23, 18), (6, 17)], fill=ARMOR_R)
+    # Thick straight armored attack wings
+    d.polygon([(11, 13), (18, 13), (16, 4), (11, 5)], fill=OLIVE_TOP)
+    d.polygon([(11, 17), (18, 17), (16, 25), (11, 24)], fill=OLIVE_L)
+    # Underwing rocket pods & cockpit
+    d.rectangle([13, 8, 17, 9], fill=RED_ACC)
+    d.rectangle([13, 21, 17, 22], fill=RED_ACC)
+    d.polygon([(20, 14), (25, 14), (24, 16), (20, 16)], fill=GLASS)
+    # Twin tailfins & engines
+    d.polygon([(4, 11), (9, 13), (8, 15), (4, 14)], fill=GUN_METAL)
+    d.polygon([(4, 19), (9, 17), (8, 15), (4, 16)], fill=GUN_DARK)
+    return compose_with_shadow(sh, im)
+
+
+def gen_frigate():
+    """2.5D Sleek Stealth Guided-Missile Frigate with vertical launch deck & radar mast."""
+    sh = new_img()
+    sd = ImageDraw.Draw(sh)
+    sd.ellipse([4, 21, 28, 28], fill=WAKE)
+
+    im = new_img()
+    d = ImageDraw.Draw(im)
+    cx, cy = 16.0, 21.0
+    # Sleek stealth hull
+    draw_iso_box(d, cx, cy, -10.0, 10.5, -3.0, 3.0, 0.5, 4.2, NAVY_TOP, NAVY_L, NAVY_R)
+    # Stealth pyramid superstructure
+    draw_iso_box(d, cx, cy, -4.0, 4.5, -2.2, 2.2, 4.2, 8.8, (176, 192, 210, 255), NAVY_L, NAVY_R)
+    # Integrated mast + bow VLS gun turret
+    m0 = iso_pt(cx, cy, 0.5, 0.0, 8.8)
+    m1 = iso_pt(cx, cy, 0.5, 0.0, 14.2)
+    d.line([m0, m1], fill=GUN_METAL, width=2)
+    d.point((m1[0], m1[1]), fill=GLASS_HI)
+    g0 = iso_pt(cx, cy, 6.8, 0.0, 4.5)
+    g1 = iso_pt(cx, cy, 10.0, 0.0, 5.2)
+    d.line([g0, g1], fill=GUN_METAL, width=2)
+    return compose_with_shadow(sh, im)
+
+
 def main():
     sprites = {
         "unit_infantry": gen_infantry(),
@@ -628,6 +702,7 @@ def main():
         "unit_ifv": gen_ifv(),
         "unit_artillery": gen_artillery(),
         "unit_mlrs": gen_mlrs(),
+        "unit_sam": gen_sam(),
         "unit_light_tank": gen_tank("light"),
         "unit_medium_tank": gen_tank("medium"),
         "unit_mbt": gen_tank("mbt"),
@@ -635,8 +710,10 @@ def main():
         "unit_transport_heli": gen_transport_heli(),
         "unit_uav": gen_uav(),
         "unit_fighter": gen_fighter(),
+        "unit_ground_attack": gen_ground_attack(),
         "unit_bomber": gen_bomber(),
         "unit_submarine": gen_submarine(),
+        "unit_frigate": gen_frigate(),
         "unit_destroyer": gen_warship("destroyer"),
         "unit_cruiser": gen_warship("cruiser"),
         "unit_carrier": gen_warship("carrier"),
@@ -648,22 +725,6 @@ def main():
     for name, im in sprites.items():
         im.save(OUT / f"{name}.png")
     print(f"Generated {len(sprites)} crisp 2.5D isometric sprites in {OUT}")
-
-    # Build a clean contact sheet in scratch for visual QA
-    scratch = pathlib.Path(r"C:\Users\m1oky\.gemini\antigravity\brain\c6d1d46c-264d-415d-8341-fabc5bfe41c2\scratch")
-    scratch.mkdir(parents=True, exist_ok=True)
-    cols = 5
-    rows = math.ceil(len(sprites) / cols)
-    sheet = Image.new("RGBA", (cols * 116, rows * 96), (22, 32, 46, 255))
-    sd = ImageDraw.Draw(sheet)
-    for idx, (name, im) in enumerate(sprites.items()):
-        r, c = divmod(idx, cols)
-        x0, y0 = c * 116, r * 96
-        sd.rectangle([x0 + 4, y0 + 4, x0 + 112, y0 + 92], fill=(42, 68, 54, 255), outline=(66, 86, 112, 255))
-        up = im.resize((im.width * 2, im.height * 2), Image.NEAREST)
-        sheet.alpha_composite(up, (x0 + (116 - up.width) // 2, y0 + 10))
-        sd.text((x0 + 8, y0 + 76), name.replace("unit_", ""), fill=(230, 240, 250, 255))
-    sheet.save(scratch / "sprites_25d_preview.png")
 
 
 if __name__ == "__main__":
