@@ -269,7 +269,94 @@ func play_sector_capture(cell_x: float = -1.0, cell_y: float = -1.0) -> void:
 
 func play_battle_gunfire(cell_x: float = -1.0, cell_y: float = -1.0) -> void:
 	if cell_x >= 0.0 and cell_y >= 0.0:
-		play_world_sound("battle_gunfire", cell_x, cell_y, -11.5, 950, 1.20)
+		play_world_sound("battle_gunfire", cell_x, cell_y, -11.5, 950, 1.25)
+
+
+func play_weapon_fire(weapon_type: int, cell_x: float, cell_y: float) -> void:
+	# Spatial per-weapon-class combat audio with strict cooldowns (100% silent at world zoom!)
+	if _muted or _volume_percent <= 0.5 or DisplayServer.get_name() == "headless":
+		return
+	if not _streams.has("battle_gunfire"):
+		return
+	var sp := compute_spatial_attenuation(cell_x, cell_y, 1.25)
+	if not bool(sp["audible"]):
+		return
+	var cd_key := "wf_small"
+	var cd_ms := 260
+	var pitch_base := 1.12
+	var base_db := -14.5
+	if weapon_type == 1:
+		cd_key = "wf_auto"; cd_ms = 290; pitch_base = 0.96; base_db = -13.5
+	elif weapon_type == 2:
+		cd_key = "wf_tank"; cd_ms = 380; pitch_base = 0.72; base_db = -11.5
+	elif weapon_type == 3 or weapon_type == 4:
+		cd_key = "wf_arty"; cd_ms = 520; pitch_base = 0.58; base_db = -10.5
+	elif weapon_type >= 5:
+		cd_key = "wf_air"; cd_ms = 420; pitch_base = 0.84; base_db = -12.5
+
+	var now_ms: int = Time.get_ticks_msec()
+	var prev_ms: int = int(_last_played_ms.get(cd_key, -99999))
+	if now_ms - prev_ms < cd_ms:
+		return
+	_last_played_ms[cd_key] = now_ms
+
+	var master_db: float = linear_to_db(clampf(_volume_percent / 100.0, 0.001, 1.0))
+	var pitch_v: float = pitch_base * randf_range(0.95, 1.05)
+	var dry_lin: float = float(sp["dry_linear"])
+	var echo_lin: float = float(sp["echo_linear"])
+
+	if dry_lin > 0.03:
+		var p_dry := _acquire_player()
+		if p_dry != null:
+			p_dry.bus = BUS_COMBAT_DRY if AudioServer.get_bus_index(BUS_COMBAT_DRY) != -1 else "Master"
+			p_dry.stream = _streams["battle_gunfire"] as AudioStream
+			p_dry.volume_db = clampf(master_db + base_db + linear_to_db(dry_lin), -52.0, -5.0)
+			p_dry.pitch_scale = pitch_v
+			p_dry.play()
+	if echo_lin > 0.05 and AudioServer.get_bus_index(BUS_COMBAT_ECHO) != -1:
+		var p_echo := _acquire_player()
+		if p_echo != null:
+			p_echo.bus = BUS_COMBAT_ECHO
+			p_echo.stream = _streams["battle_gunfire"] as AudioStream
+			p_echo.volume_db = clampf(master_db + base_db - 2.5 + linear_to_db(echo_lin), -52.0, -7.0)
+			p_echo.pitch_scale = pitch_v * 0.94
+			p_echo.play()
+
+
+func play_unit_explosion(cell_x: float, cell_y: float) -> void:
+	if _muted or _volume_percent <= 0.5 or DisplayServer.get_name() == "headless":
+		return
+	var skey := "nuke_explosion" if _streams.has("nuke_explosion") else "battle_gunfire"
+	if not _streams.has(skey):
+		return
+	var sp := compute_spatial_attenuation(cell_x, cell_y, 1.20)
+	if not bool(sp["audible"]):
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	var prev_ms: int = int(_last_played_ms.get("unit_boom", -99999))
+	if now_ms - prev_ms < 420:
+		return
+	_last_played_ms["unit_boom"] = now_ms
+
+	var master_db: float = linear_to_db(clampf(_volume_percent / 100.0, 0.001, 1.0))
+	var dry_lin: float = float(sp["dry_linear"])
+	var echo_lin: float = float(sp["echo_linear"])
+	if dry_lin > 0.03:
+		var p_dry := _acquire_player()
+		if p_dry != null:
+			p_dry.bus = BUS_COMBAT_DRY if AudioServer.get_bus_index(BUS_COMBAT_DRY) != -1 else "Master"
+			p_dry.stream = _streams[skey] as AudioStream
+			p_dry.volume_db = clampf(master_db - 12.0 + linear_to_db(dry_lin), -52.0, -5.0)
+			p_dry.pitch_scale = randf_range(1.25, 1.42) if skey == "nuke_explosion" else randf_range(0.50, 0.62)
+			p_dry.play()
+	if echo_lin > 0.05 and AudioServer.get_bus_index(BUS_COMBAT_ECHO) != -1:
+		var p_echo := _acquire_player()
+		if p_echo != null:
+			p_echo.bus = BUS_COMBAT_ECHO
+			p_echo.stream = _streams[skey] as AudioStream
+			p_echo.volume_db = clampf(master_db - 14.5 + linear_to_db(echo_lin), -52.0, -7.0)
+			p_echo.pitch_scale = 1.15 if skey == "nuke_explosion" else 0.52
+			p_echo.play()
 
 
 func play_unit_move(cell_x: float, cell_y: float) -> void:

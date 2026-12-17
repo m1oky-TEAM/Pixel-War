@@ -48,7 +48,10 @@ var _country_meta_by_id: Dictionary = {}
 var _meta_countries: Array = []
 var _pop_by_cid: Dictionary = {}
 
-# Right Showcase Card widgets
+# Right Showcase Card widgets (2.5D cursor-tilting card + foreground emblem parallax)
+var _select_left_card: PanelContainer
+var _select_right_col: VBoxContainer
+var _country_tilt_card: TiltCard25D
 var _show_flag_rect: TextureRect
 var _show_emblem_rect: TextureRect
 var _show_name_lbl: Label
@@ -119,6 +122,8 @@ func _ready() -> void:
 	_load_preview_assets()
 	_build_all_screens()
 	_show_screen("start")
+	get_viewport().size_changed.connect(_apply_menu_responsive_layout)
+	call_deferred("_apply_menu_responsive_layout")
 	_scan_radmin_quietly()
 	_refresh_save_list()
 	if GameBridge.radmin != null:
@@ -167,29 +172,21 @@ func _load_preview_assets() -> void:
 		of.close()
 
 
-func _make_style(bg: Color, border: Color, radius: int = 12, pad_x: float = 14.0, pad_y: float = 10.0) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = pad_x
-	sb.content_margin_right = pad_x
-	sb.content_margin_top = pad_y
-	sb.content_margin_bottom = pad_y
-	return sb
+func _make_style(bg: Color, border: Color, radius: int = 1, pad_x: float = 14.0, pad_y: float = 10.0) -> StyleBoxFlat:
+	return DesignTokens.make_flat(bg, border, clampi(radius, 0, 2), 1, int(round(pad_x)), int(round(pad_y)))
 
 
-func _style_btn(btn: Button, bg: Color, hover_bg: Color, border: Color, radius: int = 10) -> void:
-	btn.add_theme_stylebox_override("normal", _make_style(bg, border, radius, 14.0, 9.0))
-	btn.add_theme_stylebox_override("hover", _make_style(hover_bg, border.lightened(0.22), radius, 14.0, 9.0))
-	btn.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.18), border, radius, 14.0, 9.0))
+func _style_btn(btn: Button, bg: Color, hover_bg: Color, border: Color, radius: int = 1) -> void:
+	var r := clampi(radius, 0, 2)
+	btn.add_theme_stylebox_override("normal", _make_style(bg, border, r, 12.0, 8.0))
+	btn.add_theme_stylebox_override("hover", _make_style(hover_bg, border.lightened(0.18), r, 12.0, 8.0))
+	btn.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.15), DesignTokens.ACCENT_AMBER, r, 12.0, 8.0))
 
 
 func _make_stat_pill(parent: Control, title_txt: String, icon_name: String) -> Label:
 	var pc := PanelContainer.new()
 	pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	pc.add_theme_stylebox_override("panel", _make_style(Color(0.068, 0.092, 0.135, 0.94), Color(0.18, 0.25, 0.36, 1.0), 8, 10.0, 7.0))
+	pc.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 5))
 	parent.add_child(pc)
 
 	var vb := VBoxContainer.new()
@@ -201,30 +198,25 @@ func _make_stat_pill(parent: Control, title_txt: String, icon_name: String) -> L
 	vb.add_child(top)
 	var ic := TextureRect.new()
 	ic.texture = IconLibrary.get_icon(icon_name)
-	ic.custom_minimum_size = Vector2(14, 14)
+	ic.custom_minimum_size = Vector2(13, 13)
 	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	ic.modulate = DesignTokens.TEXT_SECONDARY
 	top.add_child(ic)
 
-	var tl := Label.new()
-	tl.text = title_txt
-	tl.add_theme_font_size_override("font_size", 11)
-	tl.add_theme_color_override("font_color", Color(0.56, 0.66, 0.80))
+	var tl := DesignTokens.make_ellipsis_label(title_txt, 10, DesignTokens.TEXT_SECONDARY, false, "medium")
+	tl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(tl)
 
-	var vl := Label.new()
-	vl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	vl.add_theme_font_size_override("font_size", 12)
-	vl.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0))
-	vl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	var vl := DesignTokens.make_ellipsis_label("", 12, DesignTokens.TEXT_PRIMARY, true, "semibold")
 	vb.add_child(vl)
 	return vl
 
 
 func _build_all_screens() -> void:
-	# Styled global backdrop: dark political world map with atmospheric glass vignette
+	# Styled global backdrop: warm dark graphite table + muted political world map + tactical vignette
 	var bg_base := ColorRect.new()
-	bg_base.color = Color(0.025, 0.036, 0.056, 1.0)
+	bg_base.color = Color("#0D0E0C")
 	bg_base.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(bg_base)
 
@@ -235,11 +227,11 @@ func _build_all_screens() -> void:
 		bg_map.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		bg_map.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		bg_map.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		bg_map.modulate = Color(0.45, 0.52, 0.64, 0.42)
+		bg_map.modulate = Color(0.52, 0.51, 0.46, 0.34)
 		add_child(bg_map)
 
 	var scrim := ColorRect.new()
-	scrim.color = Color(0.028, 0.040, 0.064, 0.62)
+	scrim.color = Color(0.06, 0.063, 0.056, 0.68)
 	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(scrim)
 
@@ -251,7 +243,7 @@ func _build_all_screens() -> void:
 
 
 # =========================================================================
-# SCREEN 1: GRAND STRATEGY START SCREEN
+# SCREEN 1: TACTICAL COMMAND TABLE START SCREEN
 # =========================================================================
 func _build_start_screen() -> void:
 	_screen_start = Control.new()
@@ -260,57 +252,61 @@ func _build_start_screen() -> void:
 
 	var left_rail := PanelContainer.new()
 	left_rail.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
-	left_rail.offset_left = 48
-	left_rail.offset_top = 48
-	left_rail.offset_right = 468
-	left_rail.offset_bottom = -48
-	left_rail.add_theme_stylebox_override("panel", _make_style(Color(0.050, 0.068, 0.102, 0.90), Color(0.20, 0.28, 0.40, 0.95), 16, 28.0, 28.0))
+	left_rail.offset_left = 44
+	left_rail.offset_top = 42
+	left_rail.offset_right = 444
+	left_rail.offset_bottom = -42
+	left_rail.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(26, 24))
+	DesignTokens.attach_glass_blur(left_rail, 0.86, 2.0, DesignTokens.BORDER_HOVER, true)
+	DesignTokens.attach_corner_ticks(left_rail, DesignTokens.ACCENT_AMBER, 12.0, 1.5)
 	_screen_start.add_child(left_rail)
 
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 14)
+	vb.add_theme_constant_override("separation", 12)
 	left_rail.add_child(vb)
+
+	var brand_plate := PanelContainer.new()
+	brand_plate.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(14, 12))
+	DesignTokens.attach_chamfer_header(brand_plate, DesignTokens.BG_RECESSED, DesignTokens.ACCENT_AMBER, 12.0)
+	vb.add_child(brand_plate)
 
 	var brand_row := HBoxContainer.new()
 	brand_row.add_theme_constant_override("separation", 12)
-	vb.add_child(brand_row)
+	brand_plate.add_child(brand_row)
 
 	var g_ic := TextureRect.new()
 	g_ic.texture = IconLibrary.get_icon("globe")
-	g_ic.custom_minimum_size = Vector2(44, 44)
+	g_ic.custom_minimum_size = Vector2(38, 38)
 	g_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	g_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	g_ic.modulate = DesignTokens.ACCENT_AMBER
 	brand_row.add_child(g_ic)
 
 	var tbox := VBoxContainer.new()
 	tbox.add_theme_constant_override("separation", 2)
+	tbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	brand_row.add_child(tbox)
 
 	var title := Label.new()
 	title.text = "PIXEL-WAR"
-	title.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	title.add_theme_font_size_override("font_size", 32)
-	title.add_theme_color_override("font_color", Color(0.97, 0.98, 1.0))
+	DesignTokens.apply_display(title, 30, true, DesignTokens.TEXT_PRIMARY)
 	tbox.add_child(title)
 
 	var sub := Label.new()
 	sub.text = "Глобальная стратегия в реальном времени"
-	sub.add_theme_font_size_override("font_size", 13)
-	sub.add_theme_color_override("font_color", Color(0.58, 0.72, 0.88))
+	DesignTokens.apply_ui(sub, 12, "medium", DesignTokens.TEXT_SECONDARY)
 	tbox.add_child(sub)
 
-	vb.add_child(HSeparator.new())
-
 	var spacer_top := Control.new()
-	spacer_top.custom_minimum_size = Vector2(0, 6)
+	spacer_top.custom_minimum_size = Vector2(0, 4)
 	vb.add_child(spacer_top)
 
 	var menu_items := [
-		["Одиночная игра", "play", true, "solo"],
+		["ОДИНОЧНАЯ ИГРА", "play", true, "solo"],
 		["Сетевая игра (Radmin VPN)", "network", false, "mp"],
 		["Загрузить сохранение", "load", false, "saves"],
 		["Редактор своей страны и карты", "edit", false, "editor"],
-		["Настройки", "layers", false, "settings"],
+		["Настройки", "settings", false, "settings"],
 		["Выход", "close", false, "quit"],
 	]
 
@@ -319,12 +315,13 @@ func _build_start_screen() -> void:
 		btn.text = "  " + str(item[0])
 		btn.icon = IconLibrary.get_icon(str(item[1]))
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.custom_minimum_size = Vector2(0, 50)
-		btn.add_theme_font_size_override("font_size", 15)
+		btn.custom_minimum_size = Vector2(0, 46)
 		if bool(item[2]):
-			_style_btn(btn, Color(0.08, 0.34, 0.22, 0.96), Color(0.11, 0.45, 0.29, 1.0), Color(0.24, 0.80, 0.50, 1.0), 12)
+			DesignTokens.style_chamfer_cta(btn, "amber", 10.0, 16, 8)
+			btn.add_theme_font_size_override("font_size", 15)
 		else:
-			_style_btn(btn, Color(0.085, 0.115, 0.168, 0.92), Color(0.125, 0.172, 0.250, 1.0), Color(0.20, 0.28, 0.40, 1.0), 12)
+			DesignTokens.style_button(btn, "normal", 14, 8)
+			DesignTokens.apply_ui(btn, 14, "medium", DesignTokens.TEXT_PRIMARY)
 		var act_key: String = str(item[3])
 		btn.pressed.connect(func():
 			AudioSynth.play_click()
@@ -336,10 +333,11 @@ func _build_start_screen() -> void:
 	sp_bot.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vb.add_child(sp_bot)
 
+	vb.add_child(HSeparator.new())
+
 	var foot := Label.new()
-	foot.text = "Современный мир  |  %d государств" % _meta_countries.size()
-	foot.add_theme_font_size_override("font_size", 12)
-	foot.add_theme_color_override("font_color", Color(0.50, 0.62, 0.76))
+	foot.text = "СОВРЕМЕННЫЙ МИР  //  %d ГОСУДАРСТВ" % _meta_countries.size()
+	DesignTokens.apply_mono(foot, 11, false, DesignTokens.TEXT_SECONDARY)
 	vb.add_child(foot)
 
 
@@ -380,7 +378,7 @@ func _build_country_select_screen() -> void:
 
 	# Header Bar
 	var hdr_card := PanelContainer.new()
-	hdr_card.add_theme_stylebox_override("panel", _make_style(Color(0.055, 0.075, 0.112, 0.94), Color(0.18, 0.25, 0.36, 1.0), 12, 14.0, 8.0))
+	hdr_card.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_BASE, DesignTokens.BORDER_GRID, 1, 1, 14, 8))
 	root.add_child(hdr_card)
 	var hdr := HBoxContainer.new()
 	hdr.add_theme_constant_override("separation", 12)
@@ -389,6 +387,7 @@ func _build_country_select_screen() -> void:
 	var back_btn := Button.new()
 	back_btn.text = "Назад"
 	back_btn.icon = IconLibrary.get_icon("back")
+	DesignTokens.style_button(back_btn, "recessed", 10, 5)
 	back_btn.pressed.connect(func():
 		AudioSynth.play_click()
 		if _mp_lobby_active:
@@ -399,35 +398,32 @@ func _build_country_select_screen() -> void:
 	)
 	hdr.add_child(back_btn)
 
-	_select_title_lbl = Label.new()
-	_select_title_lbl.text = "ВЫБОР ГОСУДАРСТВА"
-	_select_title_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_select_title_lbl.add_theme_font_size_override("font_size", 16)
-	_select_title_lbl.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0))
+	_select_title_lbl = DesignTokens.make_ellipsis_label("ВЫБОР ГОСУДАРСТВА", 16, DesignTokens.ACCENT_AMBER)
+	DesignTokens.apply_display(_select_title_lbl, 16, true, DesignTokens.ACCENT_AMBER)
 	_select_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(_select_title_lbl)
 
 	_select_count_lbl = Label.new()
-	_select_count_lbl.add_theme_font_size_override("font_size", 12)
-	_select_count_lbl.add_theme_color_override("font_color", Color(0.56, 0.72, 0.88))
+	DesignTokens.apply_mono(_select_count_lbl, 11, false, DesignTokens.TEXT_SECONDARY)
 	hdr.add_child(_select_count_lbl)
 
-	# 3-Column Body: [Left Full-Height Country List] [Center Clickable World Map] [Right Country Card]
+	# 3-Column Body: [Left Full-Height Country List] [Center Clickable World Map] [Right 2.5D Showcase + Lobby]
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 12)
+	body.add_theme_constant_override("separation", 10)
 	root.add_child(body)
 
 	# --- LEFT COLUMN: FULL-HEIGHT LIST OF ALL 235+ COUNTRIES ---
-	var left_card := PanelContainer.new()
-	left_card.custom_minimum_size = Vector2(376, 0)
-	left_card.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	left_card.add_theme_stylebox_override("panel", _make_style(Color(0.055, 0.074, 0.110, 0.94), Color(0.18, 0.25, 0.36, 1.0), 12, 12.0, 10.0))
-	body.add_child(left_card)
+	_select_left_card = PanelContainer.new()
+	_select_left_card.custom_minimum_size = Vector2(348, 0)
+	_select_left_card.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_select_left_card.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_BASE, DesignTokens.BORDER_GRID, 1, 1, 10, 10))
+	DesignTokens.attach_corner_ticks(_select_left_card, DesignTokens.BORDER_HOVER, 9.0, 1.5)
+	body.add_child(_select_left_card)
 
 	var left_vb := VBoxContainer.new()
-	left_vb.add_theme_constant_override("separation", 8)
-	left_card.add_child(left_vb)
+	left_vb.add_theme_constant_override("separation", 7)
+	_select_left_card.add_child(left_vb)
 
 	# Search field
 	var s_row := HBoxContainer.new()
@@ -435,18 +431,19 @@ func _build_country_select_screen() -> void:
 	left_vb.add_child(s_row)
 	var sic := TextureRect.new()
 	sic.texture = IconLibrary.get_icon("search")
-	sic.custom_minimum_size = Vector2(18, 18)
+	sic.custom_minimum_size = Vector2(16, 16)
 	sic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	sic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	sic.modulate = DesignTokens.TEXT_SECONDARY
 	s_row.add_child(sic)
 	_search_edit = LineEdit.new()
-	_search_edit.placeholder_text = "Поиск страны или столицы (например, Ватикан)..."
+	_search_edit.placeholder_text = "Поиск страны или столицы..."
 	_search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_search_edit.clear_button_enabled = true
 	_search_edit.text_changed.connect(func(_t): _apply_country_filters())
 	s_row.add_child(_search_edit)
 
-	# 2 compact rows of quick filters (Все, Крупные державы, Европа, Азия, Америка, Африка, ОДКБ, НАТО)
+	# 2 compact rows of quick filters
 	var fgrid := GridContainer.new()
 	fgrid.columns = 4
 	fgrid.add_theme_constant_override("h_separation", 4)
@@ -461,7 +458,7 @@ func _build_country_select_screen() -> void:
 		var fb := Button.new()
 		fb.text = str(fdef[1])
 		fb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		fb.add_theme_font_size_override("font_size", 11)
+		DesignTokens.apply_ui(fb, 11, "medium", DesignTokens.TEXT_PRIMARY)
 		var fkey: String = str(fdef[0])
 		fb.pressed.connect(func():
 			_filter_mode = fkey
@@ -473,7 +470,6 @@ func _build_country_select_screen() -> void:
 		_filter_btns[fkey] = fb
 	_update_filter_styles()
 
-	# Smooth vertical ScrollContainer with ZERO horizontal scroll
 	var c_scroll := ScrollContainer.new()
 	c_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	c_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -490,7 +486,7 @@ func _build_country_select_screen() -> void:
 	var center_card := PanelContainer.new()
 	center_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	center_card.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	center_card.add_theme_stylebox_override("panel", _make_style(Color(0.042, 0.060, 0.092, 0.94), Color(0.18, 0.25, 0.36, 1.0), 12, 10.0, 10.0))
+	center_card.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_RECESSED, DesignTokens.BORDER_GRID, 1, 1, 10, 10))
 	body.add_child(center_card)
 
 	var center_vb := VBoxContainer.new()
@@ -500,16 +496,13 @@ func _build_country_select_screen() -> void:
 	var map_hdr := HBoxContainer.new()
 	center_vb.add_child(map_hdr)
 	var map_tip := Label.new()
-	map_tip.text = "Нажмите на любую страну на карте мира для выбора"
-	map_tip.add_theme_font_size_override("font_size", 12)
-	map_tip.add_theme_color_override("font_color", Color(0.62, 0.74, 0.88))
+	map_tip.text = "Нажмите на государство на карте мира для выбора"
+	DesignTokens.apply_ui(map_tip, 11, "medium", DesignTokens.TEXT_SECONDARY)
 	map_tip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	map_hdr.add_child(map_tip)
 
 	_map_hover_lbl = Label.new()
-	_map_hover_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_map_hover_lbl.add_theme_font_size_override("font_size", 12)
-	_map_hover_lbl.add_theme_color_override("font_color", Color(0.96, 0.86, 0.42))
+	DesignTokens.apply_mono(_map_hover_lbl, 12, true, DesignTokens.ACCENT_AMBER)
 	map_hdr.add_child(_map_hover_lbl)
 
 	_map_canvas = Control.new()
@@ -521,64 +514,87 @@ func _build_country_select_screen() -> void:
 	_map_canvas.gui_input.connect(_on_preview_map_input)
 	center_vb.add_child(_map_canvas)
 
-	# --- RIGHT COLUMN: SELECTED COUNTRY CARD + DIFFICULTY + START ---
-	var right_card := PanelContainer.new()
-	right_card.custom_minimum_size = Vector2(360, 0)
-	right_card.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	right_card.add_theme_stylebox_override("panel", _make_style(Color(0.055, 0.074, 0.110, 0.95), Color(0.20, 0.28, 0.42, 1.0), 12, 16.0, 14.0))
-	body.add_child(right_card)
+	# --- RIGHT COLUMN: 2.5D TILT SELECTED-COUNTRY CARD + LOBBY CONTROLS ---
+	var right_shell := PanelContainer.new()
+	right_shell.custom_minimum_size = Vector2(352, 0)
+	right_shell.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	right_shell.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_BASE, DesignTokens.BORDER_GRID, 1, 1, 12, 12))
+	body.add_child(right_shell)
 
-	var rvb := VBoxContainer.new()
-	rvb.add_theme_constant_override("separation", 10)
-	right_card.add_child(rvb)
+	_select_right_col = VBoxContainer.new()
+	_select_right_col.add_theme_constant_override("separation", 9)
+	right_shell.add_child(_select_right_col)
+	var rvb := _select_right_col
+
+	# 2.5D cursor-tilting selected-country showcase card (strict static hitbox!)
+	_country_tilt_card = TiltCard25D.new()
+	_country_tilt_card.name = "SelectedCountryTiltCard"
+	_country_tilt_card.custom_minimum_size = Vector2(320, 344)
+	_country_tilt_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_country_tilt_card.max_tilt_deg = 4.2
+	_country_tilt_card.shadow_parallax_px = 8.0
+	_country_tilt_card.body_shift_px = 2.5
+	_country_tilt_card.hover_scale_boost = 0.008
+	_country_tilt_card.sheen_tint = Color(0.95, 0.90, 0.78, 0.10)
+	rvb.add_child(_country_tilt_card)
+
+	var showcase_pc := PanelContainer.new()
+	showcase_pc.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_ELEVATED, DesignTokens.BORDER_HOVER, 1, 1, 12, 10))
+	DesignTokens.attach_corner_ticks(showcase_pc, DesignTokens.ACCENT_AMBER, 8.0, 1.5)
+	_country_tilt_card.set_card_content(showcase_pc)
+
+	var sc_vb := VBoxContainer.new()
+	sc_vb.add_theme_constant_override("separation", 7)
+	showcase_pc.add_child(sc_vb)
 
 	var flag_row := HBoxContainer.new()
 	flag_row.add_theme_constant_override("separation", 12)
 	flag_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	rvb.add_child(flag_row)
+	sc_vb.add_child(flag_row)
+
+	var fl_frame := PanelContainer.new()
+	fl_frame.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_RECESSED, DesignTokens.BORDER_HOVER, 0, 1, 2, 2))
+	flag_row.add_child(fl_frame)
 
 	_show_flag_rect = TextureRect.new()
-	_show_flag_rect.custom_minimum_size = Vector2(150, 98)
+	_show_flag_rect.custom_minimum_size = Vector2(138, 88)
 	_show_flag_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_show_flag_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	flag_row.add_child(_show_flag_rect)
+	fl_frame.add_child(_show_flag_rect)
 
 	_show_emblem_rect = TextureRect.new()
-	_show_emblem_rect.custom_minimum_size = Vector2(64, 64)
+	_show_emblem_rect.custom_minimum_size = Vector2(58, 58)
 	_show_emblem_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_show_emblem_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	flag_row.add_child(_show_emblem_rect)
 
-	_show_name_lbl = Label.new()
+	_show_name_lbl = DesignTokens.make_ellipsis_label("Россия", 20, DesignTokens.TEXT_PRIMARY)
+	DesignTokens.apply_display(_show_name_lbl, 20, true, DesignTokens.TEXT_PRIMARY)
 	_show_name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_show_name_lbl.add_theme_font_size_override("font_size", 22)
-	_show_name_lbl.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0))
-	rvb.add_child(_show_name_lbl)
+	sc_vb.add_child(_show_name_lbl)
 
-	_show_sub_lbl = Label.new()
+	_show_sub_lbl = DesignTokens.make_ellipsis_label("", 11, DesignTokens.TEXT_SECONDARY)
 	_show_sub_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_show_sub_lbl.add_theme_font_size_override("font_size", 12)
-	_show_sub_lbl.add_theme_color_override("font_color", Color(0.58, 0.72, 0.88))
-	rvb.add_child(_show_sub_lbl)
+	sc_vb.add_child(_show_sub_lbl)
 
 	_show_desc_lbl = Label.new()
 	_show_desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_show_desc_lbl.add_theme_font_size_override("font_size", 12)
-	_show_desc_lbl.add_theme_color_override("font_color", Color(0.78, 0.84, 0.92))
-	rvb.add_child(_show_desc_lbl)
+	DesignTokens.apply_ui(_show_desc_lbl, 11, "regular", DesignTokens.ACCENT_AMBER)
+	_show_desc_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sc_vb.add_child(_show_desc_lbl)
 
 	var pgrid := GridContainer.new()
 	pgrid.columns = 2
-	pgrid.add_theme_constant_override("h_separation", 8)
-	pgrid.add_theme_constant_override("v_separation", 8)
-	rvb.add_child(pgrid)
+	pgrid.add_theme_constant_override("h_separation", 6)
+	pgrid.add_theme_constant_override("v_separation", 6)
+	sc_vb.add_child(pgrid)
 
 	_pill_capital = _make_stat_pill(pgrid, "Столица", "star")
-	_pill_gov = _make_stat_pill(pgrid, "Форма правления", "crown")
-	_pill_pop = _make_stat_pill(pgrid, "Точное население", "users")
+	_pill_gov = _make_stat_pill(pgrid, "Правление", "crown")
+	_pill_pop = _make_stat_pill(pgrid, "Население", "users")
 	_pill_gdp = _make_stat_pill(pgrid, "ВВП", "coins")
-	_pill_army = _make_stat_pill(pgrid, "Стартовая армия", "military")
-	_pill_bloc = _make_stat_pill(pgrid, "Военный блок", "shield")
+	_pill_army = _make_stat_pill(pgrid, "Армия", "military")
+	_pill_bloc = _make_stat_pill(pgrid, "Блок", "shield")
 
 	var sp_mid := Control.new()
 	sp_mid.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -587,22 +603,19 @@ func _build_country_select_screen() -> void:
 	# Shared Pre-Match Multiplayer Lobby Roster Panel (visible in Host/Client lobby)
 	_mp_roster_panel = PanelContainer.new()
 	_mp_roster_panel.visible = false
-	_mp_roster_panel.add_theme_stylebox_override("panel", _make_style(Color(0.048, 0.078, 0.128, 0.96), Color(0.26, 0.50, 0.86, 1.0), 10, 10.0, 8.0))
+	_mp_roster_panel.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 8, DesignTokens.ACCENT_BLUE))
 	rvb.add_child(_mp_roster_panel)
 	var mrvb := VBoxContainer.new()
 	mrvb.add_theme_constant_override("separation", 6)
 	_mp_roster_panel.add_child(mrvb)
 	_mp_room_hdr_lbl = Label.new()
 	_mp_room_hdr_lbl.text = "ЛОББИ КОМНАТЫ"
-	_mp_room_hdr_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_mp_room_hdr_lbl.add_theme_font_size_override("font_size", 12)
-	_mp_room_hdr_lbl.add_theme_color_override("font_color", Color(0.48, 0.82, 1.0))
+	DesignTokens.apply_display(_mp_room_hdr_lbl, 11, true, DesignTokens.ACCENT_BLUE)
 	mrvb.add_child(_mp_room_hdr_lbl)
 	_mp_status_lbl = Label.new()
 	_mp_status_lbl.text = ""
 	_mp_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_mp_status_lbl.add_theme_font_size_override("font_size", 11)
-	_mp_status_lbl.add_theme_color_override("font_color", Color(0.76, 0.86, 0.96))
+	DesignTokens.apply_ui(_mp_status_lbl, 11, "regular", DesignTokens.TEXT_SECONDARY)
 	mrvb.add_child(_mp_status_lbl)
 	_mp_roster_box = VBoxContainer.new()
 	_mp_roster_box.add_theme_constant_override("separation", 4)
@@ -611,20 +624,20 @@ func _build_country_select_screen() -> void:
 	_mp_coop_req_btn = Button.new()
 	_mp_coop_req_btn.text = "Запросить совместную игру"
 	_mp_coop_req_btn.icon = IconLibrary.get_icon("users")
-	_mp_coop_req_btn.custom_minimum_size = Vector2(0, 40)
+	_mp_coop_req_btn.custom_minimum_size = Vector2(0, 36)
 	_mp_coop_req_btn.visible = false
-	_style_btn(_mp_coop_req_btn, Color(0.14, 0.30, 0.48, 0.98), Color(0.18, 0.38, 0.62, 1.0), Color(0.38, 0.72, 1.0, 1.0), 10)
+	DesignTokens.style_button(_mp_coop_req_btn, "steel", 10, 5)
 	_mp_coop_req_btn.pressed.connect(_on_coop_request_btn_pressed)
 	rvb.add_child(_mp_coop_req_btn)
 
 	rvb.add_child(HSeparator.new())
 
 	var diff_row := HBoxContainer.new()
-	diff_row.add_theme_constant_override("separation", 10)
+	diff_row.add_theme_constant_override("separation", 8)
 	rvb.add_child(diff_row)
 	var dl := Label.new()
-	dl.text = "Сложность партии:"
-	dl.add_theme_color_override("font_color", Color(0.74, 0.82, 0.92))
+	dl.text = "Сложность:"
+	DesignTokens.apply_ui(dl, 12, "medium", DesignTokens.TEXT_SECONDARY)
 	diff_row.add_child(dl)
 	_diff_opt = OptionButton.new()
 	_diff_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -636,17 +649,18 @@ func _build_country_select_screen() -> void:
 	_mp_ready_btn = Button.new()
 	_mp_ready_btn.text = "Готов к игре"
 	_mp_ready_btn.icon = IconLibrary.get_icon("check")
-	_mp_ready_btn.custom_minimum_size = Vector2(0, 42)
+	_mp_ready_btn.custom_minimum_size = Vector2(0, 38)
 	_mp_ready_btn.visible = false
+	DesignTokens.style_button(_mp_ready_btn, "steel", 10, 6)
 	_mp_ready_btn.pressed.connect(_on_toggle_mp_ready)
 	rvb.add_child(_mp_ready_btn)
 
 	_launch_btn = Button.new()
-	_launch_btn.text = "Начать игру"
+	_launch_btn.text = "НАЧАТЬ ИГРУ"
 	_launch_btn.icon = IconLibrary.get_icon("play")
-	_launch_btn.custom_minimum_size = Vector2(0, 50)
-	_launch_btn.add_theme_font_size_override("font_size", 16)
-	_style_btn(_launch_btn, Color(0.08, 0.36, 0.22, 0.98), Color(0.11, 0.48, 0.30, 1.0), Color(0.24, 0.82, 0.52, 1.0), 12)
+	_launch_btn.custom_minimum_size = Vector2(0, 46)
+	DesignTokens.style_chamfer_cta(_launch_btn, "amber", 10.0, 14, 8)
+	_launch_btn.add_theme_font_size_override("font_size", 15)
 	_launch_btn.pressed.connect(_on_launch_pressed)
 	rvb.add_child(_launch_btn)
 
@@ -660,22 +674,27 @@ func _build_country_select_screen() -> void:
 func _build_multiplayer_screen() -> void:
 	_screen_mp = MarginContainer.new()
 	_screen_mp.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_screen_mp.add_theme_constant_override("margin_left", 40)
-	_screen_mp.add_theme_constant_override("margin_right", 40)
-	_screen_mp.add_theme_constant_override("margin_top", 28)
-	_screen_mp.add_theme_constant_override("margin_bottom", 28)
+	_screen_mp.add_theme_constant_override("margin_left", 28)
+	_screen_mp.add_theme_constant_override("margin_right", 28)
+	_screen_mp.add_theme_constant_override("margin_top", 22)
+	_screen_mp.add_theme_constant_override("margin_bottom", 22)
 	add_child(_screen_mp)
 
 	var root := VBoxContainer.new()
-	root.add_theme_constant_override("separation", 16)
+	root.add_theme_constant_override("separation", 12)
 	_screen_mp.add_child(root)
 
+	var hdr_bar := PanelContainer.new()
+	hdr_bar.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_BASE, DesignTokens.BORDER_GRID, 1, 1, 12, 7))
+	root.add_child(hdr_bar)
+
 	var hdr := HBoxContainer.new()
-	hdr.add_theme_constant_override("separation", 12)
-	root.add_child(hdr)
+	hdr.add_theme_constant_override("separation", 10)
+	hdr_bar.add_child(hdr)
 	var back_b := Button.new()
 	back_b.text = "В главное меню"
 	back_b.icon = IconLibrary.get_icon("back")
+	DesignTokens.style_button(back_b, "recessed", 10, 5)
 	back_b.pressed.connect(func():
 		AudioSynth.play_click()
 		_show_screen("start")
@@ -684,35 +703,33 @@ func _build_multiplayer_screen() -> void:
 
 	var title := Label.new()
 	title.text = "СЕТЕВАЯ ИГРА"
-	title.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	title.add_theme_font_size_override("font_size", 20)
-	title.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0))
+	DesignTokens.apply_display(title, 18, true, DesignTokens.ACCENT_AMBER)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(title)
 
-	# Player Nickname inline profile bar in header
+	# Player Nickname inline recessed profile cell in top bar
 	var nick_panel := PanelContainer.new()
-	nick_panel.add_theme_stylebox_override("panel", _make_style(Color(0.065, 0.092, 0.140, 0.95), Color(0.22, 0.34, 0.52, 1.0), 10, 10.0, 4.0))
+	nick_panel.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 3))
 	hdr.add_child(nick_panel)
 	var nrow := HBoxContainer.new()
-	nrow.add_theme_constant_override("separation", 8)
+	nrow.add_theme_constant_override("separation", 6)
 	nick_panel.add_child(nrow)
 	var nic := TextureRect.new()
 	nic.texture = IconLibrary.get_icon("users")
-	nic.custom_minimum_size = Vector2(16, 16)
+	nic.custom_minimum_size = Vector2(15, 15)
 	nic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	nic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	nic.modulate = DesignTokens.ACCENT_AMBER
 	nrow.add_child(nic)
 	var nlbl := Label.new()
-	nlbl.text = "Ваш никнейм:"
-	nlbl.add_theme_font_size_override("font_size", 12)
-	nlbl.add_theme_color_override("font_color", Color(0.74, 0.84, 0.96))
+	nlbl.text = "Имя в сети:"
+	DesignTokens.apply_ui(nlbl, 11, "medium", DesignTokens.TEXT_SECONDARY)
 	nrow.add_child(nlbl)
 	_mp_nick_edit = LineEdit.new()
 	_mp_nick_edit.text = GameBridge.player_nickname
-	_mp_nick_edit.placeholder_text = "Имя в сети"
+	_mp_nick_edit.placeholder_text = "Ваш никнейм"
 	_mp_nick_edit.max_length = 20
-	_mp_nick_edit.custom_minimum_size = Vector2(170, 32)
+	_mp_nick_edit.custom_minimum_size = Vector2(160, 28)
 	_mp_nick_edit.text_changed.connect(func(nt: String):
 		GameBridge.set_player_nickname(nt)
 		if _settings_nick_edit != null and _settings_nick_edit.text != nt:
@@ -723,16 +740,17 @@ func _build_multiplayer_screen() -> void:
 	var help_btn := Button.new()
 	help_btn.text = "Помощь с подключением"
 	help_btn.icon = IconLibrary.get_icon("shield")
+	DesignTokens.style_button(help_btn, "normal", 9, 5)
 	help_btn.pressed.connect(func():
 		_help_panel.visible = not _help_panel.visible
 		AudioSynth.play_click()
 	)
 	hdr.add_child(help_btn)
 
-	# Quiet expandable firewall helper (hidden by default — zero clutter!)
+	# Quiet expandable firewall helper
 	_help_panel = PanelContainer.new()
 	_help_panel.visible = false
-	_help_panel.add_theme_stylebox_override("panel", _make_style(Color(0.06, 0.085, 0.13, 0.96), Color(0.24, 0.36, 0.54, 1.0), 10, 14.0, 10.0))
+	_help_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_ELEVATED, DesignTokens.ACCENT_AMBER, 3, 1, 1, 1, 1, 12, 8))
 	root.add_child(_help_panel)
 	var hrow := HBoxContainer.new()
 	hrow.add_theme_constant_override("separation", 12)
@@ -741,43 +759,53 @@ func _build_multiplayer_screen() -> void:
 	_fw_status_lbl.text = "Если друг не видит вашу комнату в Radmin VPN, разрешите доступ игре в брандмауэре Windows."
 	_fw_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
 	_fw_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.apply_ui(_fw_status_lbl, 12, "regular", DesignTokens.TEXT_PRIMARY)
 	hrow.add_child(_fw_status_lbl)
 	var fix_fw := Button.new()
 	fix_fw.text = "Разрешить доступ в брандмауэре"
 	fix_fw.icon = IconLibrary.get_icon("check")
+	DesignTokens.style_button(fix_fw, "amber", 10, 5)
 	fix_fw.pressed.connect(_on_fix_firewall)
 	hrow.add_child(fix_fw)
 
-	# Two clean cards side-by-side
+	# Two clean frosted glass cards side-by-side
 	var cards := HBoxContainer.new()
 	cards.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	cards.add_theme_constant_override("separation", 20)
+	cards.add_theme_constant_override("separation", 16)
 	root.add_child(cards)
 
 	# --- CARD 1: CREATE SERVER FOR A FRIEND ---
 	var host_card := PanelContainer.new()
 	host_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	host_card.add_theme_stylebox_override("panel", _make_style(Color(0.055, 0.075, 0.112, 0.94), Color(0.18, 0.28, 0.42, 1.0), 14, 22.0, 20.0))
+	host_card.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(20, 18))
+	DesignTokens.attach_glass_blur(host_card, 0.85, 1.9, DesignTokens.BORDER_GRID, true)
+	DesignTokens.attach_corner_ticks(host_card, DesignTokens.BORDER_HOVER, 10.0, 1.5)
 	cards.add_child(host_card)
 	var hvb := VBoxContainer.new()
-	hvb.add_theme_constant_override("separation", 14)
+	hvb.add_theme_constant_override("separation", 11)
 	host_card.add_child(hvb)
 
 	var h_title := Label.new()
-	h_title.text = "Создать сервер для друга"
-	h_title.add_theme_font_size_override("font_size", 18)
-	h_title.add_theme_color_override("font_color", Color(0.36, 0.90, 0.58))
+	h_title.text = "СОЗДАТЬ КОМНАТУ"
+	DesignTokens.apply_display(h_title, 16, true, DesignTokens.ACCENT_GREEN)
 	hvb.add_child(h_title)
 
 	var h_desc := Label.new()
-	h_desc.text = "Запустите игру на своём компьютере и передайте другу ваш IP из Radmin VPN. Поддерживается кооператив против ИИ и PvP."
+	h_desc.text = "Откройте комнату и передайте другу ваш адрес Radmin VPN. Поддерживается кооператив за одну страну, союз против ИИ и PvP."
 	h_desc.autowrap_mode = TextServer.AUTOWRAP_WORD
-	h_desc.add_theme_color_override("font_color", Color(0.68, 0.78, 0.90))
+	DesignTokens.apply_ui(h_desc, 12, "regular", DesignTokens.TEXT_SECONDARY)
 	hvb.add_child(h_desc)
+
+	var status_box := PanelContainer.new()
+	status_box.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 8))
+	hvb.add_child(status_box)
+	var st_vb := VBoxContainer.new()
+	st_vb.add_theme_constant_override("separation", 5)
+	status_box.add_child(st_vb)
 
 	var rad_row := HBoxContainer.new()
 	rad_row.add_theme_constant_override("separation", 8)
-	hvb.add_child(rad_row)
+	st_vb.add_child(rad_row)
 	_radmin_dot = TextureRect.new()
 	_radmin_dot.custom_minimum_size = Vector2(12, 12)
 	_radmin_dot.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -785,11 +813,12 @@ func _build_multiplayer_screen() -> void:
 	rad_row.add_child(_radmin_dot)
 	_radmin_status_lbl = Label.new()
 	_radmin_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.apply_ui(_radmin_status_lbl, 12, "medium", DesignTokens.TEXT_PRIMARY)
 	rad_row.add_child(_radmin_status_lbl)
 
 	var upnp_row := HBoxContainer.new()
 	upnp_row.add_theme_constant_override("separation", 8)
-	hvb.add_child(upnp_row)
+	st_vb.add_child(upnp_row)
 	_upnp_dot = TextureRect.new()
 	_upnp_dot.texture = IconLibrary.get_icon("dot_amber")
 	_upnp_dot.custom_minimum_size = Vector2(12, 12)
@@ -798,15 +827,13 @@ func _build_multiplayer_screen() -> void:
 	upnp_row.add_child(_upnp_dot)
 	_upnp_status_lbl = Label.new()
 	_upnp_status_lbl.text = "Прямое подключение через роутер (UPnP): готово к запуску"
-	_upnp_status_lbl.add_theme_font_size_override("font_size", 11)
-	_upnp_status_lbl.add_theme_color_override("font_color", Color(0.66, 0.76, 0.88))
+	DesignTokens.apply_ui(_upnp_status_lbl, 11, "regular", DesignTokens.TEXT_SECONDARY)
 	_upnp_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	upnp_row.add_child(_upnp_status_lbl)
 
 	var ip_lbl := Label.new()
 	ip_lbl.text = "Ваш IP адрес для подключения друга:"
-	ip_lbl.add_theme_font_size_override("font_size", 12)
-	ip_lbl.add_theme_color_override("font_color", Color(0.62, 0.72, 0.85))
+	DesignTokens.apply_ui(ip_lbl, 11, "medium", DesignTokens.TEXT_SECONDARY)
 	hvb.add_child(ip_lbl)
 
 	var ip_row := HBoxContainer.new()
@@ -814,15 +841,15 @@ func _build_multiplayer_screen() -> void:
 	hvb.add_child(ip_row)
 	_radmin_ip_edit = LineEdit.new()
 	_radmin_ip_edit.editable = false
-	_radmin_ip_edit.custom_minimum_size = Vector2(240, 40)
-	_radmin_ip_edit.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_radmin_ip_edit.add_theme_font_size_override("font_size", 15)
+	_radmin_ip_edit.custom_minimum_size = Vector2(200, 38)
+	DesignTokens.apply_mono(_radmin_ip_edit, 14, true, DesignTokens.ACCENT_AMBER)
 	_radmin_ip_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	ip_row.add_child(_radmin_ip_edit)
 	var copy_b := Button.new()
 	copy_b.text = "Копировать"
 	copy_b.icon = IconLibrary.get_icon("copy")
-	copy_b.custom_minimum_size = Vector2(124, 40)
+	copy_b.custom_minimum_size = Vector2(118, 38)
+	DesignTokens.style_button(copy_b, "normal", 10, 5)
 	copy_b.pressed.connect(func():
 		DisplayServer.clipboard_set(_radmin_ip_edit.text)
 		AudioSynth.play_confirm()
@@ -831,25 +858,24 @@ func _build_multiplayer_screen() -> void:
 	var ref_ip := Button.new()
 	ref_ip.icon = IconLibrary.get_icon("refresh")
 	ref_ip.tooltip_text = "Обновить IP"
-	ref_ip.custom_minimum_size = Vector2(40, 40)
+	ref_ip.custom_minimum_size = Vector2(38, 38)
+	DesignTokens.style_button(ref_ip, "recessed", 4, 4)
 	ref_ip.pressed.connect(_scan_radmin_quietly)
 	ip_row.add_child(ref_ip)
 
 	var rname_lbl := Label.new()
-	rname_lbl.text = "Название комнаты (отображается у друзей в поиске):"
-	rname_lbl.add_theme_font_size_override("font_size", 12)
-	rname_lbl.add_theme_color_override("font_color", Color(0.62, 0.72, 0.85))
+	rname_lbl.text = "Название комнаты:"
+	DesignTokens.apply_ui(rname_lbl, 11, "medium", DesignTokens.TEXT_SECONDARY)
 	hvb.add_child(rname_lbl)
 	_lobby_name_edit = LineEdit.new()
 	_lobby_name_edit.text = "Партия Pixel-War"
 	_lobby_name_edit.placeholder_text = "Введите название комнаты"
-	_lobby_name_edit.custom_minimum_size = Vector2(0, 38)
+	_lobby_name_edit.custom_minimum_size = Vector2(0, 36)
 	hvb.add_child(_lobby_name_edit)
 
 	var rpass_lbl := Label.new()
-	rpass_lbl.text = "Пароль комнаты (необязательно — оставьте пустым для открытого входа):"
-	rpass_lbl.add_theme_font_size_override("font_size", 12)
-	rpass_lbl.add_theme_color_override("font_color", Color(0.62, 0.72, 0.85))
+	rpass_lbl.text = "Пароль комнаты (необязательно):"
+	DesignTokens.apply_ui(rpass_lbl, 11, "medium", DesignTokens.TEXT_SECONDARY)
 	hvb.add_child(rpass_lbl)
 	var rpass_row := HBoxContainer.new()
 	rpass_row.add_theme_constant_override("separation", 6)
@@ -859,11 +885,12 @@ func _build_multiplayer_screen() -> void:
 	_lobby_pass_edit.secret = true
 	_lobby_pass_edit.max_length = 24
 	_lobby_pass_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_lobby_pass_edit.custom_minimum_size = Vector2(0, 36)
+	_lobby_pass_edit.custom_minimum_size = Vector2(0, 34)
 	rpass_row.add_child(_lobby_pass_edit)
 	var show_pw_btn := Button.new()
 	show_pw_btn.text = "Показать"
-	show_pw_btn.custom_minimum_size = Vector2(92, 36)
+	show_pw_btn.custom_minimum_size = Vector2(88, 34)
+	DesignTokens.style_button(show_pw_btn, "recessed", 8, 4)
 	show_pw_btn.pressed.connect(func():
 		_lobby_pass_edit.secret = not _lobby_pass_edit.secret
 		show_pw_btn.text = "Скрыть" if not _lobby_pass_edit.secret else "Показать"
@@ -875,38 +902,40 @@ func _build_multiplayer_screen() -> void:
 	hvb.add_child(hsp)
 
 	var start_host_b := Button.new()
-	start_host_b.text = "Запустить сервер и открыть лобби"
+	start_host_b.text = "ЗАПУСТИТЬ СЕРВЕР И ЛОББИ"
 	start_host_b.icon = IconLibrary.get_icon("play")
-	start_host_b.custom_minimum_size = Vector2(0, 48)
-	start_host_b.add_theme_font_size_override("font_size", 15)
-	_style_btn(start_host_b, Color(0.08, 0.35, 0.22, 0.96), Color(0.11, 0.46, 0.29, 1.0), Color(0.24, 0.80, 0.50, 1.0), 12)
+	start_host_b.custom_minimum_size = Vector2(0, 46)
+	DesignTokens.style_chamfer_cta(start_host_b, "sage", 10.0, 14, 8)
+	start_host_b.add_theme_font_size_override("font_size", 14)
 	start_host_b.pressed.connect(func():
 		AudioSynth.play_confirm()
 		_enter_host_lobby("")
 	)
 	hvb.add_child(start_host_b)
 
-	# --- CARD 2: JOIN FRIEND'S SERVER ---
+	# --- CARD 2: JOIN FRIEND'S SERVER (2.5D ROOM BROWSER) ---
 	var join_card := PanelContainer.new()
 	join_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	join_card.add_theme_stylebox_override("panel", _make_style(Color(0.055, 0.075, 0.112, 0.94), Color(0.18, 0.28, 0.42, 1.0), 14, 22.0, 20.0))
+	join_card.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(20, 18))
+	DesignTokens.attach_glass_blur(join_card, 0.85, 1.9, DesignTokens.BORDER_GRID, true)
+	DesignTokens.attach_corner_ticks(join_card, DesignTokens.BORDER_HOVER, 10.0, 1.5)
 	cards.add_child(join_card)
 	var jvb := VBoxContainer.new()
-	jvb.add_theme_constant_override("separation", 12)
+	jvb.add_theme_constant_override("separation", 10)
 	join_card.add_child(jvb)
 
 	var j_hdr := HBoxContainer.new()
 	jvb.add_child(j_hdr)
 	var j_title := Label.new()
-	j_title.text = "Подключиться к другу"
-	j_title.add_theme_font_size_override("font_size", 18)
-	j_title.add_theme_color_override("font_color", Color(0.42, 0.78, 1.0))
+	j_title.text = "БРАУЗЕР КОМНАТ И ПОДКЛЮЧЕНИЕ"
+	DesignTokens.apply_display(j_title, 16, true, DesignTokens.ACCENT_BLUE)
 	j_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	j_hdr.add_child(j_title)
 
 	var probe_b := Button.new()
-	probe_b.text = "Обновить список"
+	probe_b.text = "Обновить"
 	probe_b.icon = IconLibrary.get_icon("search")
+	DesignTokens.style_button(probe_b, "normal", 9, 5)
 	probe_b.pressed.connect(func():
 		if GameBridge.radmin:
 			GameBridge.radmin.call("send_discovery_probe")
@@ -918,46 +947,43 @@ func _build_multiplayer_screen() -> void:
 	j_hdr.add_child(probe_b)
 
 	var rooms_lbl := Label.new()
-	rooms_lbl.text = "Найденные комнаты в сети Radmin VPN (выберите по названию):"
-	rooms_lbl.add_theme_font_size_override("font_size", 12)
-	rooms_lbl.add_theme_color_override("font_color", Color(0.62, 0.72, 0.85))
+	rooms_lbl.text = "Доступные комнаты в сети Radmin VPN:"
+	DesignTokens.apply_ui(rooms_lbl, 11, "medium", DesignTokens.TEXT_SECONDARY)
 	jvb.add_child(rooms_lbl)
 
 	var srv_scroll := ScrollContainer.new()
 	srv_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	srv_scroll.custom_minimum_size = Vector2(0, 220)
+	srv_scroll.custom_minimum_size = Vector2(0, 180)
+	srv_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	jvb.add_child(srv_scroll)
 	_server_box = VBoxContainer.new()
 	_server_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_server_box.add_theme_constant_override("separation", 6)
+	_server_box.add_theme_constant_override("separation", 8)
 	srv_scroll.add_child(_server_box)
 
 	var dir_lbl := Label.new()
-	dir_lbl.text = "Запасной вариант — прямое подключение по IP друга:"
-	dir_lbl.add_theme_font_size_override("font_size", 12)
-	dir_lbl.add_theme_color_override("font_color", Color(0.62, 0.72, 0.85))
+	dir_lbl.text = "Прямое подключение по IP адресу друга:"
+	DesignTokens.apply_ui(dir_lbl, 11, "medium", DesignTokens.TEXT_SECONDARY)
 	jvb.add_child(dir_lbl)
 
 	_direct_ip_edit = LineEdit.new()
 	_direct_ip_edit.placeholder_text = "Например: 26.89.189.107"
-	_direct_ip_edit.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_direct_ip_edit.add_theme_font_size_override("font_size", 14)
-	_direct_ip_edit.custom_minimum_size = Vector2(0, 38)
+	DesignTokens.apply_mono(_direct_ip_edit, 14, true, DesignTokens.TEXT_PRIMARY)
+	_direct_ip_edit.custom_minimum_size = Vector2(0, 36)
 	jvb.add_child(_direct_ip_edit)
 
 	_mp_err_lbl = Label.new()
 	_mp_err_lbl.visible = false
 	_mp_err_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_mp_err_lbl.add_theme_font_size_override("font_size", 12)
-	_mp_err_lbl.add_theme_color_override("font_color", Color(0.98, 0.46, 0.42))
+	DesignTokens.apply_ui(_mp_err_lbl, 12, "medium", DesignTokens.ACCENT_RED)
 	jvb.add_child(_mp_err_lbl)
 
 	var join_btn := Button.new()
-	join_btn.text = "Подключиться к комнате"
+	join_btn.text = "ПОДКЛЮЧИТЬСЯ К КОМНАТЕ"
 	join_btn.icon = IconLibrary.get_icon("network")
-	join_btn.custom_minimum_size = Vector2(0, 48)
-	join_btn.add_theme_font_size_override("font_size", 15)
-	_style_btn(join_btn, Color(0.11, 0.25, 0.45, 0.96), Color(0.15, 0.34, 0.58, 1.0), Color(0.34, 0.62, 0.98, 1.0), 12)
+	join_btn.custom_minimum_size = Vector2(0, 46)
+	DesignTokens.style_chamfer_cta(join_btn, "amber", 10.0, 14, 8)
+	join_btn.add_theme_font_size_override("font_size", 14)
 	join_btn.pressed.connect(func():
 		var ip := _selected_server_ip if _selected_server_ip != "" else _direct_ip_edit.text.strip_edges()
 		if _direct_ip_edit.text.strip_edges() != "":
@@ -984,14 +1010,16 @@ func _build_multiplayer_screen() -> void:
 func _build_saves_screen() -> void:
 	_screen_saves = MarginContainer.new()
 	_screen_saves.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_screen_saves.add_theme_constant_override("margin_left", 80)
-	_screen_saves.add_theme_constant_override("margin_right", 80)
-	_screen_saves.add_theme_constant_override("margin_top", 36)
-	_screen_saves.add_theme_constant_override("margin_bottom", 36)
+	_screen_saves.add_theme_constant_override("margin_left", 48)
+	_screen_saves.add_theme_constant_override("margin_right", 48)
+	_screen_saves.add_theme_constant_override("margin_top", 30)
+	_screen_saves.add_theme_constant_override("margin_bottom", 30)
 	add_child(_screen_saves)
 
 	var card := PanelContainer.new()
-	card.add_theme_stylebox_override("panel", _make_style(Color(0.055, 0.075, 0.112, 0.95), Color(0.18, 0.26, 0.38, 1.0), 14, 24.0, 20.0))
+	card.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(22, 18))
+	DesignTokens.attach_glass_blur(card, 0.86, 1.9, DesignTokens.BORDER_GRID, true)
+	DesignTokens.attach_corner_ticks(card, DesignTokens.ACCENT_AMBER, 10.0, 1.5)
 	_screen_saves.add_child(card)
 
 	var vb := VBoxContainer.new()
@@ -1004,6 +1032,7 @@ func _build_saves_screen() -> void:
 	var back_b := Button.new()
 	back_b.text = "Назад"
 	back_b.icon = IconLibrary.get_icon("back")
+	DesignTokens.style_button(back_b, "recessed", 10, 5)
 	back_b.pressed.connect(func():
 		AudioSynth.play_click()
 		_show_screen("start")
@@ -1012,21 +1041,21 @@ func _build_saves_screen() -> void:
 
 	var title := Label.new()
 	title.text = "ЗАГРУЗИТЬ СОХРАНЕНИЕ"
-	title.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	title.add_theme_font_size_override("font_size", 18)
+	DesignTokens.apply_display(title, 18, true, DesignTokens.ACCENT_AMBER)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(title)
 
 	var ref_b := Button.new()
 	ref_b.text = "Обновить"
 	ref_b.icon = IconLibrary.get_icon("refresh")
+	DesignTokens.style_button(ref_b, "normal", 10, 5)
 	ref_b.pressed.connect(_refresh_save_list)
 	hdr.add_child(ref_b)
 
 	var desc := Label.new()
 	desc.text = "Полное сохранение мира: границы всех государств, армии, постройки, технологии, ядерный арсенал, союзы и колонии."
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD
-	desc.add_theme_color_override("font_color", Color(0.64, 0.74, 0.86))
+	DesignTokens.apply_ui(desc, 12, "regular", DesignTokens.TEXT_SECONDARY)
 	vb.add_child(desc)
 
 	var scroll := ScrollContainer.new()
@@ -1042,11 +1071,11 @@ func _build_saves_screen() -> void:
 	vb.add_child(act_row)
 
 	var solo_load := Button.new()
-	solo_load.text = "Загрузить в одиночной игре"
+	solo_load.text = "ЗАГРУЗИТЬ (ОДИНОЧНАЯ)"
 	solo_load.icon = IconLibrary.get_icon("load")
-	solo_load.custom_minimum_size = Vector2(0, 46)
+	solo_load.custom_minimum_size = Vector2(0, 44)
 	solo_load.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_style_btn(solo_load, Color(0.08, 0.35, 0.22, 0.96), Color(0.11, 0.46, 0.29, 1.0), Color(0.24, 0.80, 0.50, 1.0), 10)
+	DesignTokens.style_chamfer_cta(solo_load, "amber", 9.0, 12, 6)
 	solo_load.pressed.connect(func():
 		if _selected_save_path != "":
 			_open_country_select("solo", "", _selected_save_path)
@@ -1056,9 +1085,9 @@ func _build_saves_screen() -> void:
 	var host_load := Button.new()
 	host_load.text = "Загрузить для игры с другом (Radmin VPN)"
 	host_load.icon = IconLibrary.get_icon("network")
-	host_load.custom_minimum_size = Vector2(0, 46)
+	host_load.custom_minimum_size = Vector2(0, 44)
 	host_load.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_style_btn(host_load, Color(0.11, 0.25, 0.45, 0.96), Color(0.15, 0.34, 0.58, 1.0), Color(0.34, 0.62, 0.98, 1.0), 10)
+	DesignTokens.style_button(host_load, "steel", 12, 6)
 	host_load.pressed.connect(func():
 		if _selected_save_path != "":
 			AudioSynth.play_confirm()
@@ -1076,18 +1105,19 @@ func _build_settings_screen() -> void:
 	add_child(_screen_settings)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(540, 420)
-	card.add_theme_stylebox_override("panel", _make_style(Color(0.055, 0.075, 0.112, 0.96), Color(0.20, 0.28, 0.42, 1.0), 16, 26.0, 22.0))
+	card.custom_minimum_size = Vector2(540, 400)
+	card.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(24, 20))
+	DesignTokens.attach_glass_blur(card, 0.87, 1.9, DesignTokens.BORDER_HOVER, true)
+	DesignTokens.attach_corner_ticks(card, DesignTokens.ACCENT_AMBER, 10.0, 1.5)
 	_screen_settings.add_child(card)
 
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 14)
+	vb.add_theme_constant_override("separation", 13)
 	card.add_child(vb)
 
 	var title := Label.new()
 	title.text = "НАСТРОЙКИ"
-	title.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	title.add_theme_font_size_override("font_size", 20)
+	DesignTokens.apply_display(title, 19, true, DesignTokens.ACCENT_AMBER)
 	vb.add_child(title)
 	vb.add_child(HSeparator.new())
 
@@ -1095,7 +1125,8 @@ func _build_settings_screen() -> void:
 	var sn_row := HBoxContainer.new()
 	sn_row.add_theme_constant_override("separation", 12)
 	vb.add_child(sn_row)
-	var sn_l := Label.new(); sn_l.text = "Ваш никнейм (имя в сети):"; sn_l.custom_minimum_size = Vector2(220, 0)
+	var sn_l := Label.new(); sn_l.text = "Ваш никнейм (имя в сети):"; sn_l.custom_minimum_size = Vector2(215, 0)
+	DesignTokens.apply_ui(sn_l, 12, "medium", DesignTokens.TEXT_SECONDARY)
 	_settings_nick_edit = LineEdit.new()
 	_settings_nick_edit.text = GameBridge.player_nickname
 	_settings_nick_edit.max_length = 20
@@ -1111,13 +1142,14 @@ func _build_settings_screen() -> void:
 	var vol_row := HBoxContainer.new()
 	vol_row.add_theme_constant_override("separation", 12)
 	vb.add_child(vol_row)
-	var vol_l := Label.new(); vol_l.text = "Громкость звуков:"; vol_l.custom_minimum_size = Vector2(220, 0)
+	var vol_l := Label.new(); vol_l.text = "Громкость звуков:"; vol_l.custom_minimum_size = Vector2(215, 0)
+	DesignTokens.apply_ui(vol_l, 12, "medium", DesignTokens.TEXT_SECONDARY)
 	var vol_sl := HSlider.new(); vol_sl.min_value = 0.0; vol_sl.max_value = 100.0; vol_sl.step = 2.0; vol_sl.value = AudioSynth.get_volume_percent()
 	vol_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var vol_val_l := Label.new()
 	vol_val_l.text = "%d%%" % int(AudioSynth.get_volume_percent())
 	vol_val_l.custom_minimum_size = Vector2(46, 0)
-	vol_val_l.add_theme_font_override("font", IconLibrary.get_mono_font(true))
+	DesignTokens.apply_mono(vol_val_l, 12, true, DesignTokens.ACCENT_AMBER)
 	vol_sl.value_changed.connect(func(v):
 		AudioSynth.set_volume_percent(float(v))
 		vol_val_l.text = "%d%%" % int(v)
@@ -1128,7 +1160,8 @@ func _build_settings_screen() -> void:
 	var pan_row := HBoxContainer.new()
 	pan_row.add_theme_constant_override("separation", 12)
 	vb.add_child(pan_row)
-	var pan_l := Label.new(); pan_l.text = "Скорость камеры (WASD):"; pan_l.custom_minimum_size = Vector2(220, 0)
+	var pan_l := Label.new(); pan_l.text = "Скорость камеры (WASD):"; pan_l.custom_minimum_size = Vector2(215, 0)
+	DesignTokens.apply_ui(pan_l, 12, "medium", DesignTokens.TEXT_SECONDARY)
 	var pan_sl := HSlider.new(); pan_sl.min_value = 0.5; pan_sl.max_value = 2.0; pan_sl.step = 0.1; pan_sl.value = GameBridge.cam_pan_sensitivity
 	pan_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	pan_sl.value_changed.connect(func(v): GameBridge.cam_pan_sensitivity = float(v))
@@ -1138,7 +1171,8 @@ func _build_settings_screen() -> void:
 	var zm_row := HBoxContainer.new()
 	zm_row.add_theme_constant_override("separation", 12)
 	vb.add_child(zm_row)
-	var zm_l := Label.new(); zm_l.text = "Скорость приближения:"; zm_l.custom_minimum_size = Vector2(220, 0)
+	var zm_l := Label.new(); zm_l.text = "Скорость приближения:"; zm_l.custom_minimum_size = Vector2(215, 0)
+	DesignTokens.apply_ui(zm_l, 12, "medium", DesignTokens.TEXT_SECONDARY)
 	var zm_sl := HSlider.new(); zm_sl.min_value = 0.6; zm_sl.max_value = 1.8; zm_sl.step = 0.1; zm_sl.value = GameBridge.cam_zoom_speed
 	zm_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	zm_sl.value_changed.connect(func(v): GameBridge.cam_zoom_speed = float(v))
@@ -1168,10 +1202,10 @@ func _build_settings_screen() -> void:
 	var sp := Control.new(); sp.size_flags_vertical = Control.SIZE_EXPAND_FILL; vb.add_child(sp)
 
 	var back_b := Button.new()
-	back_b.text = "Сохранить и вернуться"
+	back_b.text = "СОХРАНИТЬ И ВЕРНУТЬСЯ"
 	back_b.icon = IconLibrary.get_icon("check")
-	back_b.custom_minimum_size = Vector2(0, 44)
-	_style_btn(back_b, Color(0.11, 0.25, 0.45, 0.96), Color(0.15, 0.34, 0.58, 1.0), Color(0.34, 0.62, 0.98, 1.0), 10)
+	back_b.custom_minimum_size = Vector2(0, 42)
+	DesignTokens.style_chamfer_cta(back_b, "amber", 9.0, 14, 6)
 	back_b.pressed.connect(func():
 		GameBridge.save_profile()
 		AudioSynth.play_confirm()
@@ -1214,11 +1248,13 @@ func _open_country_select(mp_mode: String, host_ip: String, save_path: String) -
 
 
 func _build_mp_modals() -> void:
-	# 1. Password Entry Modal (shown when joining a password-protected room or on wrong password)
+	# 1. Password Entry Modal (real GPU blurred scrim + frosted card + L-ticks)
 	_pw_modal = ColorRect.new()
+	_pw_modal.z_index = 25
 	_pw_modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_pw_modal.color = Color(0.02, 0.03, 0.05, 0.72)
+	_pw_modal.color = Color(0.0, 0.0, 0.0, 0.0)
 	_pw_modal.visible = false
+	DesignTokens.attach_glass_blur(_pw_modal, 0.68, 2.0, Color(0, 0, 0, 0), false)
 	add_child(_pw_modal)
 
 	var pw_center := CenterContainer.new()
@@ -1227,7 +1263,8 @@ func _build_mp_modals() -> void:
 
 	var pw_card := PanelContainer.new()
 	pw_card.custom_minimum_size = Vector2(420, 210)
-	pw_card.add_theme_stylebox_override("panel", _make_style(Color(0.055, 0.075, 0.118, 0.98), Color(0.30, 0.50, 0.80, 1.0), 14, 20.0, 18.0))
+	pw_card.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_ELEVATED, DesignTokens.ACCENT_AMBER, 1, 1, 20, 18, 10))
+	DesignTokens.attach_corner_ticks(pw_card, DesignTokens.ACCENT_AMBER, 10.0, 1.5)
 	pw_center.add_child(pw_card)
 
 	var pvb := VBoxContainer.new()
@@ -1239,14 +1276,14 @@ func _build_mp_modals() -> void:
 	pvb.add_child(phdr)
 	var pic := TextureRect.new()
 	pic.texture = IconLibrary.get_icon("lock")
-	pic.custom_minimum_size = Vector2(20, 20)
+	pic.custom_minimum_size = Vector2(18, 18)
 	pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	pic.modulate = DesignTokens.ACCENT_AMBER
 	phdr.add_child(pic)
-	_pw_modal_title = Label.new()
-	_pw_modal_title.text = "КОМНАТА ЗАЩИЩЕНА ПАРОЛЕМ"
-	_pw_modal_title.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_pw_modal_title.add_theme_font_size_override("font_size", 14)
+	_pw_modal_title = DesignTokens.make_ellipsis_label("КОМНАТА ЗАЩИЩЕНА ПАРОЛЕМ", 14, DesignTokens.ACCENT_AMBER)
+	DesignTokens.apply_display(_pw_modal_title, 14, true, DesignTokens.ACCENT_AMBER)
+	_pw_modal_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	phdr.add_child(_pw_modal_title)
 
 	_pw_modal_edit = LineEdit.new()
@@ -1258,8 +1295,7 @@ func _build_mp_modals() -> void:
 
 	_pw_modal_err = Label.new()
 	_pw_modal_err.visible = false
-	_pw_modal_err.add_theme_font_size_override("font_size", 12)
-	_pw_modal_err.add_theme_color_override("font_color", Color(0.98, 0.44, 0.40))
+	DesignTokens.apply_ui(_pw_modal_err, 12, "medium", DesignTokens.ACCENT_RED)
 	pvb.add_child(_pw_modal_err)
 
 	var prow := HBoxContainer.new()
@@ -1267,26 +1303,29 @@ func _build_mp_modals() -> void:
 	pvb.add_child(prow)
 	var pcancel := Button.new()
 	pcancel.text = "Отмена"
-	pcancel.custom_minimum_size = Vector2(120, 40)
+	pcancel.custom_minimum_size = Vector2(116, 38)
+	DesignTokens.style_button(pcancel, "normal", 10, 6)
 	pcancel.pressed.connect(func():
 		_pw_modal.visible = false
 		AudioSynth.play_click()
 	)
 	prow.add_child(pcancel)
 	var pok := Button.new()
-	pok.text = "Войти в комнату"
+	pok.text = "ВОЙТИ В КОМНАТУ"
 	pok.icon = IconLibrary.get_icon("check")
 	pok.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	pok.custom_minimum_size = Vector2(0, 40)
-	_style_btn(pok, Color(0.08, 0.36, 0.22, 0.98), Color(0.11, 0.46, 0.29, 1.0), Color(0.24, 0.80, 0.50, 1.0), 10)
+	pok.custom_minimum_size = Vector2(0, 38)
+	DesignTokens.style_chamfer_cta(pok, "amber", 8.0, 12, 6)
 	pok.pressed.connect(_submit_password_modal)
 	prow.add_child(pok)
 
-	# 2. Co-op Country Join Approval Modal (shown to Country Leader in Lobby!)
+	# 2. Co-op Country Join Approval Modal (real GPU blurred scrim + frosted card)
 	_coop_modal = ColorRect.new()
+	_coop_modal.z_index = 25
 	_coop_modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_coop_modal.color = Color(0.02, 0.03, 0.05, 0.68)
+	_coop_modal.color = Color(0.0, 0.0, 0.0, 0.0)
 	_coop_modal.visible = false
+	DesignTokens.attach_glass_blur(_coop_modal, 0.68, 2.0, Color(0, 0, 0, 0), false)
 	add_child(_coop_modal)
 
 	var cc := CenterContainer.new()
@@ -1295,7 +1334,8 @@ func _build_mp_modals() -> void:
 
 	var ccard := PanelContainer.new()
 	ccard.custom_minimum_size = Vector2(460, 190)
-	ccard.add_theme_stylebox_override("panel", _make_style(Color(0.055, 0.080, 0.125, 0.98), Color(0.28, 0.62, 0.96, 1.0), 14, 20.0, 18.0))
+	ccard.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_ELEVATED, DesignTokens.ACCENT_BLUE, 1, 1, 20, 18, 10))
+	DesignTokens.attach_corner_ticks(ccard, DesignTokens.ACCENT_BLUE, 10.0, 1.5)
 	cc.add_child(ccard)
 
 	var cvb := VBoxContainer.new()
@@ -1304,15 +1344,12 @@ func _build_mp_modals() -> void:
 
 	var chdr := Label.new()
 	chdr.text = "ЗАПРОС НА СОВМЕСТНОЕ УПРАВЛЕНИЕ СТРАНОЙ"
-	chdr.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	chdr.add_theme_font_size_override("font_size", 13)
-	chdr.add_theme_color_override("font_color", Color(0.46, 0.84, 1.0))
+	DesignTokens.apply_display(chdr, 13, true, DesignTokens.ACCENT_BLUE)
 	cvb.add_child(chdr)
 
 	_coop_modal_msg = Label.new()
 	_coop_modal_msg.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_coop_modal_msg.add_theme_font_size_override("font_size", 14)
-	_coop_modal_msg.add_theme_color_override("font_color", Color(0.95, 0.97, 1.0))
+	DesignTokens.apply_ui(_coop_modal_msg, 13, "regular", DesignTokens.TEXT_PRIMARY)
 	cvb.add_child(_coop_modal_msg)
 
 	var crow := HBoxContainer.new()
@@ -1322,8 +1359,8 @@ func _build_mp_modals() -> void:
 	cdec.text = "Отклонить"
 	cdec.icon = IconLibrary.get_icon("close")
 	cdec.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cdec.custom_minimum_size = Vector2(0, 42)
-	_style_btn(cdec, Color(0.42, 0.10, 0.12, 0.96), Color(0.54, 0.14, 0.16, 1.0), Color(0.92, 0.30, 0.30, 1.0), 10)
+	cdec.custom_minimum_size = Vector2(0, 40)
+	DesignTokens.style_button(cdec, "danger", 10, 6)
 	cdec.pressed.connect(func():
 		_coop_modal.visible = false
 		GameBridge.respond_coop_request(
@@ -1336,11 +1373,11 @@ func _build_mp_modals() -> void:
 	)
 	crow.add_child(cdec)
 	var cacc := Button.new()
-	cacc.text = "Принять"
+	cacc.text = "ПРИНЯТЬ"
 	cacc.icon = IconLibrary.get_icon("check")
 	cacc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cacc.custom_minimum_size = Vector2(0, 42)
-	_style_btn(cacc, Color(0.08, 0.36, 0.22, 0.98), Color(0.11, 0.48, 0.30, 1.0), Color(0.24, 0.82, 0.52, 1.0), 10)
+	cacc.custom_minimum_size = Vector2(0, 40)
+	DesignTokens.style_chamfer_cta(cacc, "sage", 8.0, 12, 6)
 	cacc.pressed.connect(func():
 		_coop_modal.visible = false
 		GameBridge.respond_coop_request(
@@ -1416,7 +1453,7 @@ func _enter_host_lobby(save_path: String) -> void:
 	_select_title_lbl.text = "ЛОББИ КОМНАТЫ: %s%s (ХОСТ)" % [room_name, lock_tag]
 	_mp_room_hdr_lbl.text = "КОМНАТА «%s»  |  IP: %s" % [room_name, _radmin_ip_edit.text]
 	_mp_status_lbl.text = "Ожидание подключения друзей... Вы можете выбрать страну или принять соправителя."
-	_mp_status_lbl.add_theme_color_override("font_color", Color(0.56, 0.88, 0.72))
+	_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN)
 	_mp_roster_panel.visible = true
 	_mp_coop_req_btn.visible = false
 	_mp_ready_btn.visible = false
@@ -1462,13 +1499,13 @@ func _enter_client_lobby(host_ip: String, room_name: String, password: String = 
 	_select_title_lbl.text = "ЛОББИ КОМНАТЫ: %s" % room_name
 	_mp_room_hdr_lbl.text = "КОМНАТА «%s»  |  Подключение к %s..." % [room_name, host_ip]
 	_mp_status_lbl.text = "Установка соединения с сервером хоста..."
-	_mp_status_lbl.add_theme_color_override("font_color", Color(0.96, 0.80, 0.36))
+	_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_AMBER)
 	_mp_roster_panel.visible = true
 	_mp_coop_req_btn.visible = false
 	_mp_ready_btn.visible = true
 	_mp_ready_btn.disabled = true
 	_mp_ready_btn.text = "Готов к игре"
-	_style_btn(_mp_ready_btn, Color(0.11, 0.25, 0.45, 0.96), Color(0.15, 0.34, 0.58, 1.0), Color(0.34, 0.62, 0.98, 1.0), 10)
+	DesignTokens.style_button(_mp_ready_btn, "steel", 10, 6)
 	_diff_opt.disabled = true
 	_launch_btn.visible = true
 	_launch_btn.disabled = true
@@ -1495,10 +1532,10 @@ func _on_toggle_mp_ready() -> void:
 	_mp_is_ready = not _mp_is_ready
 	if _mp_is_ready:
 		_mp_ready_btn.text = "Готов (нажмите для отмены)"
-		_style_btn(_mp_ready_btn, Color(0.08, 0.36, 0.22, 0.98), Color(0.11, 0.48, 0.30, 1.0), Color(0.24, 0.82, 0.52, 1.0), 10)
+		DesignTokens.style_button(_mp_ready_btn, "green", 10, 6)
 	else:
 		_mp_ready_btn.text = "Готов к игре"
-		_style_btn(_mp_ready_btn, Color(0.11, 0.25, 0.45, 0.96), Color(0.15, 0.34, 0.58, 1.0), Color(0.34, 0.62, 0.98, 1.0), 10)
+		DesignTokens.style_button(_mp_ready_btn, "steel", 10, 6)
 	AudioSynth.play_confirm()
 	_sync_local_lobby_selection()
 
@@ -1545,7 +1582,7 @@ func _on_lobby_peer_connected(_peer_id: int) -> void:
 		return
 	if _pending_mp_mode == "client_lobby":
 		_mp_status_lbl.text = "Соединение установлено, выполняется вход в комнату..."
-		_mp_status_lbl.add_theme_color_override("font_color", Color(0.46, 0.84, 1.0))
+		_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_BLUE)
 
 
 func _on_handshake_accepted(_assigned_peer_id: int, room_name: String, _in_match: bool) -> void:
@@ -1553,7 +1590,7 @@ func _on_handshake_accepted(_assigned_peer_id: int, room_name: String, _in_match
 		return
 	_mp_room_hdr_lbl.text = "КОМНАТА «%s»  |  Подключено" % room_name
 	_mp_status_lbl.text = "Вы в комнате. Выберите свободную страну или запросите совместную игру за занятую."
-	_mp_status_lbl.add_theme_color_override("font_color", Color(0.38, 0.92, 0.60))
+	_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN)
 	_mp_ready_btn.disabled = false
 	_launch_btn.text = "Ожидание запуска от хоста..."
 	_selected_country_id = GameBridge.player_country_id
@@ -1584,7 +1621,7 @@ func _on_lobby_peer_disconnected(_peer_id: int) -> void:
 	if _pending_mp_mode == "client_lobby":
 		_mp_room_hdr_lbl.text = "Соединение с хостом потеряно"
 		_mp_status_lbl.text = "Не удалось удержать связь с хостом. Проверьте IP или настройки брандмауэра."
-		_mp_status_lbl.add_theme_color_override("font_color", Color(0.98, 0.44, 0.40))
+		_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED)
 		_mp_ready_btn.disabled = true
 		_launch_btn.text = "Нет связи с хостом"
 		AudioSynth.play_diplo_reject()
@@ -1628,11 +1665,11 @@ func _on_lobby_coop_response(resp: Dictionary) -> void:
 		_selected_country_id = int(resp.get("country_id", _selected_country_id))
 		_inspected_country_id = _selected_country_id
 		_mp_status_lbl.text = "Запрос принят! Вы играете совместно за %s." % cname
-		_mp_status_lbl.add_theme_color_override("font_color", Color(0.38, 0.94, 0.60))
+		_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN)
 		AudioSynth.play_alliance()
 	else:
 		_mp_status_lbl.text = "Владелец страны %s отклонил запрос на совместную игру." % cname
-		_mp_status_lbl.add_theme_color_override("font_color", Color(0.98, 0.56, 0.42))
+		_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED)
 		AudioSynth.play_diplo_reject()
 	_update_coop_button_visibility()
 	_rebuild_mp_roster()
@@ -1644,7 +1681,7 @@ func _on_coop_request_btn_pressed() -> void:
 	var cname := _get_country_name(_inspected_country_id)
 	GameBridge.send_coop_request(_inspected_country_id, cname)
 	_mp_status_lbl.text = "Запрос на совместную игру за %s отправлен владельцу..." % cname
-	_mp_status_lbl.add_theme_color_override("font_color", Color(0.96, 0.80, 0.36))
+	_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_AMBER)
 	AudioSynth.play_click()
 
 
@@ -1686,7 +1723,7 @@ func _rebuild_mp_roster() -> void:
 		var wl := Label.new()
 		wl.text = "Ожидание ответа сервера..."
 		wl.add_theme_font_size_override("font_size", 11)
-		wl.add_theme_color_override("font_color", Color(0.68, 0.78, 0.90))
+		wl.add_theme_color_override("font_color", DesignTokens.TEXT_SECONDARY)
 		_mp_roster_box.add_child(wl)
 		return
 
@@ -1761,7 +1798,7 @@ func _rebuild_mp_roster() -> void:
 		var rl := Label.new()
 		rl.text = "Готов" if all_ready else "Выбирает"
 		rl.add_theme_font_size_override("font_size", 11)
-		rl.add_theme_color_override("font_color", Color(0.36, 0.94, 0.56) if all_ready else Color(0.96, 0.78, 0.34))
+		rl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN if all_ready else DesignTokens.ACCENT_AMBER)
 		row.add_child(rl)
 		_mp_roster_box.add_child(row)
 
@@ -1804,12 +1841,7 @@ func _build_country_rows_once() -> void:
 func _update_filter_styles() -> void:
 	for k in _filter_btns.keys():
 		var b: Button = _filter_btns[k]
-		if k == _filter_mode:
-			_style_btn(b, Color(0.14, 0.28, 0.48, 0.98), Color(0.18, 0.34, 0.56, 1.0), Color(0.38, 0.66, 0.98, 1.0), 8)
-		else:
-			b.remove_theme_stylebox_override("normal")
-			b.remove_theme_stylebox_override("hover")
-			b.remove_theme_stylebox_override("pressed")
+		DesignTokens.style_button(b, "amber" if k == _filter_mode else "recessed", 6, 4)
 
 
 func _apply_country_filters() -> void:
@@ -1882,11 +1914,10 @@ func _select_country(cid: int) -> void:
 	for k in _country_row_btns.keys():
 		var b: Button = _country_row_btns[k]
 		if int(k) == _selected_country_id:
-			_style_btn(b, Color(0.13, 0.26, 0.44, 0.96), Color(0.16, 0.30, 0.50, 1.0), Color(0.38, 0.68, 1.0, 1.0), 8)
+			DesignTokens.style_button(b, "amber", 8, 4)
 		else:
-			b.remove_theme_stylebox_override("normal")
-			b.remove_theme_stylebox_override("hover")
-			b.remove_theme_stylebox_override("pressed")
+			DesignTokens.style_button(b, "recessed", 8, 4)
+		DesignTokens.preserve_flag_icon_colors(b)
 	if _map_canvas != null:
 		_map_canvas.queue_redraw()
 	if _mp_lobby_active:
@@ -1950,30 +1981,34 @@ func _draw_preview_map() -> void:
 	if _map_canvas == null or _preview_tex == null:
 		return
 	var r := _get_preview_draw_rect()
-	_map_canvas.draw_rect(Rect2(Vector2.ZERO, _map_canvas.size), Color(0.032, 0.055, 0.095, 1.0), true)
+	_map_canvas.draw_rect(Rect2(Vector2.ZERO, _map_canvas.size), Color("#0D0E0C"), true)
 	_map_canvas.draw_texture_rect(_preview_tex, r, false)
-	_map_canvas.draw_rect(r, Color(0.24, 0.34, 0.48, 0.85), false, 1.5)
+	_map_canvas.draw_rect(r, DesignTokens.BORDER_HOVER, false, 1.5)
 
-	# Draw crisp pulsing pin & label on selected country
+	# Draw crisp tactical amber target reticle & label on selected country
 	if _country_meta_by_id.has(_selected_country_id):
 		var c: Dictionary = _country_meta_by_id[_selected_country_id]
 		var cx := float(c.get("cap_x", 1920.0)) / 3840.0
 		var cy := float(c.get("cap_y", 960.0)) / 1920.0
 		var pt := r.position + Vector2(cx * r.size.x, cy * r.size.y)
-		_map_canvas.draw_circle(pt, 11.0, Color(0.98, 0.84, 0.24, 0.25))
-		_map_canvas.draw_arc(pt, 11.0, 0.0, TAU, 24, Color(0.98, 0.86, 0.32, 0.95), 2.0)
-		_map_canvas.draw_circle(pt, 4.0, Color(1.0, 0.96, 0.78, 1.0))
+		var amb := DesignTokens.ACCENT_AMBER
+		_map_canvas.draw_arc(pt, 10.0, 0.0, TAU, 24, amb, 1.5)
+		_map_canvas.draw_line(pt + Vector2(-15, 0), pt + Vector2(-6, 0), amb, 1.5)
+		_map_canvas.draw_line(pt + Vector2(6, 0), pt + Vector2(15, 0), amb, 1.5)
+		_map_canvas.draw_line(pt + Vector2(0, -15), pt + Vector2(0, -6), amb, 1.5)
+		_map_canvas.draw_line(pt + Vector2(0, 6), pt + Vector2(0, 15), amb, 1.5)
+		_map_canvas.draw_rect(Rect2(pt - Vector2(2.5, 2.5), Vector2(5, 5)), DesignTokens.TEXT_BRIGHT, true)
 
 		var nm := str(c.get("name", ""))
 		var fnt := IconLibrary.get_mono_font(true)
-		var ts := fnt.get_string_size(nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+		var ts := fnt.get_string_size(nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
 		var tag_pos := pt + Vector2(-ts.x * 0.5, -18.0)
 		tag_pos.x = clampf(tag_pos.x, r.position.x + 8.0, r.position.x + r.size.x - ts.x - 8.0)
 		tag_pos.y = clampf(tag_pos.y, r.position.y + 18.0, r.position.y + r.size.y - 8.0)
 		var bg_rect := Rect2(tag_pos.x - 6.0, tag_pos.y - ts.y + 1.0, ts.x + 12.0, ts.y + 4.0)
-		_map_canvas.draw_rect(bg_rect, Color(0.05, 0.08, 0.13, 0.90), true)
-		_map_canvas.draw_rect(bg_rect, Color(0.98, 0.84, 0.28, 0.90), false, 1.2)
-		_map_canvas.draw_string(fnt, tag_pos, nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1.0, 0.98, 0.90))
+		_map_canvas.draw_rect(bg_rect, Color(0.082, 0.086, 0.078, 0.94), true)
+		_map_canvas.draw_rect(bg_rect, amb, false, 1.2)
+		_map_canvas.draw_string(fnt, tag_pos, nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, DesignTokens.TEXT_BRIGHT)
 
 
 # =========================================================================
@@ -1998,7 +2033,7 @@ func _process(delta: float) -> void:
 		_mp_connect_timer += delta
 		if _mp_connect_timer >= 6.0 and _mp_status_lbl != null:
 			_mp_status_lbl.text = "Хост не отвечает (%s). Убедитесь, что хост открыл лобби и разрешил доступ в брандмауэре." % _pending_host_ip
-			_mp_status_lbl.add_theme_color_override("font_color", Color(0.98, 0.52, 0.40))
+			_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED)
 
 
 func _refresh_upnp_status_label() -> void:
@@ -2010,15 +2045,15 @@ func _refresh_upnp_status_label() -> void:
 	if sname == "mapped":
 		_upnp_dot.texture = IconLibrary.get_icon("dot_green")
 		_upnp_status_lbl.text = msg
-		_upnp_status_lbl.add_theme_color_override("font_color", Color(0.36, 0.92, 0.58))
+		_upnp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN)
 	elif sname == "probing":
 		_upnp_dot.texture = IconLibrary.get_icon("dot_amber")
 		_upnp_status_lbl.text = msg
-		_upnp_status_lbl.add_theme_color_override("font_color", Color(0.95, 0.78, 0.34))
+		_upnp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_AMBER)
 	elif sname == "unavailable":
 		_upnp_dot.texture = IconLibrary.get_icon("dot_amber")
 		_upnp_status_lbl.text = msg
-		_upnp_status_lbl.add_theme_color_override("font_color", Color(0.66, 0.76, 0.88))
+		_upnp_status_lbl.add_theme_color_override("font_color", DesignTokens.TEXT_SECONDARY)
 
 
 func _rebuild_server_list() -> void:
@@ -2030,7 +2065,7 @@ func _rebuild_server_list() -> void:
 		l.text = "Поиск комнат в сети... Убедитесь, что друг нажал «Запустить сервер и открыть лобби»."
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD
 		l.add_theme_font_size_override("font_size", 12)
-		l.add_theme_color_override("font_color", Color(0.56, 0.66, 0.78))
+		l.add_theme_color_override("font_color", DesignTokens.TEXT_SECONDARY)
 		_server_box.add_child(l)
 		return
 	for s in _discovered_cache:
@@ -2044,24 +2079,37 @@ func _rebuild_server_list() -> void:
 		var ping_ms := maxi(1, int(s.get("ping_ms", 1)))
 		var stag := " [Сохранение]" if bool(s.get("is_saved_game", false)) else ""
 
+		# 2.5D cursor-tilting room card (strict static hitbox -> zero hover flicker!)
+		var tilt_wrap := TiltCard25D.new()
+		tilt_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tilt_wrap.custom_minimum_size = Vector2(0, 62)
+		tilt_wrap.max_tilt_deg = 3.6
+		tilt_wrap.shadow_parallax_px = 6.0
+		tilt_wrap.body_shift_px = 2.0
+		tilt_wrap.hover_scale_boost = 0.007
+		tilt_wrap.sheen_tint = Color(0.95, 0.88, 0.72, 0.09)
+		_server_box.add_child(tilt_wrap)
+
 		var card := PanelContainer.new()
-		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var is_sel := (sip == _selected_server_ip and lname == _selected_server_name)
-		card.add_theme_stylebox_override("panel", _make_style(
-			Color(0.11, 0.22, 0.38, 0.96) if is_sel else Color(0.068, 0.095, 0.145, 0.94),
-			Color(0.38, 0.68, 1.0, 1.0) if is_sel else Color(0.18, 0.26, 0.38, 1.0),
-			10, 10.0, 8.0))
-		_server_box.add_child(card)
+		card.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(
+			DesignTokens.BG_AMBER_DIM if is_sel else DesignTokens.BG_RECESSED,
+			DesignTokens.ACCENT_AMBER if is_sel else DesignTokens.BORDER_GRID,
+			3 if is_sel else 1, 1, 1, 1, 1, 10, 8))
+		tilt_wrap.set_card_content(card)
 
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 10)
+		row.alignment = BoxContainer.ALIGNMENT_CENTER
 		card.add_child(row)
 
 		var ic := TextureRect.new()
 		ic.texture = IconLibrary.get_icon("lock" if has_pw else ("dot_green" if bool(s.get("is_radmin", false)) else "network"))
-		ic.custom_minimum_size = Vector2(20, 20)
+		ic.custom_minimum_size = Vector2(18, 18)
 		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		if has_pw:
+			ic.modulate = DesignTokens.ACCENT_AMBER
 		row.add_child(ic)
 
 		var mid := VBoxContainer.new()
@@ -2069,17 +2117,10 @@ func _rebuild_server_list() -> void:
 		mid.add_theme_constant_override("separation", 2)
 		row.add_child(mid)
 
-		var t1 := Label.new()
-		t1.text = "%s%s" % [lname, stag]
-		t1.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-		t1.add_theme_font_size_override("font_size", 13)
-		t1.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0))
+		var t1 := DesignTokens.make_ellipsis_label("%s%s" % [lname, stag], 13, DesignTokens.TEXT_PRIMARY, false, "semibold")
 		mid.add_child(t1)
 
-		var t2 := Label.new()
-		t2.text = "Хост: %s (%s)  |  %s" % [host_nick, (host_c if host_c != "" else "Выбор страны"), sip]
-		t2.add_theme_font_size_override("font_size", 11)
-		t2.add_theme_color_override("font_color", Color(0.68, 0.78, 0.90))
+		var t2 := DesignTokens.make_ellipsis_label("Хост: %s (%s)  |  %s" % [host_nick, (host_c if host_c != "" else "Выбор страны"), sip], 11, DesignTokens.TEXT_SECONDARY)
 		mid.add_child(t2)
 
 		var meta_vb := VBoxContainer.new()
@@ -2090,23 +2131,20 @@ func _rebuild_server_list() -> void:
 		var cnt_l := Label.new()
 		cnt_l.text = "%d/%d" % [pcur, pmax]
 		cnt_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		cnt_l.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-		cnt_l.add_theme_font_size_override("font_size", 13)
-		cnt_l.add_theme_color_override("font_color", Color(0.42, 0.92, 0.62))
+		DesignTokens.apply_mono(cnt_l, 12, true, DesignTokens.ACCENT_GREEN)
 		meta_vb.add_child(cnt_l)
 
 		var png_l := Label.new()
 		png_l.text = "%d мс" % ping_ms
 		png_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		png_l.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-		png_l.add_theme_font_size_override("font_size", 11)
-		png_l.add_theme_color_override("font_color", Color(0.54, 0.80, 0.96))
+		DesignTokens.apply_mono(png_l, 10, false, DesignTokens.TEXT_SECONDARY)
 		meta_vb.add_child(png_l)
 
 		var pick_b := Button.new()
 		pick_b.text = "Войти"
 		pick_b.icon = IconLibrary.get_icon("lock" if has_pw else "play")
-		pick_b.custom_minimum_size = Vector2(96, 36)
+		pick_b.custom_minimum_size = Vector2(92, 34)
+		DesignTokens.style_button(pick_b, "amber" if has_pw else "normal", 8, 4)
 		var cap_ip := sip
 		var cap_name := lname
 		var cap_pw := has_pw
@@ -2125,6 +2163,21 @@ func _rebuild_server_list() -> void:
 		row.add_child(pick_b)
 
 
+func _apply_menu_responsive_layout() -> void:
+	if not is_inside_tree():
+		return
+	var vp := get_viewport_rect().size
+	if vp.x < 100.0:
+		return
+	var compact := vp.x < 1380.0
+	if _select_left_card != null:
+		_select_left_card.custom_minimum_size.x = 304.0 if compact else 348.0
+	if _select_right_col != null and _select_right_col.get_parent() is Control:
+		(_select_right_col.get_parent() as Control).custom_minimum_size.x = 326.0 if compact else 356.0
+	if _country_tilt_card != null:
+		_country_tilt_card.custom_minimum_size = Vector2(296.0 if compact else 324.0, 316.0 if vp.y < 780.0 else 346.0)
+
+
 func _scan_radmin_quietly() -> void:
 	if GameBridge.radmin == null:
 		_radmin_dot.texture = IconLibrary.get_icon("dot_amber")
@@ -2135,12 +2188,12 @@ func _scan_radmin_quietly() -> void:
 	if bool(scan.get("radmin_found", false)):
 		_radmin_dot.texture = IconLibrary.get_icon("dot_green")
 		_radmin_status_lbl.text = "Radmin VPN подключён"
-		_radmin_status_lbl.add_theme_color_override("font_color", Color(0.32, 0.92, 0.56))
+		_radmin_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN)
 		_radmin_ip_edit.text = str(scan.get("radmin_ip", ""))
 	else:
 		_radmin_dot.texture = IconLibrary.get_icon("dot_amber")
 		_radmin_status_lbl.text = "Radmin VPN не запущен — используется локальный адрес"
-		_radmin_status_lbl.add_theme_color_override("font_color", Color(0.95, 0.72, 0.30))
+		_radmin_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_AMBER)
 		_radmin_ip_edit.text = str(scan.get("lan_ip", "127.0.0.1"))
 
 
@@ -2182,23 +2235,25 @@ func _refresh_save_list() -> void:
 					for pk in _save_row_btns.keys():
 						var sb: Button = _save_row_btns[pk]
 						if pk == full:
-							_style_btn(sb, Color(0.14, 0.26, 0.42, 0.96), Color(0.18, 0.30, 0.48, 1.0), Color(0.38, 0.66, 0.98, 1.0), 8)
+							DesignTokens.style_button(sb, "amber", 10, 6)
 						else:
-							sb.remove_theme_stylebox_override("normal")
+							DesignTokens.style_button(sb, "recessed", 10, 6)
 					AudioSynth.play_click()
 				)
 				_save_box.add_child(b)
 				_save_row_btns[full] = b
 				if _selected_save_path == "":
 					_selected_save_path = full
-					_style_btn(b, Color(0.14, 0.26, 0.42, 0.96), Color(0.18, 0.30, 0.48, 1.0), Color(0.38, 0.66, 0.98, 1.0), 8)
+					DesignTokens.style_button(b, "amber", 10, 6)
+				else:
+					DesignTokens.style_button(b, "recessed", 10, 6)
 				found += 1
 			fn = d.get_next()
 	if found == 0:
 		var nl := Label.new()
 		nl.text = "Сохранённых партий пока нет."
 		nl.add_theme_font_size_override("font_size", 13)
-		nl.add_theme_color_override("font_color", Color(0.56, 0.66, 0.78))
+		nl.add_theme_color_override("font_color", DesignTokens.TEXT_SECONDARY)
 		_save_box.add_child(nl)
 
 

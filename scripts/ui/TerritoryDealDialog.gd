@@ -57,34 +57,36 @@ var _incoming_ftr: HBoxContainer
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(580, 620)
+	custom_minimum_size = Vector2(540, 520)
 	set_anchors_and_offsets_preset(Control.PRESET_RIGHT_WIDE)
-	offset_left = -596
-	offset_right = -14
-	offset_top = 60
-	offset_bottom = -64
-	add_theme_stylebox_override("panel", _sb(Color(0.050, 0.068, 0.106, 0.96), Color(0.24, 0.36, 0.54, 1.0), 14, 14.0, 12.0))
+	add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(14, 12))
+	DesignTokens.attach_glass_blur(self, 0.86, 1.9, DesignTokens.BORDER_HOVER, true)
+	DesignTokens.attach_corner_ticks(self, DesignTokens.ACCENT_AMBER, 10.0, 1.5)
 	_build_ui()
+	get_viewport().size_changed.connect(_fit_to_viewport)
+	_fit_to_viewport()
 	GameBridge.territory_deal_resolved.connect(_on_deal_resolved)
 
 
-func _sb(bg: Color, border: Color, rad: int = 10, px: float = 10.0, py: float = 7.0) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(rad)
-	sb.content_margin_left = px
-	sb.content_margin_right = px
-	sb.content_margin_top = py
-	sb.content_margin_bottom = py
-	return sb
+func _fit_to_viewport() -> void:
+	var vp := get_viewport_rect().size
+	if vp.x < 100.0 or vp.y < 100.0:
+		vp = Vector2(1600, 900)
+	var w := minf(580.0, vp.x - 66.0)
+	offset_right = -10.0
+	offset_left = -10.0 - w
+	offset_top = 48.0
+	offset_bottom = -48.0
+
+
+func _sb(bg: Color, border: Color, rad: int = 1, px: float = 10.0, py: float = 7.0) -> StyleBoxFlat:
+	return DesignTokens.make_flat(bg, border, clampi(rad, 0, 2), 1, int(round(px)), int(round(py)))
 
 
 func _style_btn(btn: Button, bg: Color, hov: Color, border: Color) -> void:
-	btn.add_theme_stylebox_override("normal", _sb(bg, border, 8, 10.0, 6.0))
-	btn.add_theme_stylebox_override("hover", _sb(hov, border.lightened(0.2), 8, 10.0, 6.0))
-	btn.add_theme_stylebox_override("pressed", _sb(bg.darkened(0.16), border, 8, 10.0, 6.0))
+	btn.add_theme_stylebox_override("normal", _sb(bg, border, 1, 10.0, 6.0))
+	btn.add_theme_stylebox_override("hover", _sb(hov, border.lightened(0.18), 1, 10.0, 6.0))
+	btn.add_theme_stylebox_override("pressed", _sb(bg.darkened(0.16), DesignTokens.ACCENT_AMBER, 1, 10.0, 6.0))
 
 
 func bind_map(ctrl: WorldMapController) -> void:
@@ -189,7 +191,7 @@ func _build_ui() -> void:
 	root.add_child(cols)
 
 	# Left Column: GIVE
-	var give_card := _make_column_card("ВАШЕ ПРЕДЛОЖЕНИЕ (ОТДАЮ)", Color(0.24, 0.86, 0.72), Color(0.055, 0.115, 0.125, 0.92), Color(0.20, 0.58, 0.56, 0.92))
+	var give_card := _make_column_card("ВАШЕ ПРЕДЛОЖЕНИЕ (ОТДАЮ)", DesignTokens.ACCENT_BLUE, DesignTokens.BG_RECESSED, DesignTokens.ACCENT_BLUE)
 	cols.add_child(give_card["panel"])
 	var gvb: VBoxContainer = give_card["vb"]
 
@@ -217,7 +219,7 @@ func _build_ui() -> void:
 	_give_techs_box = _make_section(gvb, "Технологии (чертежи)")
 
 	# Right Column: TAKE
-	var take_card := _make_column_card("ВАШИ ТРЕБОВАНИЯ (ПОЛУЧАЮ)", Color(0.98, 0.78, 0.28), Color(0.115, 0.095, 0.055, 0.92), Color(0.66, 0.50, 0.20, 0.92))
+	var take_card := _make_column_card("ВАШИ ТРЕБОВАНИЯ (ПОЛУЧАЮ)", DesignTokens.ACCENT_AMBER, DesignTokens.BG_RECESSED, DesignTokens.ACCENT_AMBER)
 	cols.add_child(take_card["panel"])
 	var tvb: VBoxContainer = take_card["vb"]
 
@@ -246,7 +248,7 @@ func _build_ui() -> void:
 
 	# Bottom Balance Meter
 	var bal_card := PanelContainer.new()
-	bal_card.add_theme_stylebox_override("panel", _sb(Color(0.068, 0.092, 0.142, 0.96), Color(0.20, 0.30, 0.44, 1.0), 10, 10.0, 8.0))
+	bal_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 8))
 	root.add_child(bal_card)
 	var bvb := VBoxContainer.new()
 	bvb.add_theme_constant_override("separation", 5)
@@ -295,12 +297,11 @@ func _build_ui() -> void:
 	_normal_ftr.add_child(cancel_b)
 
 	_btn_send = Button.new()
-	_btn_send.text = "Отправить предложение"
+	_btn_send.text = "ОТПРАВИТЬ ПРЕДЛОЖЕНИЕ"
 	_btn_send.icon = IconLibrary.get_icon("deal")
 	_btn_send.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_btn_send.custom_minimum_size = Vector2(0, 40)
-	_btn_send.add_theme_font_size_override("font_size", 13)
-	_style_btn(_btn_send, Color(0.08, 0.34, 0.24, 0.96), Color(0.11, 0.44, 0.31, 1.0), Color(0.28, 0.84, 0.58, 1.0))
+	_btn_send.custom_minimum_size = Vector2(0, 38)
+	DesignTokens.style_chamfer_cta(_btn_send, "sage", 9.0, 12, 6)
 	_btn_send.pressed.connect(_on_send_pressed)
 	_normal_ftr.add_child(_btn_send)
 
@@ -542,14 +543,8 @@ func _set_map_selection_mode(mode: String) -> void:
 		map_ctrl.set_deal_context(_partner_id, _give_regions, _take_regions, _give_polygons, _take_polygons)
 		map_ctrl.set_tool_mode(mode)
 	var is_reg := (mode == "deal_region")
-	_style_btn(_btn_mode_region,
-		Color(0.10, 0.28, 0.42, 0.96) if is_reg else Color(0.08, 0.11, 0.16, 0.92),
-		Color(0.14, 0.36, 0.54, 1.0),
-		Color(0.32, 0.78, 0.98, 1.0) if is_reg else Color(0.20, 0.28, 0.40, 1.0))
-	_style_btn(_btn_mode_lasso,
-		Color(0.38, 0.22, 0.08, 0.96) if not is_reg else Color(0.08, 0.11, 0.16, 0.92),
-		Color(0.48, 0.28, 0.10, 1.0),
-		Color(0.98, 0.72, 0.24, 1.0) if not is_reg else Color(0.20, 0.28, 0.40, 1.0))
+	DesignTokens.style_button(_btn_mode_region, "steel" if is_reg else "recessed", 8, 4)
+	DesignTokens.style_button(_btn_mode_lasso, "amber" if not is_reg else "recessed", 8, 4)
 	_hint_lbl.text = (
 		"Режим «По областям»: кликните ЛКМ по вашей области (бирюзовый) или области партнёра (золотой). Повторный клик снимает выделение."
 		if is_reg else
@@ -834,12 +829,10 @@ func _apply_eval_display(ev: Dictionary) -> void:
 	_balance_val_lbl.text = "Отдаю: %d  |  Получаю: %d" % [ov, rv]
 	_summary_lbl.text = str(ev.get("summary", ""))
 
-	var fill_col := Color(0.24, 0.84, 0.54) if acc else (Color(0.95, 0.72, 0.24) if bal >= 38.0 else Color(0.92, 0.32, 0.30))
-	var fill_sb := StyleBoxFlat.new()
-	fill_sb.bg_color = fill_col
-	fill_sb.set_corner_radius_all(5)
-	_balance_bar.add_theme_stylebox_override("fill", fill_sb)
-	_summary_lbl.add_theme_color_override("font_color", fill_col.lightened(0.25))
+	var fill_col := DesignTokens.ACCENT_GREEN if acc else (DesignTokens.ACCENT_AMBER if bal >= 38.0 else DesignTokens.ACCENT_RED)
+	_balance_bar.add_theme_stylebox_override("background", DesignTokens.make_progress_bg())
+	_balance_bar.add_theme_stylebox_override("fill", DesignTokens.make_progress_fill(fill_col))
+	_summary_lbl.add_theme_color_override("font_color", fill_col)
 
 	if not _incoming_mode:
 		_btn_send.disabled = not valid

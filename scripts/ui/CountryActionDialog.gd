@@ -51,39 +51,43 @@ var _goal_btns: Dictionary = {}
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(440, 520)
+	custom_minimum_size = Vector2(416, 460)
 	set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	offset_left = -456
-	offset_right = -16
-	offset_top = 64
-	offset_bottom = 684
-	add_theme_stylebox_override("panel", _make_style(Color(0.052, 0.072, 0.110, 0.96), Color(0.22, 0.31, 0.46, 1.0), 14, 16.0, 14.0))
+	add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(14, 12))
+	DesignTokens.attach_glass_blur(self, 0.85, 1.85, DesignTokens.BORDER_GRID, true)
+	DesignTokens.attach_corner_ticks(self, DesignTokens.BORDER_HOVER, 10.0, 1.5)
 	_build_ui()
+	get_viewport().size_changed.connect(_fit_to_viewport)
+	_fit_to_viewport()
 
 
-func _make_style(bg: Color, border: Color, radius: int = 10, px: float = 12.0, py: float = 8.0) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = px
-	sb.content_margin_right = px
-	sb.content_margin_top = py
-	sb.content_margin_bottom = py
-	return sb
+func _fit_to_viewport() -> void:
+	var vp := get_viewport_rect().size
+	if vp.x < 100.0 or vp.y < 100.0:
+		vp = Vector2(1600, 900)
+	var w := minf(430.0, vp.x - 66.0)
+	var top_y := 48.0
+	var bot_y := minf(top_y + 620.0, vp.y - 48.0)
+	offset_right = -10.0
+	offset_left = -10.0 - w
+	offset_top = top_y
+	offset_bottom = bot_y
+
+
+func _make_style(bg: Color, border: Color, radius: int = 1, px: float = 12.0, py: float = 8.0) -> StyleBoxFlat:
+	return DesignTokens.make_flat(bg, border, clampi(radius, 0, 2), 1, int(round(px)), int(round(py)))
 
 
 func _style_btn(btn: Button, bg: Color, hover_bg: Color, border: Color) -> void:
-	btn.add_theme_stylebox_override("normal", _make_style(bg, border, 10, 12.0, 9.0))
-	btn.add_theme_stylebox_override("hover", _make_style(hover_bg, border.lightened(0.22), 10, 12.0, 9.0))
-	btn.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.18), border, 10, 12.0, 9.0))
+	btn.add_theme_stylebox_override("normal", _make_style(bg, border, 1, 12.0, 8.0))
+	btn.add_theme_stylebox_override("hover", _make_style(hover_bg, border.lightened(0.18), 1, 12.0, 8.0))
+	btn.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.15), DesignTokens.ACCENT_AMBER, 1, 12.0, 8.0))
 
 
 func _make_info_cell(parent: Control, title_txt: String, icon_name: String) -> Label:
 	var pc := PanelContainer.new()
 	pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	pc.add_theme_stylebox_override("panel", _make_style(Color(0.072, 0.098, 0.145, 0.94), Color(0.17, 0.24, 0.35, 1.0), 8, 9.0, 6.0))
+	pc.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 6))
 	parent.add_child(pc)
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 2)
@@ -96,17 +100,13 @@ func _make_info_cell(parent: Control, title_txt: String, icon_name: String) -> L
 	ic.custom_minimum_size = Vector2(13, 13)
 	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	ic.modulate = DesignTokens.TEXT_SECONDARY
 	top.add_child(ic)
 	var tl := Label.new()
 	tl.text = title_txt
-	tl.add_theme_font_size_override("font_size", 10)
-	tl.add_theme_color_override("font_color", Color(0.56, 0.66, 0.80))
+	DesignTokens.apply_ui(tl, 10, "medium", DesignTokens.TEXT_SECONDARY)
 	top.add_child(tl)
-	var vl := Label.new()
-	vl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	vl.add_theme_font_size_override("font_size", 12)
-	vl.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0))
-	vl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	var vl := DesignTokens.make_ellipsis_label("", 12, DesignTokens.TEXT_PRIMARY, true, "semibold")
 	vb.add_child(vl)
 	return vl
 
@@ -128,11 +128,15 @@ func _build_ui() -> void:
 	hdr.add_theme_constant_override("separation", 10)
 	root.add_child(hdr)
 
+	var fl_frame := PanelContainer.new()
+	fl_frame.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_RECESSED, DesignTokens.BORDER_HOVER, 0, 1, 1, 1))
+	hdr.add_child(fl_frame)
+
 	_flag_rect = TextureRect.new()
-	_flag_rect.custom_minimum_size = Vector2(92, 60)
+	_flag_rect.custom_minimum_size = Vector2(84, 54)
 	_flag_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_flag_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	hdr.add_child(_flag_rect)
+	fl_frame.add_child(_flag_rect)
 
 	var hmid := VBoxContainer.new()
 	hmid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -140,10 +144,8 @@ func _build_ui() -> void:
 	hmid.add_theme_constant_override("separation", 4)
 	hdr.add_child(hmid)
 
-	_name_lbl = Label.new()
-	_name_lbl.add_theme_font_size_override("font_size", 18)
-	_name_lbl.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0))
-	_name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_name_lbl = DesignTokens.make_ellipsis_label("", 16, DesignTokens.TEXT_PRIMARY)
+	DesignTokens.apply_display(_name_lbl, 16, true, DesignTokens.TEXT_PRIMARY)
 	hmid.add_child(_name_lbl)
 
 	var rel_row := HBoxContainer.new()
@@ -189,7 +191,7 @@ func _build_ui() -> void:
 
 	# Allies & Current Wars lines
 	var dip_card := PanelContainer.new()
-	dip_card.add_theme_stylebox_override("panel", _make_style(Color(0.068, 0.092, 0.135, 0.92), Color(0.16, 0.23, 0.34, 1.0), 8, 10.0, 8.0))
+	dip_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 7))
 	root.add_child(dip_card)
 	var dvb := VBoxContainer.new()
 	dvb.add_theme_constant_override("separation", 4)
@@ -197,14 +199,12 @@ func _build_ui() -> void:
 
 	_allies_lbl = Label.new()
 	_allies_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_allies_lbl.add_theme_font_size_override("font_size", 11)
-	_allies_lbl.add_theme_color_override("font_color", Color(0.64, 0.80, 0.98))
+	DesignTokens.apply_ui(_allies_lbl, 11, "regular", DesignTokens.ACCENT_BLUE)
 	dvb.add_child(_allies_lbl)
 
 	_wars_lbl = Label.new()
 	_wars_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_wars_lbl.add_theme_font_size_override("font_size", 11)
-	_wars_lbl.add_theme_color_override("font_color", Color(0.96, 0.56, 0.52))
+	DesignTokens.apply_ui(_wars_lbl, 11, "regular", DesignTokens.ACCENT_RED)
 	dvb.add_child(_wars_lbl)
 
 	root.add_child(HSeparator.new())
@@ -212,40 +212,39 @@ func _build_ui() -> void:
 	# ==================== DIPLOMATIC REPLY NOTIFICATION (SHOWN ONLY AFTER CLICK) ====================
 	_reply_panel = PanelContainer.new()
 	_reply_panel.visible = false
-	_reply_panel.add_theme_stylebox_override("panel", _make_style(Color(0.072, 0.095, 0.140, 0.96), Color(0.24, 0.34, 0.50, 1.0), 10, 10.0, 8.0))
+	_reply_panel.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 8))
 	root.add_child(_reply_panel)
 	var rep_vb := VBoxContainer.new()
 	rep_vb.add_theme_constant_override("separation", 3)
 	_reply_panel.add_child(rep_vb)
 	_reply_header_lbl = Label.new()
-	_reply_header_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_reply_header_lbl.add_theme_font_size_override("font_size", 11)
+	DesignTokens.apply_display(_reply_header_lbl, 11, true, DesignTokens.ACCENT_AMBER)
 	rep_vb.add_child(_reply_header_lbl)
 	_reply_body_lbl = Label.new()
 	_reply_body_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_reply_body_lbl.add_theme_font_size_override("font_size", 11)
-	_reply_body_lbl.add_theme_color_override("font_color", Color(0.92, 0.95, 0.99))
+	DesignTokens.apply_ui(_reply_body_lbl, 11, "regular", DesignTokens.TEXT_PRIMARY)
 	rep_vb.add_child(_reply_body_lbl)
 
 	# ==================== MAIN DIPLOMACY BUTTONS ====================
 	_actions_box = VBoxContainer.new()
-	_actions_box.add_theme_constant_override("separation", 7)
+	_actions_box.add_theme_constant_override("separation", 6)
 	root.add_child(_actions_box)
 
 	_btn_improve = Button.new()
 	_btn_improve.text = "Улучшить отношения"
 	_btn_improve.tooltip_text = "Улучшить отношения с государством (требуется 25 полит. власти)"
 	_btn_improve.icon = IconLibrary.get_icon("diplomacy")
-	_btn_improve.custom_minimum_size = Vector2(0, 36)
+	_btn_improve.custom_minimum_size = Vector2(0, 34)
+	DesignTokens.style_button(_btn_improve, "normal", 10, 5)
 	_btn_improve.pressed.connect(func(): _exec_diplo("improve_relations", ""))
 	_actions_box.add_child(_btn_improve)
 
 	_btn_war = Button.new()
-	_btn_war.text = "Объявить войну"
+	_btn_war.text = "ОБЪЯВИТЬ ВОЙНУ"
 	_btn_war.icon = IconLibrary.get_icon("military")
-	_btn_war.custom_minimum_size = Vector2(0, 40)
-	_btn_war.add_theme_font_size_override("font_size", 14)
-	_style_btn(_btn_war, Color(0.46, 0.10, 0.12, 0.96), Color(0.58, 0.14, 0.16, 1.0), Color(0.94, 0.30, 0.30, 1.0))
+	_btn_war.custom_minimum_size = Vector2(0, 38)
+	DesignTokens.style_chamfer_cta(_btn_war, "danger", 9.0, 14, 6)
+	_btn_war.add_theme_font_size_override("font_size", 13)
 	_btn_war.pressed.connect(func():
 		_set_war_confirm_mode(true)
 		AudioSynth.play_click()
@@ -253,11 +252,11 @@ func _build_ui() -> void:
 	_actions_box.add_child(_btn_war)
 
 	_btn_peace = Button.new()
-	_btn_peace.text = "Подписать мир / Завершить войну"
+	_btn_peace.text = "ПОДПИСАТЬ МИР / ЗАВЕРШИТЬ ВОЙНУ"
 	_btn_peace.icon = IconLibrary.get_icon("peace")
-	_btn_peace.custom_minimum_size = Vector2(0, 40)
-	_btn_peace.add_theme_font_size_override("font_size", 14)
-	_style_btn(_btn_peace, Color(0.08, 0.36, 0.22, 0.96), Color(0.11, 0.46, 0.29, 1.0), Color(0.24, 0.80, 0.50, 1.0))
+	_btn_peace.custom_minimum_size = Vector2(0, 38)
+	DesignTokens.style_chamfer_cta(_btn_peace, "sage", 9.0, 14, 6)
+	_btn_peace.add_theme_font_size_override("font_size", 13)
 	_btn_peace.pressed.connect(func():
 		AudioSynth.play_click()
 		peace_conference_requested.emit(_target_cid)
@@ -267,8 +266,8 @@ func _build_ui() -> void:
 	_btn_territory_deal = Button.new()
 	_btn_territory_deal.text = "Обмен землями (Территориальная сделка)"
 	_btn_territory_deal.icon = IconLibrary.get_icon("deal")
-	_btn_territory_deal.custom_minimum_size = Vector2(0, 38)
-	_style_btn(_btn_territory_deal, Color(0.10, 0.22, 0.32, 0.95), Color(0.14, 0.30, 0.44, 1.0), Color(0.32, 0.68, 0.88, 0.96))
+	_btn_territory_deal.custom_minimum_size = Vector2(0, 35)
+	DesignTokens.style_button(_btn_territory_deal, "steel", 10, 5)
 	_btn_territory_deal.pressed.connect(func():
 		AudioSynth.play_click()
 		visible = false
@@ -279,43 +278,48 @@ func _build_ui() -> void:
 	_btn_alliance = Button.new()
 	_btn_alliance.text = "Пригласить в союз"
 	_btn_alliance.icon = IconLibrary.get_icon("diplomacy")
-	_btn_alliance.custom_minimum_size = Vector2(0, 36)
+	_btn_alliance.custom_minimum_size = Vector2(0, 34)
+	DesignTokens.style_button(_btn_alliance, "normal", 10, 5)
 	_btn_alliance.pressed.connect(_on_alliance_pressed)
 	_actions_box.add_child(_btn_alliance)
 
 	_btn_mil_access = Button.new()
 	_btn_mil_access.text = "Запросить право прохода войск"
 	_btn_mil_access.icon = IconLibrary.get_icon("arrow")
-	_btn_mil_access.custom_minimum_size = Vector2(0, 36)
+	_btn_mil_access.custom_minimum_size = Vector2(0, 34)
+	DesignTokens.style_button(_btn_mil_access, "normal", 10, 5)
 	_btn_mil_access.pressed.connect(_on_mil_access_pressed)
 	_actions_box.add_child(_btn_mil_access)
 
 	_btn_unify = Button.new()
 	_btn_unify.text = "Предложить объединение в единую страну"
 	_btn_unify.icon = IconLibrary.get_icon("unify")
-	_btn_unify.custom_minimum_size = Vector2(0, 36)
+	_btn_unify.custom_minimum_size = Vector2(0, 34)
+	DesignTokens.style_button(_btn_unify, "normal", 10, 5)
 	_btn_unify.pressed.connect(func(): _send_diplomatic_proposal("unify_country", ""))
 	_actions_box.add_child(_btn_unify)
 
 	_btn_colony = Button.new()
 	_btn_colony.text = "Сделать колонией"
 	_btn_colony.icon = IconLibrary.get_icon("crown")
-	_btn_colony.custom_minimum_size = Vector2(0, 36)
+	_btn_colony.custom_minimum_size = Vector2(0, 34)
+	DesignTokens.style_button(_btn_colony, "normal", 10, 5)
 	_btn_colony.pressed.connect(func(): _send_diplomatic_proposal("make_colony", ""))
 	_actions_box.add_child(_btn_colony)
 
 	_btn_nuke = Button.new()
 	_btn_nuke.text = "Нанести ядерный удар"
 	_btn_nuke.icon = IconLibrary.get_icon("nuke")
-	_btn_nuke.custom_minimum_size = Vector2(0, 38)
-	_style_btn(_btn_nuke, Color(0.32, 0.14, 0.06, 0.96), Color(0.44, 0.20, 0.08, 1.0), Color(0.96, 0.58, 0.16, 1.0))
+	_btn_nuke.custom_minimum_size = Vector2(0, 35)
+	DesignTokens.style_button(_btn_nuke, "amber", 10, 5)
 	_btn_nuke.pressed.connect(_on_nuke_pressed)
 	_actions_box.add_child(_btn_nuke)
 
 	_btn_passport = Button.new()
 	_btn_passport.text = "Открыть Паспорт государства"
 	_btn_passport.icon = IconLibrary.get_icon("passport")
-	_btn_passport.custom_minimum_size = Vector2(0, 36)
+	_btn_passport.custom_minimum_size = Vector2(0, 34)
+	DesignTokens.style_button(_btn_passport, "recessed", 10, 5)
 	_btn_passport.pressed.connect(func():
 		if passport_dlg != null:
 			passport_dlg.open_for_country(_target_cid, false)
@@ -330,15 +334,12 @@ func _build_ui() -> void:
 
 	var wh := Label.new()
 	wh.text = "ОБЪЯВЛЕНИЕ ВОЙНЫ — ВЫБЕРИТЕ ЦЕЛЬ"
-	wh.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	wh.add_theme_font_size_override("font_size", 13)
-	wh.add_theme_color_override("font_color", Color(0.98, 0.42, 0.38))
+	DesignTokens.apply_display(wh, 13, true, DesignTokens.ACCENT_RED)
 	_war_confirm_box.add_child(wh)
 
 	_war_warn_lbl = Label.new()
 	_war_warn_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_war_warn_lbl.add_theme_font_size_override("font_size", 11)
-	_war_warn_lbl.add_theme_color_override("font_color", Color(0.96, 0.78, 0.36))
+	DesignTokens.apply_ui(_war_warn_lbl, 11, "medium", DesignTokens.ACCENT_AMBER)
 	_war_confirm_box.add_child(_war_warn_lbl)
 
 	var goals := [
@@ -369,7 +370,8 @@ func _build_ui() -> void:
 	var cancel_b := Button.new()
 	cancel_b.text = "Отмена"
 	cancel_b.icon = IconLibrary.get_icon("back")
-	cancel_b.custom_minimum_size = Vector2(110, 42)
+	cancel_b.custom_minimum_size = Vector2(106, 40)
+	DesignTokens.style_button(cancel_b, "normal", 10, 6)
 	cancel_b.pressed.connect(func():
 		_set_war_confirm_mode(false)
 		AudioSynth.play_click()
@@ -377,11 +379,11 @@ func _build_ui() -> void:
 	crow.add_child(cancel_b)
 
 	var confirm_b := Button.new()
-	confirm_b.text = "Подтвердить войну"
+	confirm_b.text = "ПОДТВЕРДИТЬ ВОЙНУ"
 	confirm_b.icon = IconLibrary.get_icon("military")
 	confirm_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	confirm_b.custom_minimum_size = Vector2(0, 42)
-	_style_btn(confirm_b, Color(0.52, 0.10, 0.12, 0.98), Color(0.66, 0.14, 0.16, 1.0), Color(0.98, 0.32, 0.30, 1.0))
+	confirm_b.custom_minimum_size = Vector2(0, 40)
+	DesignTokens.style_chamfer_cta(confirm_b, "danger", 9.0, 12, 6)
 	confirm_b.pressed.connect(func():
 		_exec_diplo("declare_war", _selected_war_goal)
 		_set_war_confirm_mode(false)
@@ -392,10 +394,7 @@ func _build_ui() -> void:
 func _update_goal_btn_styles() -> void:
 	for k in _goal_btns.keys():
 		var b: Button = _goal_btns[k]
-		if str(k) == _selected_war_goal:
-			_style_btn(b, Color(0.32, 0.12, 0.14, 0.96), Color(0.40, 0.15, 0.18, 1.0), Color(0.96, 0.36, 0.32, 1.0))
-		else:
-			_style_btn(b, Color(0.08, 0.11, 0.16, 0.92), Color(0.11, 0.15, 0.22, 1.0), Color(0.20, 0.28, 0.40, 1.0))
+		DesignTokens.style_button(b, "danger" if str(k) == _selected_war_goal else "recessed", 10, 7)
 
 
 func _set_war_confirm_mode(on: bool) -> void:
@@ -451,25 +450,25 @@ func refresh_content() -> void:
 
 	if at_war:
 		_relation_badge.text = "Состояние войны"
-		_relation_badge.add_theme_color_override("font_color", Color(1.0, 0.85, 0.85))
-		_relation_panel.add_theme_stylebox_override("panel", _make_style(Color(0.48, 0.10, 0.12, 0.95), Color(0.95, 0.30, 0.30, 1.0), 6, 8.0, 2.0))
+		_relation_badge.add_theme_color_override("font_color", Color("#F2D7D2"))
+		_relation_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_RED_DIM, DesignTokens.ACCENT_RED, 1, 1, 8, 2))
 	elif is_my_colony:
 		_relation_badge.text = "Ваша колония"
-		_relation_badge.add_theme_color_override("font_color", Color(1.0, 0.92, 0.72))
-		_relation_panel.add_theme_stylebox_override("panel", _make_style(Color(0.38, 0.24, 0.06, 0.95), Color(0.95, 0.68, 0.20, 1.0), 6, 8.0, 2.0))
+		_relation_badge.add_theme_color_override("font_color", DesignTokens.ACCENT_AMBER)
+		_relation_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_AMBER_DIM, DesignTokens.ACCENT_AMBER, 1, 1, 8, 2))
 	elif is_ally:
 		_relation_badge.text = "Союзное государство"
-		_relation_badge.add_theme_color_override("font_color", Color(0.84, 0.94, 1.0))
-		_relation_panel.add_theme_stylebox_override("panel", _make_style(Color(0.10, 0.26, 0.46, 0.95), Color(0.34, 0.68, 0.98, 1.0), 6, 8.0, 2.0))
+		_relation_badge.add_theme_color_override("font_color", Color("#DCE8DC"))
+		_relation_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_GREEN_DIM, DesignTokens.ACCENT_GREEN, 1, 1, 8, 2))
 	else:
 		_relation_badge.text = "Нейтралитет"
-		_relation_badge.add_theme_color_override("font_color", Color(0.76, 0.84, 0.94))
-		_relation_panel.add_theme_stylebox_override("panel", _make_style(Color(0.12, 0.16, 0.24, 0.95), Color(0.28, 0.36, 0.48, 1.0), 6, 8.0, 2.0))
+		_relation_badge.add_theme_color_override("font_color", DesignTokens.TEXT_SECONDARY)
+		_relation_panel.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 2))
 
 	var rel_val := int(round(float(tc.get("relations_with_player", 0.0))))
 	_rel_score_lbl.text = "Отношения: %+d" % rel_val
 	_rel_score_lbl.add_theme_color_override("font_color",
-		Color(0.36, 0.92, 0.56) if rel_val >= 35 else (Color(0.96, 0.40, 0.36) if rel_val <= -20 else Color(0.80, 0.86, 0.94)))
+		DesignTokens.ACCENT_GREEN if rel_val >= 35 else (DesignTokens.ACCENT_RED if rel_val <= -20 else DesignTokens.TEXT_SECONDARY))
 
 	if mp_pl_lbl == "":
 		_leader_val.text = str(tc.get("leader", "Правитель"))
@@ -593,14 +592,14 @@ func _show_diplomatic_reply(country_name: String, accepted: bool, summary_raw: S
 		clean_reason = clean_reason.substr(9).strip_edges()
 
 	if accepted:
-		_reply_panel.add_theme_stylebox_override("panel", _make_style(Color(0.06, 0.15, 0.10, 0.95), Color(0.24, 0.72, 0.46, 0.95), 9, 10.0, 8.0))
+		_reply_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_GREEN_DIM, DesignTokens.ACCENT_GREEN, 3, 1, 1, 1, 1, 10, 8))
 		_reply_header_lbl.text = "Дипломатический ответ: %s" % country_name
-		_reply_header_lbl.add_theme_color_override("font_color", Color(0.42, 0.92, 0.60))
+		_reply_header_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN)
 		_reply_body_lbl.text = "Предложение принято. Соглашение вступило в силу."
 	else:
-		_reply_panel.add_theme_stylebox_override("panel", _make_style(Color(0.11, 0.09, 0.11, 0.95), Color(0.56, 0.40, 0.30, 0.92), 9, 10.0, 8.0))
+		_reply_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_RECESSED, DesignTokens.ACCENT_AMBER, 3, 1, 1, 1, 1, 10, 8))
 		_reply_header_lbl.text = "Дипломатический ответ: %s" % country_name
-		_reply_header_lbl.add_theme_color_override("font_color", Color(0.95, 0.76, 0.44))
+		_reply_header_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_AMBER)
 		if clean_reason == "":
 			_reply_body_lbl.text = "Правительство государства %s отклонило ваше предложение." % country_name
 		else:

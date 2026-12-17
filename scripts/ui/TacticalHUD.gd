@@ -18,56 +18,76 @@ var military_base_dlg: MilitaryBaseDialog
 var peace_treaty_dlg: PeaceTreatyDialog
 var territory_deal_dlg: TerritoryDealDialog
 
-# Top bar widgets (clear labeled blocks + tooltips + responsive layout refs)
+# Top bar widgets (recessed instrument cells + tooltips + responsive layout refs)
 var _top_bar: PanelContainer
 var _top_hbox: HBoxContainer
 var _bot_bar: PanelContainer
 var _bot_hbox: HBoxContainer
-var _hover_pill: PanelContainer
+var _ctx_bar: PanelContainer
+var _ctx_hbox: HBoxContainer
+var _ctx_mode: String = "" # "", "army", "build", "layers"
+var _ctx_army_row: HBoxContainer
+var _ctx_build_row: HBoxContainer
+var _ctx_layers_row: HBoxContainer
+var _ctx_sel_hint_lbl: Label
+var _ctx_layer_btns: Array[Button] = []
+var _bot_mode_btns: Dictionary = {} # key -> Button
+var _active_map_view: int = 0
+var _active_tool_mode: String = "select"
+var _flag_frame: PanelContainer
 var _flag_btn: TextureButton
 var _country_name_lbl: Label
-var _treasury_box: HBoxContainer
+var _treasury_box: Control
 var _treasury_lbl: Label
 var _income_lbl: Label
-var _pop_box: HBoxContainer
+var _pop_box: Control
 var _pop_lbl: Label
-var _mp_box: HBoxContainer
+var _mp_box: Control
 var _mp_lbl: Label
-var _stab_box: HBoxContainer
+var _stab_box: Control
 var _stab_lbl: Label
-var _pp_box: HBoxContainer
+var _pp_box: Control
 var _pp_lbl: Label
-var _army_box: HBoxContainer
+var _army_box: Control
 var _army_lbl: Label
-var _wars_box: HBoxContainer
+var _wars_box: Control
 var _wars_lbl: Label
+var _date_cell: PanelContainer
 var _date_lbl: Label
-var _ping_box: HBoxContainer
+var _ping_box: Control
 var _ping_lbl: Label
 var _coop_btn: Button
 var _coop_panel: PanelContainer
 var _coop_members_box: VBoxContainer
-var _inmatch_coop_modal: Control
+var _inmatch_coop_modal: PanelContainer
 var _inmatch_coop_msg: Label
 var _inmatch_coop_req: Dictionary = {}
+var _speed_wrap: PanelContainer
+var _speed_hbox: HBoxContainer
 var _speed_btns: Array[Button] = []
+var _speed_indicator: ColorRect
+var _speed_ind_tween: Tween = null
 var _qsave_btn: Button
 var _menu_btn: Button
 var _base_tool_btn: Button
 var _deal_tool_btn: Button
 var _bot_tool_btns: Array = [] # Array of {"btn": Button, "wide": String, "short": String}
-var _metric_boxes: Array[HBoxContainer] = []
+var _metric_boxes: Array[Control] = []
+var _metric_hboxes: Array[HBoxContainer] = []
 var _metric_prefixes: Array = [] # Array of {"lbl": Label, "wide": String, "med": String}
 var _metric_vals: Array[Label] = []
-var _layout_tier: int = -1 # 0=wide (>=1640), 1=medium (1360..1639), 2=compact (<1360)
+var _layout_tier: int = -1 # 0=wide (>=1600), 1=medium (1360..1599), 2=compact (<1360)
 
-# Left icon rail + Tween slide-out drawer
+# Left tactical icon rail + mechanical slide-out drawer
+var _left_rail: PanelContainer
+var _rail_indicator: ColorRect
+var _rail_ind_tween: Tween = null
 var _drawer_panel: PanelContainer
 var _drawer_tabs: TabContainer
 var _drawer_open: bool = false
 var _drawer_tween: Tween = null
 var _rail_btns: Array[Button] = []
-var _drawer_width: float = 476.0
+var _drawer_width: float = 472.0
 
 # Economy tab controls
 var _gov_opt: OptionButton
@@ -129,18 +149,21 @@ var _save_name_edit: LineEdit
 var _saves_box: VBoxContainer
 var _net_info_lbl: Label
 
-# Bottom bar & interactive filtered HQ Event Feed
+# Bottom bar status cell & embedded quiet HQ Event Log
+var _hover_cell: PanelContainer
 var _hover_lbl: Label
 var _tool_lbl: Label
 var _ev_panel: PanelContainer
-var _ev_collapsed_btn: Button
+var _ev_dock_btn: Button
+var _ev_dock_dot: ColorRect
+var _ev_dock_count_lbl: Label
 var _ev_list_box: VBoxContainer
 var _ev_empty_lbl: Label
-var _ev_filter: String = "important"
+var _ev_filter: String = "all"
 var _ev_filter_btns: Dictionary = {}
 var _ev_history: Array[Dictionary] = []
-var _ev_collapsed: bool = false
-var _ev_unread_important: int = 0
+var _ev_collapsed: bool = true
+var _ev_unread_count: int = 0
 var _last_flag_sig: String = ""
 
 # Corps Stack / Airbase Wing Inspector popup & Own City / Region Card
@@ -274,58 +297,54 @@ func _on_diplo_action_completed() -> void:
 	refresh_hud()
 
 
-func _make_card_style(bg: Color, border: Color, radius: int = 8) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = 10.0
-	sb.content_margin_right = 10.0
-	sb.content_margin_top = 7.0
-	sb.content_margin_bottom = 7.0
-	return sb
+func _make_card_style(bg: Color, border: Color, radius: int = 1) -> StyleBoxFlat:
+	return DesignTokens.make_flat(bg, border, clampi(radius, 0, 2), 1, 10, 7)
 
 
 func _style_btn(btn: Button, bg: Color, hover_bg: Color, border: Color) -> void:
-	btn.add_theme_stylebox_override("normal", _make_card_style(bg, border, 8))
-	btn.add_theme_stylebox_override("hover", _make_card_style(hover_bg, border.lightened(0.2), 8))
-	btn.add_theme_stylebox_override("pressed", _make_card_style(bg.darkened(0.15), border, 8))
+	btn.add_theme_stylebox_override("normal", DesignTokens.make_flat(bg, border, 1, 1, 10, 6))
+	btn.add_theme_stylebox_override("hover", DesignTokens.make_flat(hover_bg, border.lightened(0.16), 1, 1, 10, 6))
+	btn.add_theme_stylebox_override("pressed", DesignTokens.make_flat(bg.darkened(0.15), DesignTokens.ACCENT_AMBER, 1, 1, 10, 6))
 
 
 func _make_top_metric(parent: Control, icon_name: String, label_wide: String, label_med: String, val_col: Color) -> Array:
+	var cell := PanelContainer.new()
+	cell.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(6, 2))
+	parent.add_child(cell)
+	_metric_boxes.append(cell)
+
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 4)
-	parent.add_child(hb)
-	_metric_boxes.append(hb)
+	hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	cell.add_child(hb)
+	_metric_hboxes.append(hb)
 
 	var ic := TextureRect.new()
 	ic.texture = IconLibrary.get_icon(icon_name)
-	ic.custom_minimum_size = Vector2(15, 15)
+	ic.custom_minimum_size = Vector2(14, 14)
 	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	ic.modulate = DesignTokens.TEXT_SECONDARY
 	hb.add_child(ic)
 
 	if label_wide != "":
 		var pl := Label.new()
 		pl.text = label_wide
-		pl.add_theme_font_size_override("font_size", 11)
-		pl.add_theme_color_override("font_color", Color(0.58, 0.68, 0.80))
+		DesignTokens.apply_ui(pl, 10, "medium", DesignTokens.TEXT_SECONDARY)
 		hb.add_child(pl)
 		_metric_prefixes.append({"lbl": pl, "wide": label_wide, "med": label_med})
 
 	var vl := Label.new()
-	vl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	vl.add_theme_font_size_override("font_size", 13)
-	vl.add_theme_color_override("font_color", val_col)
+	DesignTokens.apply_mono(vl, 12, true, val_col)
 	hb.add_child(vl)
 	_metric_vals.append(vl)
-	return [hb, vl]
+	return [cell, vl, hb]
 
 
 func _build_ui() -> void:
-	# ==================== FLOATING GLASS TOP RESOURCE BAR (FULL-VIEWPORT RESPONSIVE) ====================
+	# ==================== TOP INSTRUMENT BAR (OPAQUE MATTE GRAPHITE + FILM GRAIN) ====================
 	_top_bar = PanelContainer.new()
+	_top_bar.name = "TopBar"
 	_top_bar.anchor_left = 0.0
 	_top_bar.anchor_right = 1.0
 	_top_bar.anchor_top = 0.0
@@ -333,72 +352,87 @@ func _build_ui() -> void:
 	_top_bar.offset_left = 0
 	_top_bar.offset_top = 0
 	_top_bar.offset_right = 0
-	_top_bar.offset_bottom = 46
+	_top_bar.offset_bottom = 42
 	_top_bar.clip_contents = true
-	_top_bar.add_theme_stylebox_override("panel", _make_compact_style(Color(0.052, 0.070, 0.106, 0.94), Color(0.18, 0.25, 0.36, 0.95), 0, 8.0, 5.0))
+	_top_bar.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(8, 4))
+	DesignTokens.attach_matte_grain(_top_bar, Vector4(0, 0, 0, 1), 0.94)
 	add_child(_top_bar)
 
 	_top_hbox = HBoxContainer.new()
 	_top_hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_top_hbox.add_theme_constant_override("separation", 8)
+	_top_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	_top_hbox.add_theme_constant_override("separation", 6)
 	_top_bar.add_child(_top_hbox)
 	var tb := _top_hbox
 
+	# Left: Flag in crisp 1 px frame + country/nick + compact Co-op button
+	_flag_frame = PanelContainer.new()
+	_flag_frame.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_RECESSED, DesignTokens.BORDER_HOVER, 0, 1, 1, 1))
+	tb.add_child(_flag_frame)
+
 	_flag_btn = TextureButton.new()
-	_flag_btn.custom_minimum_size = Vector2(40, 26)
+	_flag_btn.custom_minimum_size = Vector2(36, 24)
 	_flag_btn.ignore_texture_size = true
 	_flag_btn.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
 	_flag_btn.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_flag_btn.tooltip_text = "Открыть Паспорт государства"
 	_flag_btn.pressed.connect(func():
 		if passport_dlg: passport_dlg.open_for_country(GameBridge.player_country_id, true)
+		AudioSynth.play_click()
 	)
-	tb.add_child(_flag_btn)
+	_flag_frame.add_child(_flag_btn)
 
-	_country_name_lbl = Label.new()
-	_country_name_lbl.add_theme_font_size_override("font_size", 13)
-	_country_name_lbl.add_theme_color_override("font_color", Color(0.98, 0.96, 0.88))
-	_country_name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_country_name_lbl = DesignTokens.make_ellipsis_label("Государство", 13, DesignTokens.TEXT_PRIMARY, false, "semibold")
 	tb.add_child(_country_name_lbl)
+
+	_coop_btn = Button.new()
+	_coop_btn.text = "Страна (1)"
+	_coop_btn.icon = IconLibrary.get_icon("users")
+	_coop_btn.tooltip_text = "Участники совместного управления страной (лидер может отозвать доступ)"
+	_coop_btn.visible = false
+	_coop_btn.custom_minimum_size = Vector2(0, 26)
+	DesignTokens.style_button(_coop_btn, "steel", 7, 2)
+	DesignTokens.apply_mono(_coop_btn, 11, true, Color("#D7E6EC"))
+	_coop_btn.pressed.connect(func():
+		_coop_panel.visible = not _coop_panel.visible
+		if _coop_panel.visible:
+			_refresh_coop_members_panel()
+			DesignTokens.animate_shutter_open(_coop_panel, Vector2(0, -6), 0.12)
+		AudioSynth.play_click()
+	)
+	tb.add_child(_coop_btn)
 
 	tb.add_child(VSeparator.new())
 
-	# 1. Казна (+доход/д)
-	var m_tr := _make_top_metric(tb, "coins", "Казна:", "Казна", Color(0.98, 0.84, 0.30))
+	# Center: Recessed #0F100E instrument cells with monochrome SVG + tabular JetBrains Mono
+	var m_tr := _make_top_metric(tb, "coins", "Казна", "Казна", DesignTokens.ACCENT_AMBER)
 	_treasury_box = m_tr[0]
 	_treasury_lbl = m_tr[1]
 	_income_lbl = Label.new()
-	_income_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-	_income_lbl.add_theme_font_size_override("font_size", 11)
-	_treasury_box.add_child(_income_lbl)
+	DesignTokens.apply_mono(_income_lbl, 11, false, DesignTokens.ACCENT_GREEN)
+	(m_tr[2] as HBoxContainer).add_child(_income_lbl)
 
-	# 2. Население (точное)
-	var m_pop := _make_top_metric(tb, "users", "Нас.:", "Нас.", Color(0.38, 0.92, 0.58))
+	var m_pop := _make_top_metric(tb, "users", "Нас.", "Нас.", DesignTokens.TEXT_PRIMARY)
 	_pop_box = m_pop[0]
 	_pop_lbl = m_pop[1]
 
-	# 3. Рекруты
-	var m_mp := _make_top_metric(tb, "military", "Рекруты:", "Рекр.", Color(0.54, 0.82, 1.0))
+	var m_mp := _make_top_metric(tb, "military", "Рекруты", "Рекр.", DesignTokens.TEXT_PRIMARY)
 	_mp_box = m_mp[0]
 	_mp_lbl = m_mp[1]
 
-	# 4. Стабильность
-	var m_st := _make_top_metric(tb, "stability", "Стаб.:", "Стаб.", Color(0.42, 0.90, 0.84))
+	var m_st := _make_top_metric(tb, "stability", "Стаб.", "Стаб.", DesignTokens.ACCENT_GREEN)
 	_stab_box = m_st[0]
 	_stab_lbl = m_st[1]
 
-	# 5. Политическая власть
-	var m_pp := _make_top_metric(tb, "crown", "Власть:", "Власть", Color(0.96, 0.78, 0.36))
+	var m_pp := _make_top_metric(tb, "crown", "Власть", "Власть", DesignTokens.TEXT_PRIMARY)
 	_pp_box = m_pp[0]
 	_pp_lbl = m_pp[1]
 
-	# 6. Дивизии / Техника
-	var m_ar := _make_top_metric(tb, "shield", "Армия:", "Армия", Color(0.82, 0.88, 0.96))
+	var m_ar := _make_top_metric(tb, "shield", "Армия", "Армия", DesignTokens.TEXT_PRIMARY)
 	_army_box = m_ar[0]
 	_army_lbl = m_ar[1]
 
-	# 7. Активные войны (клик открывает «Анализатор войны»!)
-	var m_wr := _make_top_metric(tb, "lasso", "Войны:", "Войны", Color(0.96, 0.44, 0.40))
+	var m_wr := _make_top_metric(tb, "lasso", "Войны", "Войны", DesignTokens.TEXT_SECONDARY)
 	_wars_box = m_wr[0]
 	_wars_lbl = m_wr[1]
 	_wars_box.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -413,38 +447,33 @@ func _build_ui() -> void:
 					AudioSynth.play_click()
 	)
 
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	tb.add_child(spacer)
-
-	var m_pg := _make_top_metric(tb, "network", "", "", Color(0.48, 0.86, 1.0))
+	var m_pg := _make_top_metric(tb, "network", "", "", DesignTokens.ACCENT_BLUE)
 	_ping_box = m_pg[0]
 	_ping_lbl = m_pg[1]
 	_ping_box.visible = false
 
-	_coop_btn = Button.new()
-	_coop_btn.text = "Страна (1)"
-	_coop_btn.icon = IconLibrary.get_icon("users")
-	_coop_btn.tooltip_text = "Участники совместного управления страной (лидер может отозвать доступ)"
-	_coop_btn.visible = false
-	_coop_btn.custom_minimum_size = Vector2(0, 26)
-	_coop_btn.pressed.connect(func():
-		_coop_panel.visible = not _coop_panel.visible
-		if _coop_panel.visible:
-			_refresh_coop_members_panel()
-		AudioSynth.play_click()
-	)
-	tb.add_child(_coop_btn)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tb.add_child(spacer)
+
+	# Right: Mechanical time switches + recessed mono date + Save & Menu
+	_date_cell = PanelContainer.new()
+	_date_cell.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(7, 3))
+	tb.add_child(_date_cell)
 
 	_date_lbl = Label.new()
-	_date_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_date_lbl.add_theme_font_size_override("font_size", 12)
-	_date_lbl.add_theme_color_override("font_color", Color(0.96, 0.95, 0.86))
-	tb.add_child(_date_lbl)
+	_date_lbl.text = "01.01.2026"
+	DesignTokens.apply_mono(_date_lbl, 12, true, DesignTokens.TEXT_PRIMARY)
+	_date_cell.add_child(_date_lbl)
 
-	var spd_box := HBoxContainer.new()
-	spd_box.add_theme_constant_override("separation", 2)
-	tb.add_child(spd_box)
+	_speed_wrap = PanelContainer.new()
+	_speed_wrap.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_RECESSED, DesignTokens.BORDER_GRID, 1, 1, 2, 2))
+	tb.add_child(_speed_wrap)
+
+	_speed_hbox = HBoxContainer.new()
+	_speed_hbox.add_theme_constant_override("separation", 1)
+	_speed_wrap.add_child(_speed_hbox)
+
 	var speed_labels := ["", "1x", "2x", "3x", "4x", "5x"]
 	for i in range(speed_labels.size()):
 		var sb := Button.new()
@@ -454,59 +483,80 @@ func _build_ui() -> void:
 			sb.tooltip_text = "Пауза (Пробел)"
 		else:
 			sb.text = speed_labels[i]
-		sb.custom_minimum_size = Vector2(26, 26)
-		sb.add_theme_font_size_override("font_size", 11)
+			sb.tooltip_text = "Скорость времени %s" % speed_labels[i]
+		sb.custom_minimum_size = Vector2(25, 24)
+		DesignTokens.style_button(sb, "ghost", 3, 1)
+		DesignTokens.apply_mono(sb, 11, true, DesignTokens.TEXT_SECONDARY)
 		var spd_idx := i
 		sb.pressed.connect(func():
 			GameBridge.set_mp_game_speed(spd_idx)
 			_update_speed_buttons()
 			AudioSynth.play_click()
 		)
-		spd_box.add_child(sb)
+		_speed_hbox.add_child(sb)
 		_speed_btns.append(sb)
-	_update_speed_buttons()
+
+	# Sliding 2 px amber mechanical indicator bar below active speed switch (Node2D anchor avoids PanelContainer stretch)
+	var spd_ind_anchor := Node2D.new()
+	spd_ind_anchor.z_index = 2
+	_speed_wrap.add_child(spd_ind_anchor)
+	_speed_indicator = ColorRect.new()
+	_speed_indicator.color = DesignTokens.ACCENT_AMBER
+	_speed_indicator.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_speed_indicator.size = Vector2(24, 2)
+	_speed_indicator.position = Vector2(2, 24)
+	spd_ind_anchor.add_child(_speed_indicator)
+	call_deferred("_update_speed_buttons")
 
 	_qsave_btn = Button.new()
 	_qsave_btn.icon = IconLibrary.get_icon("save")
 	_qsave_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_qsave_btn.custom_minimum_size = Vector2(28, 26)
+	_qsave_btn.custom_minimum_size = Vector2(28, 28)
 	_qsave_btn.tooltip_text = "Быстрое сохранение партии"
+	DesignTokens.style_button(_qsave_btn, "recessed", 4, 2)
 	_qsave_btn.pressed.connect(func(): _save_game("quicksave"))
 	tb.add_child(_qsave_btn)
 
 	_menu_btn = Button.new()
 	_menu_btn.text = "Меню"
 	_menu_btn.icon = IconLibrary.get_icon("menu")
-	_menu_btn.custom_minimum_size = Vector2(0, 26)
+	_menu_btn.custom_minimum_size = Vector2(0, 28)
+	_menu_btn.tooltip_text = "Выход в главное меню"
+	DesignTokens.style_button(_menu_btn, "recessed", 8, 2)
+	DesignTokens.apply_ui(_menu_btn, 12, "medium", DesignTokens.TEXT_PRIMARY)
 	_menu_btn.pressed.connect(func(): return_to_menu_requested.emit())
 	tb.add_child(_menu_btn)
 
-	# ==================== LEFT COMPACT ICON RAIL + TWEEN SLIDE DRAWER ====================
-	var rail := PanelContainer.new()
-	rail.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
-	rail.offset_left = 10
-	rail.offset_top = 54
-	rail.offset_right = 62
-	rail.offset_bottom = -86
-	add_child(rail)
+	# ==================== LEFT TACTICAL RAIL (VERTICAL SVG SWITCHES + AMBER BAR) ====================
+	_left_rail = PanelContainer.new()
+	_left_rail.name = "LeftSidebar"
+	_left_rail.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
+	_left_rail.offset_left = 0
+	_left_rail.offset_top = 42
+	_left_rail.offset_right = 48
+	_left_rail.offset_bottom = -42
+	_left_rail.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(5, 8))
+	DesignTokens.attach_matte_grain(_left_rail, Vector4(0, 0, 1, 0), 0.94)
+	add_child(_left_rail)
 
 	var rail_vb := VBoxContainer.new()
-	rail_vb.add_theme_constant_override("separation", 8)
-	rail.add_child(rail_vb)
+	rail_vb.add_theme_constant_override("separation", 6)
+	_left_rail.add_child(rail_vb)
 
 	var rail_defs := [
-		["economy", "Экономика, законы и жилые дома", 0],
-		["tech", "Исследования и ядерное оружие", 1],
-		["military", "Армия, техника и мобилизация населения", 2],
+		["economy", "Экономика, законы и строительство", 0],
+		["tech", "Наука, технологии и ядерная программа", 1],
+		["military", "Армия, техника и мобилизация", 2],
 		["diplomacy", "Дипломатия, страны, союзы и колонии", 3],
-		["save", "Сохранения и сетевая игра", 4],
+		["save", "Сохранения и сеть", 4],
 	]
 	for rd in rail_defs:
 		var rb := Button.new()
 		rb.icon = IconLibrary.get_icon(rd[0])
 		rb.tooltip_text = rd[1]
-		rb.custom_minimum_size = Vector2(36, 38)
+		rb.custom_minimum_size = Vector2(36, 36)
 		rb.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		DesignTokens.style_button(rb, "ghost", 4, 4)
 		var tab_i: int = rd[2]
 		rb.pressed.connect(func():
 			_toggle_or_switch_drawer(tab_i)
@@ -516,34 +566,25 @@ func _build_ui() -> void:
 		_rail_btns.append(rb)
 
 	rail_vb.add_child(HSeparator.new())
+
 	var pass_rail_btn := Button.new()
 	pass_rail_btn.icon = IconLibrary.get_icon("passport")
-	pass_rail_btn.tooltip_text = "Паспорт государства"
-	pass_rail_btn.custom_minimum_size = Vector2(36, 38)
+	pass_rail_btn.tooltip_text = "Политика и паспорт государства"
+	pass_rail_btn.custom_minimum_size = Vector2(36, 36)
 	pass_rail_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	DesignTokens.style_button(pass_rail_btn, "ghost", 4, 4)
 	pass_rail_btn.pressed.connect(func():
 		if passport_dlg: passport_dlg.open_for_country(GameBridge.player_country_id, true)
 		AudioSynth.play_click()
 	)
 	rail_vb.add_child(pass_rail_btn)
 
-	var un_rail_btn := Button.new()
-	un_rail_btn.icon = IconLibrary.get_icon("un")
-	un_rail_btn.tooltip_text = "ООН и уставы военных блоков (НАТО / ОДКБ)"
-	un_rail_btn.custom_minimum_size = Vector2(36, 38)
-	un_rail_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	un_rail_btn.pressed.connect(func():
-		if un_charter_dlg != null:
-			un_charter_dlg.open_dialog()
-		AudioSynth.play_click()
-	)
-	rail_vb.add_child(un_rail_btn)
-
 	var war_rail_btn := Button.new()
 	war_rail_btn.icon = IconLibrary.get_icon("war_analyzer")
 	war_rail_btn.tooltip_text = "Анализатор войны"
-	war_rail_btn.custom_minimum_size = Vector2(36, 38)
+	war_rail_btn.custom_minimum_size = Vector2(36, 36)
 	war_rail_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	DesignTokens.style_button(war_rail_btn, "ghost", 4, 4)
 	war_rail_btn.pressed.connect(func():
 		if war_analyzer_dlg != null:
 			war_analyzer_dlg.open_dialog()
@@ -551,41 +592,83 @@ func _build_ui() -> void:
 	)
 	rail_vb.add_child(war_rail_btn)
 
+	var un_rail_btn := Button.new()
+	un_rail_btn.icon = IconLibrary.get_icon("un")
+	un_rail_btn.tooltip_text = "ООН и уставы блоков (НАТО / ОДКБ)"
+	un_rail_btn.custom_minimum_size = Vector2(36, 36)
+	un_rail_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	DesignTokens.style_button(un_rail_btn, "ghost", 4, 4)
+	un_rail_btn.pressed.connect(func():
+		if un_charter_dlg != null:
+			un_charter_dlg.open_dialog()
+		AudioSynth.play_click()
+	)
+	rail_vb.add_child(un_rail_btn)
+
+	# 3 px sliding amber vertical active bar on the left rail (Node2D anchor avoids PanelContainer stretch)
+	var rail_ind_anchor := Node2D.new()
+	rail_ind_anchor.z_index = 2
+	_left_rail.add_child(rail_ind_anchor)
+	_rail_indicator = ColorRect.new()
+	_rail_indicator.color = DesignTokens.ACCENT_AMBER
+	_rail_indicator.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_rail_indicator.size = Vector2(3, 28)
+	_rail_indicator.position = Vector2(0, 12)
+	_rail_indicator.visible = false
+	rail_ind_anchor.add_child(_rail_indicator)
+
+	# ==================== HQ MANAGEMENT DRAWER (REAL GPU FROSTED GLASS + L-TICKS) ====================
 	_drawer_panel = PanelContainer.new()
+	_drawer_panel.name = "HQDrawer"
 	_drawer_panel.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
-	_drawer_panel.offset_left = -_drawer_width - 20.0
-	_drawer_panel.offset_right = -20.0
-	_drawer_panel.offset_top = 54
-	_drawer_panel.offset_bottom = -86
-	_drawer_panel.custom_minimum_size = Vector2(_drawer_width, 460.0)
+	_drawer_panel.offset_left = -_drawer_width - 16.0
+	_drawer_panel.offset_right = -16.0
+	_drawer_panel.offset_top = 48
+	_drawer_panel.offset_bottom = -48
+	_drawer_panel.custom_minimum_size = Vector2(_drawer_width, 420.0)
 	_drawer_panel.visible = false
+	_drawer_panel.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(12, 10))
+	DesignTokens.attach_glass_blur(_drawer_panel, 0.82, 1.85, DesignTokens.BORDER_GRID, true)
+	DesignTokens.attach_corner_ticks(_drawer_panel, DesignTokens.BORDER_HOVER, 10.0, 1.5)
 	add_child(_drawer_panel)
 
 	var drawer_root := VBoxContainer.new()
 	drawer_root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	drawer_root.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	drawer_root.add_theme_constant_override("separation", 6)
+	drawer_root.add_theme_constant_override("separation", 7)
 	_drawer_panel.add_child(drawer_root)
 
+	var dhdr_wrap := PanelContainer.new()
+	dhdr_wrap.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(10, 5))
+	DesignTokens.attach_chamfer_header(dhdr_wrap, DesignTokens.BG_RECESSED, DesignTokens.BORDER_HOVER, 9.0)
+	drawer_root.add_child(dhdr_wrap)
+
 	var dhdr := HBoxContainer.new()
-	drawer_root.add_child(dhdr)
+	dhdr.add_theme_constant_override("separation", 8)
+	dhdr_wrap.add_child(dhdr)
+
 	var dtitle := Label.new()
 	dtitle.text = "ШТАБ УПРАВЛЕНИЯ"
-	dtitle.add_theme_font_size_override("font_size", 12)
-	dtitle.add_theme_color_override("font_color", Color(0.55, 0.78, 1.0))
+	DesignTokens.apply_display(dtitle, 13, true, DesignTokens.ACCENT_AMBER)
 	dtitle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	dhdr.add_child(dtitle)
+
 	var dclose := Button.new()
 	dclose.icon = IconLibrary.get_icon("close")
+	dclose.custom_minimum_size = Vector2(26, 24)
 	dclose.tooltip_text = "Свернуть панель"
+	DesignTokens.style_button(dclose, "ghost", 3, 2)
 	dclose.pressed.connect(func(): _set_drawer_open(false))
 	dhdr.add_child(dclose)
 
 	_drawer_tabs = TabContainer.new()
 	_drawer_tabs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_drawer_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_drawer_tabs.custom_minimum_size = Vector2(430, 460)
-	_drawer_tabs.tab_changed.connect(func(_i): _force_refresh_active_tab())
+	_drawer_tabs.custom_minimum_size = Vector2(420, 380)
+	_drawer_tabs.tab_changed.connect(func(_i):
+		_update_rail_active_indicator()
+		_force_refresh_active_tab()
+	)
 	drawer_root.add_child(_drawer_tabs)
 
 	_build_economy_tab()
@@ -594,124 +677,74 @@ func _build_ui() -> void:
 	_build_diplomacy_tab()
 	_build_saves_net_tab()
 
-	# ==================== FLOATING GLASS BOTTOM TACTICAL BAR (FULL-VIEWPORT RESPONSIVE) ====================
+	# ==================== BOTTOM TACTICAL BAR (COMPACT MODES + STATUS + DOCKED LOG) ====================
 	_bot_bar = PanelContainer.new()
+	_bot_bar.name = "BottomBar"
 	_bot_bar.anchor_left = 0.0
 	_bot_bar.anchor_right = 1.0
 	_bot_bar.anchor_top = 1.0
 	_bot_bar.anchor_bottom = 1.0
 	_bot_bar.offset_left = 0
 	_bot_bar.offset_right = 0
-	_bot_bar.offset_top = -46
+	_bot_bar.offset_top = -42
 	_bot_bar.offset_bottom = 0
 	_bot_bar.clip_contents = true
-	_bot_bar.add_theme_stylebox_override("panel", _make_compact_style(Color(0.052, 0.070, 0.106, 0.94), Color(0.18, 0.25, 0.36, 0.95), 0, 8.0, 5.0))
+	_bot_bar.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(8, 4))
+	DesignTokens.attach_matte_grain(_bot_bar, Vector4(0, 1, 0, 0), 0.94)
 	add_child(_bot_bar)
 
 	_bot_hbox = HBoxContainer.new()
 	_bot_hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bot_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	_bot_hbox.add_theme_constant_override("separation", 5)
 	_bot_bar.add_child(_bot_hbox)
 	var bb := _bot_hbox
 
-	var tools := [
-		["Выбор", "Выбор", "select", "cursor", Color(0.88, 0.92, 0.98)],
-		["Лассо (захват)", "Лассо", "lasso_poly", "lasso", Color(0.98, 0.42, 0.38)],
-		["Стрела удара", "Стрела", "lasso_arrow", "arrow", Color(0.98, 0.76, 0.26)],
-		["Сброс лассо", "Сброс", "clear_lasso", "close", Color(0.72, 0.78, 0.86)],
-		["Такт. ЯО", "Такт.ЯО", "nuke_tac", "nuke", Color(0.98, 0.84, 0.24)],
-		["Страт. МБР", "МБР", "nuke_strat", "nuke", Color(0.98, 0.32, 0.30)],
+	var mode_defs := [
+		["select", "Выбор", "Выбор", "cursor", "Режим выбора (1): ЛКМ по стране — дипломатия, по отряду — выбор, ПКМ — движение"],
+		["army", "Армия", "Армия", "military", "Инструменты армии и ударов (Лассо [2], Стрела [3], Отход, ЯО [5/6])"],
+		["build", "Строительство", "Стройка", "bunker", "Строительство баз, укрепрайонов и инфраструктуры"],
+		["layers", "Слои карты", "Слои", "layers", "Переключение слоёв карты (Политика, Дипломатия, Рельеф, Бункеры)"],
+		["deal", "Обмен землями", "Обмен", "deal", "Конструктор территориальных сделок (области, города, техника, технологии)"],
+		["diplomacy", "Дипломатия", "Дипло", "diplomacy", "Открыть справочник стран и дипломатию"],
 	]
-	for tdef in tools:
-		var b := Button.new()
-		b.text = tdef[0]
-		b.icon = IconLibrary.get_icon(tdef[3])
-		b.add_theme_color_override("font_color", tdef[4])
-		var tcode: String = tdef[2]
-		b.pressed.connect(func():
-			if tcode == "clear_lasso":
-				_hide_lasso_planner(false)
-				GameBridge.submit_command({"action": "clear_lasso"})
-				if map_ctrl:
-					map_ctrl.cancel_draft_lasso()
-					map_ctrl.set_tool_mode("select")
-			elif map_ctrl:
-				_hide_lasso_planner(false)
-				map_ctrl.set_tool_mode(tcode)
+	for md in mode_defs:
+		var mkey: String = str(md[0])
+		var mb := Button.new()
+		mb.text = str(md[1])
+		mb.icon = IconLibrary.get_icon(str(md[3]))
+		mb.tooltip_text = str(md[4])
+		mb.custom_minimum_size = Vector2(0, 28)
+		DesignTokens.style_button(mb, "recessed", 8, 2)
+		DesignTokens.apply_ui(mb, 12, "medium", DesignTokens.TEXT_PRIMARY)
+		mb.pressed.connect(func():
+			_on_bottom_mode_clicked(mkey)
 			AudioSynth.play_click()
 		)
-		bb.add_child(b)
-		_bot_tool_btns.append({"btn": b, "wide": tdef[0], "short": tdef[1]})
+		bb.add_child(mb)
+		_bot_mode_btns[mkey] = mb
+		_bot_tool_btns.append({"btn": mb, "wide": str(md[1]), "short": str(md[2])})
+		if mkey == "deal":
+			_deal_tool_btn = mb
 
 	bb.add_child(VSeparator.new())
 
-	var views := [
-		["Политика", "Полит."],
-		["Дипломатия", "Дипло"],
-		["Рельеф", "Рельеф"],
-		["Бункеры", "Бункеры"],
-	]
-	for i in range(views.size()):
-		var vb := Button.new()
-		vb.text = views[i][0]
-		if i == 0:
-			vb.icon = IconLibrary.get_icon("layers")
-		var vm := i
-		vb.pressed.connect(func():
-			if map_ctrl: map_ctrl.set_map_view_mode(vm)
-			AudioSynth.play_click()
-		)
-		bb.add_child(vb)
-		_bot_tool_btns.append({"btn": vb, "wide": views[i][0], "short": views[i][1]})
-
-	_base_tool_btn = Button.new()
-	_base_tool_btn.text = "Военная база"
-	_base_tool_btn.icon = IconLibrary.get_icon("base")
-	_base_tool_btn.tooltip_text = "Построить военную базу в любой точке своей/союзной территории (320 казны, 35 стали)"
-	_base_tool_btn.add_theme_color_override("font_color", Color(0.46, 0.86, 1.0))
-	_base_tool_btn.pressed.connect(func():
-		_hide_lasso_planner(false)
-		if map_ctrl:
-			map_ctrl.set_tool_mode("build_base")
-		AudioSynth.play_click()
-	)
-	bb.add_child(_base_tool_btn)
-	_bot_tool_btns.append({"btn": _base_tool_btn, "wide": "Военная база", "short": "База"})
-
-	_deal_tool_btn = Button.new()
-	_deal_tool_btn.text = "Обмен землями"
-	_deal_tool_btn.icon = IconLibrary.get_icon("deal")
-	_deal_tool_btn.tooltip_text = "Открыть конструктор территориальных сделок (покупка, продажа и обмен областями, городами, техникой и технологиями)"
-	_deal_tool_btn.add_theme_color_override("font_color", Color(0.98, 0.80, 0.34))
-	_deal_tool_btn.pressed.connect(func():
-		_hide_lasso_planner(false)
-		if territory_deal_dlg != null:
-			territory_deal_dlg.open_deal(0)
-		AudioSynth.play_click()
-	)
-	bb.add_child(_deal_tool_btn)
-	_bot_tool_btns.append({"btn": _deal_tool_btn, "wide": "Обмен землями", "short": "Обмен"})
-
-	# Compact floating region/mode info pill above BottomBar (so long region names never overflow BottomBar!)
-	_hover_pill = PanelContainer.new()
-	_hover_pill.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
-	_hover_pill.offset_left = 10
-	_hover_pill.offset_top = -80
-	_hover_pill.offset_right = 520
-	_hover_pill.offset_bottom = -52
-	_hover_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hover_pill.add_theme_stylebox_override("panel", _make_compact_style(Color(0.052, 0.072, 0.110, 0.88), Color(0.18, 0.26, 0.38, 0.90), 8, 9.0, 3.0))
-	add_child(_hover_pill)
+	# Recessed status/hover readout cleanly integrated inside BottomBar (never clips!)
+	_hover_cell = PanelContainer.new()
+	_hover_cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hover_cell.custom_minimum_size = Vector2(120, 28)
+	_hover_cell.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 3))
+	bb.add_child(_hover_cell)
 
 	var hp_hb := HBoxContainer.new()
-	hp_hb.add_theme_constant_override("separation", 8)
+	hp_hb.add_theme_constant_override("separation", 7)
+	hp_hb.alignment = BoxContainer.ALIGNMENT_CENTER
 	hp_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hover_pill.add_child(hp_hb)
+	_hover_cell.add_child(hp_hb)
 
 	_tool_lbl = Label.new()
-	_tool_lbl.text = "Режим: Выбор"
-	_tool_lbl.add_theme_font_size_override("font_size", 11)
-	_tool_lbl.add_theme_color_override("font_color", Color(0.95, 0.84, 0.36))
+	_tool_lbl.text = "Выбор"
+	DesignTokens.apply_mono(_tool_lbl, 11, true, DesignTokens.ACCENT_AMBER)
 	_tool_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hp_hb.add_child(_tool_lbl)
 
@@ -719,32 +752,245 @@ func _build_ui() -> void:
 	hp_sep.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hp_hb.add_child(hp_sep)
 
-	_hover_lbl = Label.new()
-	_hover_lbl.text = "ЛКМ по стране — дипломатия"
+	_hover_lbl = DesignTokens.make_ellipsis_label("ЛКМ по стране — дипломатия", 11, DesignTokens.TEXT_SECONDARY, true)
 	_hover_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_hover_lbl.clip_text = true
-	_hover_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_hover_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-	_hover_lbl.add_theme_font_size_override("font_size", 11)
-	_hover_lbl.add_theme_color_override("font_color", Color(0.76, 0.86, 0.96))
 	_hover_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hp_hb.add_child(_hover_lbl)
 
-	# ==================== INTERACTIVE FILTERED HQ EVENT FEED ====================
+	# Quiet docked HQ Event Log button integrated into bottom-right HUD frame (NO floating yellow pill!)
+	_ev_dock_btn = Button.new()
+	_ev_dock_btn.name = "EventLogDockButton"
+	_ev_dock_btn.custom_minimum_size = Vector2(110, 28)
+	_ev_dock_btn.tooltip_text = "Открыть или свернуть журнал «Сводка штаба»"
+	DesignTokens.style_button(_ev_dock_btn, "recessed", 7, 2)
+	_ev_dock_btn.pressed.connect(func():
+		_set_event_feed_collapsed(not _ev_collapsed)
+		AudioSynth.play_click()
+	)
+	bb.add_child(_ev_dock_btn)
+
+	var evd_hb := HBoxContainer.new()
+	evd_hb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	evd_hb.offset_left = 7
+	evd_hb.offset_right = -7
+	evd_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	evd_hb.add_theme_constant_override("separation", 5)
+	evd_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ev_dock_btn.add_child(evd_hb)
+
+	var evd_ic := TextureRect.new()
+	evd_ic.texture = IconLibrary.get_icon("log_feed")
+	evd_ic.custom_minimum_size = Vector2(14, 14)
+	evd_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	evd_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	evd_ic.modulate = DesignTokens.TEXT_SECONDARY
+	evd_ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	evd_hb.add_child(evd_ic)
+
+	var evd_txt := Label.new()
+	evd_txt.text = "Сводка"
+	DesignTokens.apply_ui(evd_txt, 11, "medium", DesignTokens.TEXT_PRIMARY)
+	evd_txt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	evd_hb.add_child(evd_txt)
+
+	_ev_dock_dot = ColorRect.new()
+	_ev_dock_dot.color = DesignTokens.ACCENT_AMBER
+	_ev_dock_dot.custom_minimum_size = Vector2(6, 6)
+	_ev_dock_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_ev_dock_dot.visible = false
+	_ev_dock_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	evd_hb.add_child(_ev_dock_dot)
+
+	_ev_dock_count_lbl = Label.new()
+	_ev_dock_count_lbl.text = "0"
+	DesignTokens.apply_mono(_ev_dock_count_lbl, 11, true, DesignTokens.TEXT_SECONDARY)
+	_ev_dock_count_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	evd_hb.add_child(_ev_dock_count_lbl)
+
+	# ==================== CONTEXTUAL SLIDE-UP SUB-BAR ABOVE BOTTOMBAR ====================
+	_ctx_bar = PanelContainer.new()
+	_ctx_bar.name = "ContextualSubBar"
+	_ctx_bar.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
+	_ctx_bar.offset_left = 54
+	_ctx_bar.offset_top = -86
+	_ctx_bar.offset_right = 760
+	_ctx_bar.offset_bottom = -48
+	_ctx_bar.visible = false
+	_ctx_bar.mouse_filter = Control.MOUSE_FILTER_STOP
+	_ctx_bar.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(8, 4))
+	DesignTokens.attach_glass_blur(_ctx_bar, 0.84, 1.6, DesignTokens.BORDER_HOVER, true)
+	add_child(_ctx_bar)
+
+	var ctx_accent := ColorRect.new()
+	ctx_accent.color = DesignTokens.ACCENT_AMBER
+	ctx_accent.custom_minimum_size = Vector2(2, 24)
+	ctx_accent.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	ctx_accent.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	_ctx_hbox = HBoxContainer.new()
+	_ctx_hbox.add_theme_constant_override("separation", 6)
+	_ctx_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	_ctx_bar.add_child(_ctx_hbox)
+	_ctx_hbox.add_child(ctx_accent)
+
+	# Sub-row A: Army operations (appears on "Армия" or unit selection)
+	_ctx_army_row = HBoxContainer.new()
+	_ctx_army_row.add_theme_constant_override("separation", 4)
+	_ctx_army_row.visible = false
+	_ctx_hbox.add_child(_ctx_army_row)
+
+	var army_tools := [
+		["Лассо (захват)", "lasso_poly", "lasso", "amber", "Обвести зону врага (2)"],
+		["Стрела удара", "lasso_arrow", "arrow", "normal", "Направление прорыва (3)"],
+		["Сброс лассо", "clear_lasso", "close", "normal", "Очистить план наступления"],
+		["Отход / На базу", "retreat_base", "retreat", "steel", "Отвести выделенные дивизии в ближайшую базу"],
+		["Такт. ЯО", "nuke_tac", "nuke", "danger", "Тактический ядерный удар (5)"],
+		["Страт. МБР", "nuke_strat", "nuke", "danger", "Стратегическая МБР (6)"],
+	]
+	for at in army_tools:
+		var ab := Button.new()
+		ab.text = str(at[0])
+		ab.icon = IconLibrary.get_icon(str(at[2]))
+		ab.tooltip_text = str(at[4])
+		ab.custom_minimum_size = Vector2(0, 26)
+		DesignTokens.style_button(ab, str(at[3]), 7, 2)
+		DesignTokens.apply_ui(ab, 11, "medium", DesignTokens.TEXT_PRIMARY)
+		var acode: String = str(at[1])
+		ab.pressed.connect(func():
+			if acode == "clear_lasso":
+				_hide_lasso_planner(false)
+				GameBridge.submit_command({"action": "clear_lasso"})
+				if map_ctrl:
+					map_ctrl.cancel_draft_lasso()
+					map_ctrl.set_tool_mode("select")
+			elif acode == "retreat_base":
+				_on_send_selected_to_nearest_base()
+			elif map_ctrl:
+				_hide_lasso_planner(false)
+				map_ctrl.set_tool_mode(acode)
+			AudioSynth.play_click()
+		)
+		_ctx_army_row.add_child(ab)
+
+	_ctx_sel_hint_lbl = Label.new()
+	_ctx_sel_hint_lbl.text = ""
+	DesignTokens.apply_mono(_ctx_sel_hint_lbl, 10, true, DesignTokens.ACCENT_AMBER)
+	_ctx_army_row.add_child(_ctx_sel_hint_lbl)
+
+	# Sub-row B: Construction shortcuts
+	_ctx_build_row = HBoxContainer.new()
+	_ctx_build_row.add_theme_constant_override("separation", 4)
+	_ctx_build_row.visible = false
+	_ctx_hbox.add_child(_ctx_build_row)
+
+	_base_tool_btn = Button.new()
+	_base_tool_btn.text = "Военная база"
+	_base_tool_btn.icon = IconLibrary.get_icon("base")
+	_base_tool_btn.tooltip_text = "Построить военную базу на карте (320 казны, 35 стали)"
+	_base_tool_btn.custom_minimum_size = Vector2(0, 26)
+	DesignTokens.style_button(_base_tool_btn, "steel", 7, 2)
+	DesignTokens.apply_ui(_base_tool_btn, 11, "medium", Color("#D7E6EC"))
+	_base_tool_btn.pressed.connect(func():
+		_hide_lasso_planner(false)
+		if map_ctrl:
+			map_ctrl.set_tool_mode("build_base")
+		AudioSynth.play_click()
+	)
+	_ctx_build_row.add_child(_base_tool_btn)
+
+	var quick_builds := [
+		["Бункер", "bunker", "bunker", "Заложить Бункер / ДОТ в выбранном регионе"],
+		["ПВО / ПРО", "aa_battery", "radar", "Заложить ПВО / ПРО в выбранном регионе"],
+		["Гражд. завод", "civ_factory", "factory", "Заложить гражданский завод в выбранном регионе"],
+		["Воен. завод", "mil_factory", "military", "Заложить военный завод в выбранном регионе"],
+		["Жилые дома", "housing", "housing", "Заложить жилые дома в выбранном регионе"],
+		["Инфраструктура", "infrastructure", "economy", "Улучшить инфраструктуру выбранного региона"],
+	]
+	for qb in quick_builds:
+		var qbtn := Button.new()
+		qbtn.text = str(qb[0])
+		qbtn.icon = IconLibrary.get_icon(str(qb[2]))
+		qbtn.tooltip_text = str(qb[3])
+		qbtn.custom_minimum_size = Vector2(0, 26)
+		DesignTokens.style_button(qbtn, "normal", 7, 2)
+		DesignTokens.apply_ui(qbtn, 11, "medium", DesignTokens.TEXT_PRIMARY)
+		var bkey: String = str(qb[1])
+		qbtn.pressed.connect(func():
+			_sync_country_regions(false)
+			var rid := _get_selected_eco_region_id()
+			if rid > 0:
+				GameBridge.submit_command({"action": "build", "region_id": rid, "building": bkey, "count": 1})
+				_eco_queue_sig = ""
+				_refresh_construction_queue()
+				_show_toast("Поставлено в очередь строительства: %s" % str(qb[0]), false)
+				AudioSynth.play_click()
+		)
+		_ctx_build_row.add_child(qbtn)
+
+	var open_eco_btn := Button.new()
+	open_eco_btn.text = "Все объекты"
+	open_eco_btn.icon = IconLibrary.get_icon("economy")
+	open_eco_btn.custom_minimum_size = Vector2(0, 26)
+	DesignTokens.style_button(open_eco_btn, "amber", 7, 2)
+	DesignTokens.apply_ui(open_eco_btn, 11, "medium", DesignTokens.TEXT_BRIGHT)
+	open_eco_btn.pressed.connect(func():
+		_drawer_tabs.current_tab = 0
+		_set_drawer_open(true)
+		_force_refresh_active_tab()
+		AudioSynth.play_click()
+	)
+	_ctx_build_row.add_child(open_eco_btn)
+
+	# Sub-row C: Map Layers
+	_ctx_layers_row = HBoxContainer.new()
+	_ctx_layers_row.add_theme_constant_override("separation", 4)
+	_ctx_layers_row.visible = false
+	_ctx_hbox.add_child(_ctx_layers_row)
+
+	var layer_names := [
+		["Политическая", "globe"],
+		["Дипломатия", "diplomacy"],
+		["Рельеф", "layers"],
+		["Бункеры и ПВО", "bunker"],
+	]
+	for i in range(layer_names.size()):
+		var lb := Button.new()
+		lb.text = str(layer_names[i][0])
+		lb.icon = IconLibrary.get_icon(str(layer_names[i][1]))
+		lb.custom_minimum_size = Vector2(0, 26)
+		DesignTokens.style_button(lb, "amber" if i == 0 else "normal", 8, 2)
+		DesignTokens.apply_ui(lb, 11, "medium", DesignTokens.TEXT_PRIMARY)
+		var vm := i
+		lb.pressed.connect(func():
+			_active_map_view = vm
+			_update_layer_button_styles()
+			if map_ctrl: map_ctrl.set_map_view_mode(vm)
+			AudioSynth.play_click()
+		)
+		_ctx_layers_row.add_child(lb)
+		_ctx_layer_btns.append(lb)
+
+	_update_bottom_mode_styles()
+
+	# ==================== SLIDE-UP GROUPED HQ EVENT LOG (STARTS COLLAPSED) ====================
 	_ev_panel = PanelContainer.new()
+	_ev_panel.name = "EventLogPanel"
 	_ev_panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
-	_ev_panel.offset_left = -480
-	_ev_panel.offset_top = -256
-	_ev_panel.offset_right = -16
-	_ev_panel.offset_bottom = -52
+	_ev_panel.offset_left = -460
+	_ev_panel.offset_top = -310
+	_ev_panel.offset_right = -10
+	_ev_panel.offset_bottom = -48
+	_ev_panel.visible = false
 	_ev_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	_ev_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.055, 0.074, 0.112, 0.92), Color(0.20, 0.28, 0.42, 0.95), 10))
+	_ev_panel.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(10, 8))
+	DesignTokens.attach_glass_blur(_ev_panel, 0.84, 1.85, DesignTokens.BORDER_GRID, true)
+	DesignTokens.attach_corner_ticks(_ev_panel, DesignTokens.BORDER_HOVER, 8.0, 1.5)
 	add_child(_ev_panel)
 
 	var ev_vb := VBoxContainer.new()
 	ev_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	ev_vb.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	ev_vb.add_theme_constant_override("separation", 5)
+	ev_vb.add_theme_constant_override("separation", 6)
 	_ev_panel.add_child(ev_vb)
 
 	var ev_hdr_row := HBoxContainer.new()
@@ -752,46 +998,58 @@ func _build_ui() -> void:
 	ev_vb.add_child(ev_hdr_row)
 
 	var ev_hdr := Label.new()
-	ev_hdr.text = "СВОДКА"
-	ev_hdr.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	ev_hdr.add_theme_font_size_override("font_size", 11)
-	ev_hdr.add_theme_color_override("font_color", Color(0.54, 0.80, 1.0))
+	ev_hdr.text = "СВОДКА ШТАБА"
+	DesignTokens.apply_display(ev_hdr, 12, true, DesignTokens.ACCENT_AMBER)
+	ev_hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	ev_hdr_row.add_child(ev_hdr)
 
-	var filter_defs := [
-		["important", "Важное"],
-		["wars", "Войны"],
-		["diplomacy", "Дипломатия"],
-		["all", "Все"],
-	]
-	for fd in filter_defs:
-		var fk: String = str(fd[0])
-		var fb := Button.new()
-		fb.text = str(fd[1])
-		fb.add_theme_font_size_override("font_size", 10)
-		fb.custom_minimum_size = Vector2(0, 24)
-		fb.pressed.connect(func():
-			_set_event_filter(fk)
-			AudioSynth.play_click()
-		)
-		ev_hdr_row.add_child(fb)
-		_ev_filter_btns[fk] = fb
-
-	var ev_sp := Control.new()
-	ev_sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ev_hdr_row.add_child(ev_sp)
+	var ev_read_btn := Button.new()
+	ev_read_btn.text = "Прочитать всё"
+	ev_read_btn.icon = IconLibrary.get_icon("check_all")
+	ev_read_btn.custom_minimum_size = Vector2(0, 24)
+	DesignTokens.style_button(ev_read_btn, "recessed", 6, 2)
+	DesignTokens.apply_ui(ev_read_btn, 10, "medium", DesignTokens.TEXT_PRIMARY)
+	ev_read_btn.pressed.connect(func():
+		_mark_all_events_read()
+		AudioSynth.play_click()
+	)
+	ev_hdr_row.add_child(ev_read_btn)
 
 	var ev_fold_btn := Button.new()
-	ev_fold_btn.text = "Свернуть"
-	ev_fold_btn.add_theme_font_size_override("font_size", 10)
-	ev_fold_btn.custom_minimum_size = Vector2(0, 24)
-	ev_fold_btn.tooltip_text = "Свернуть сводку штаба в компактную плашку"
-	_style_compact_btn(ev_fold_btn, Color(0.09, 0.12, 0.18, 0.94), Color(0.14, 0.19, 0.28, 1.0), Color(0.24, 0.34, 0.48, 0.9))
+	ev_fold_btn.icon = IconLibrary.get_icon("collapse")
+	ev_fold_btn.custom_minimum_size = Vector2(24, 24)
+	ev_fold_btn.tooltip_text = "Свернуть журнал сводки"
+	DesignTokens.style_button(ev_fold_btn, "ghost", 3, 2)
 	ev_fold_btn.pressed.connect(func():
 		_set_event_feed_collapsed(true)
 		AudioSynth.play_click()
 	)
 	ev_hdr_row.add_child(ev_fold_btn)
+
+	# Event Log Tabs: Все | Война | Экономика | Дипломатия
+	var ev_tabs_row := HBoxContainer.new()
+	ev_tabs_row.add_theme_constant_override("separation", 4)
+	ev_vb.add_child(ev_tabs_row)
+
+	var filter_defs := [
+		["all", "Все"],
+		["wars", "Война"],
+		["economy", "Экономика"],
+		["diplomacy", "Дипломатия"],
+	]
+	for fd in filter_defs:
+		var fk: String = str(fd[0])
+		var fb := Button.new()
+		fb.text = str(fd[1])
+		fb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		fb.custom_minimum_size = Vector2(0, 24)
+		DesignTokens.apply_ui(fb, 11, "medium", DesignTokens.TEXT_PRIMARY)
+		fb.pressed.connect(func():
+			_set_event_filter(fk)
+			AudioSynth.play_click()
+		)
+		ev_tabs_row.add_child(fb)
+		_ev_filter_btns[fk] = fb
 
 	var ev_scroll := ScrollContainer.new()
 	ev_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -805,42 +1063,26 @@ func _build_ui() -> void:
 	ev_scroll.add_child(_ev_list_box)
 
 	_ev_empty_lbl = Label.new()
-	_ev_empty_lbl.text = "Важных событий пока нет. Здесь отображаются события вашей страны, союзников и границ."
+	_ev_empty_lbl.text = "Записей в выбранной категории пока нет."
 	_ev_empty_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_ev_empty_lbl.add_theme_font_size_override("font_size", 11)
-	_ev_empty_lbl.add_theme_color_override("font_color", Color(0.56, 0.66, 0.78))
+	DesignTokens.apply_ui(_ev_empty_lbl, 11, "regular", DesignTokens.TEXT_SECONDARY)
 	_ev_list_box.add_child(_ev_empty_lbl)
 
-	# Compact collapsed pill strictly in bottom-right corner above BottomBar
-	_ev_collapsed_btn = Button.new()
-	_ev_collapsed_btn.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
-	_ev_collapsed_btn.offset_left = -212
-	_ev_collapsed_btn.offset_top = -86
-	_ev_collapsed_btn.offset_right = -16
-	_ev_collapsed_btn.offset_bottom = -52
-	_ev_collapsed_btn.text = "Сводка штаба"
-	_ev_collapsed_btn.icon = IconLibrary.get_icon("layers")
-	_ev_collapsed_btn.add_theme_font_size_override("font_size", 11)
-	_ev_collapsed_btn.visible = false
-	_ev_collapsed_btn.mouse_filter = Control.MOUSE_FILTER_STOP
-	_ev_collapsed_btn.pressed.connect(func():
-		_set_event_feed_collapsed(false)
-		AudioSynth.play_click()
-	)
-	add_child(_ev_collapsed_btn)
 	_update_event_filter_styles()
 	_update_collapsed_pill_visual()
 
 	# ==================== CORPS STACK / AIRBASE WING INSPECTOR POPUP ====================
 	_stack_panel = PanelContainer.new()
 	_stack_panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
-	_stack_panel.offset_left = 72
-	_stack_panel.offset_top = -342
-	_stack_panel.offset_right = 412
-	_stack_panel.offset_bottom = -86
+	_stack_panel.offset_left = 54
+	_stack_panel.offset_top = -346
+	_stack_panel.offset_right = 354
+	_stack_panel.offset_bottom = -92
 	_stack_panel.visible = false
 	_stack_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	_stack_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.055, 0.075, 0.115, 0.96), Color(0.26, 0.42, 0.64, 0.96), 10))
+	_stack_panel.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(10, 8))
+	DesignTokens.attach_glass_blur(_stack_panel, 0.84, 1.8, DesignTokens.BORDER_HOVER, true)
+	DesignTokens.attach_corner_ticks(_stack_panel, DesignTokens.ACCENT_AMBER, 8.0, 1.5)
 	add_child(_stack_panel)
 
 	var st_vb := VBoxContainer.new()
@@ -856,16 +1098,14 @@ func _build_ui() -> void:
 	_stack_title_lbl = Label.new()
 	_stack_title_lbl.text = "КОРПУС"
 	_stack_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_stack_title_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_stack_title_lbl.add_theme_font_size_override("font_size", 11)
-	_stack_title_lbl.add_theme_color_override("font_color", Color(0.98, 0.86, 0.36))
+	DesignTokens.apply_display(_stack_title_lbl, 12, true, DesignTokens.ACCENT_AMBER)
 	st_hdr.add_child(_stack_title_lbl)
 
 	var st_all_btn := Button.new()
 	st_all_btn.text = "Все"
 	st_all_btn.tooltip_text = "Выделить все соединения в этом стеке"
-	st_all_btn.add_theme_font_size_override("font_size", 10)
-	_style_compact_btn(st_all_btn, Color(0.10, 0.24, 0.38, 0.95), Color(0.14, 0.34, 0.54, 1.0), Color(0.30, 0.58, 0.86, 1.0), 6.0, 2.0)
+	DesignTokens.style_button(st_all_btn, "amber", 6, 2)
+	DesignTokens.apply_ui(st_all_btn, 10, "semibold", DesignTokens.TEXT_BRIGHT)
 	st_all_btn.pressed.connect(func():
 		if map_ctrl != null and not _stack_cur_units.is_empty():
 			var all_ids: Array[int] = []
@@ -879,13 +1119,13 @@ func _build_ui() -> void:
 	var st_close := Button.new()
 	st_close.icon = IconLibrary.get_icon("close")
 	st_close.custom_minimum_size = Vector2(24, 24)
+	DesignTokens.style_button(st_close, "ghost", 2, 2)
 	st_close.pressed.connect(func(): _stack_panel.visible = false)
 	st_hdr.add_child(st_close)
 
 	_stack_hint_lbl = Label.new()
 	_stack_hint_lbl.text = "ПКМ по карте — переместить выделенные войска"
-	_stack_hint_lbl.add_theme_font_size_override("font_size", 10)
-	_stack_hint_lbl.add_theme_color_override("font_color", Color(0.60, 0.74, 0.88))
+	DesignTokens.apply_ui(_stack_hint_lbl, 10, "regular", DesignTokens.TEXT_SECONDARY)
 	st_vb.add_child(_stack_hint_lbl)
 
 	var st_scroll := ScrollContainer.new()
@@ -899,16 +1139,18 @@ func _build_ui() -> void:
 	_stack_list_box.add_theme_constant_override("separation", 4)
 	st_scroll.add_child(_stack_list_box)
 
-	# ==================== OWN CITY / REGION CARD (CLEAN BUILDING SLOTS) ====================
+	# ==================== OWN CITY / REGION CARD (FROSTED GLASS + RECESSED SLOTS) ====================
 	_city_card_panel = PanelContainer.new()
 	_city_card_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	_city_card_panel.offset_left = -396
-	_city_card_panel.offset_right = -12
-	_city_card_panel.offset_top = 64
-	_city_card_panel.offset_bottom = 424
+	_city_card_panel.offset_left = -384
+	_city_card_panel.offset_right = -10
+	_city_card_panel.offset_top = 50
+	_city_card_panel.offset_bottom = 410
 	_city_card_panel.visible = false
 	_city_card_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	_city_card_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.054, 0.074, 0.112, 0.96), Color(0.22, 0.34, 0.50, 0.96), 12))
+	_city_card_panel.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(12, 10))
+	DesignTokens.attach_glass_blur(_city_card_panel, 0.84, 1.85, DesignTokens.BORDER_GRID, true)
+	DesignTokens.attach_corner_ticks(_city_card_panel, DesignTokens.BORDER_HOVER, 9.0, 1.5)
 	add_child(_city_card_panel)
 
 	var cc_vb := VBoxContainer.new()
@@ -923,9 +1165,10 @@ func _build_ui() -> void:
 
 	var cc_ic := TextureRect.new()
 	cc_ic.texture = IconLibrary.get_icon("city")
-	cc_ic.custom_minimum_size = Vector2(20, 20)
+	cc_ic.custom_minimum_size = Vector2(18, 18)
 	cc_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	cc_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	cc_ic.modulate = DesignTokens.ACCENT_AMBER
 	cc_hdr.add_child(cc_ic)
 
 	var cc_titles := VBoxContainer.new()
@@ -933,34 +1176,27 @@ func _build_ui() -> void:
 	cc_titles.add_theme_constant_override("separation", 1)
 	cc_hdr.add_child(cc_titles)
 
-	_city_card_title_lbl = Label.new()
-	_city_card_title_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_city_card_title_lbl.add_theme_font_size_override("font_size", 14)
-	_city_card_title_lbl.add_theme_color_override("font_color", Color(0.98, 0.96, 0.86))
+	_city_card_title_lbl = DesignTokens.make_ellipsis_label("Город", 14, DesignTokens.TEXT_PRIMARY)
+	DesignTokens.apply_display(_city_card_title_lbl, 14, true, DesignTokens.TEXT_PRIMARY)
 	cc_titles.add_child(_city_card_title_lbl)
 
-	_city_card_sub_lbl = Label.new()
-	_city_card_sub_lbl.add_theme_font_size_override("font_size", 10)
-	_city_card_sub_lbl.add_theme_color_override("font_color", Color(0.60, 0.72, 0.86))
+	_city_card_sub_lbl = DesignTokens.make_ellipsis_label("", 10, DesignTokens.TEXT_SECONDARY)
 	cc_titles.add_child(_city_card_sub_lbl)
 
 	var cc_close := Button.new()
 	cc_close.icon = IconLibrary.get_icon("close")
-	cc_close.custom_minimum_size = Vector2(26, 26)
+	cc_close.custom_minimum_size = Vector2(24, 24)
+	DesignTokens.style_button(cc_close, "ghost", 2, 2)
 	cc_close.pressed.connect(func(): _city_card_panel.visible = false)
 	cc_hdr.add_child(cc_close)
 
 	_city_card_pop_lbl = Label.new()
-	_city_card_pop_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-	_city_card_pop_lbl.add_theme_font_size_override("font_size", 11)
-	_city_card_pop_lbl.add_theme_color_override("font_color", Color(0.42, 0.92, 0.62))
+	DesignTokens.apply_mono(_city_card_pop_lbl, 11, false, DesignTokens.ACCENT_GREEN)
 	cc_vb.add_child(_city_card_pop_lbl)
 
 	var slots_cap := Label.new()
 	slots_cap.text = "ПОСТРОЕННЫЕ ОБЪЕКТЫ И УКРЕПЛЕНИЯ"
-	slots_cap.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	slots_cap.add_theme_font_size_override("font_size", 10)
-	slots_cap.add_theme_color_override("font_color", Color(0.56, 0.78, 0.98))
+	DesignTokens.apply_display(slots_cap, 10, true, DesignTokens.TEXT_SECONDARY)
 	cc_vb.add_child(slots_cap)
 
 	_city_card_slots_grid = GridContainer.new()
@@ -979,8 +1215,8 @@ func _build_ui() -> void:
 	cc_build_btn.text = "Строить здесь"
 	cc_build_btn.icon = IconLibrary.get_icon("factory")
 	cc_build_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cc_build_btn.add_theme_font_size_override("font_size", 11)
-	_style_compact_btn(cc_build_btn, Color(0.10, 0.30, 0.22, 0.95), Color(0.14, 0.42, 0.30, 1.0), Color(0.24, 0.74, 0.48, 1.0), 8.0, 4.0)
+	DesignTokens.style_button(cc_build_btn, "sage", 8, 5)
+	DesignTokens.apply_ui(cc_build_btn, 11, "semibold", Color("#DCE8DC"))
 	cc_build_btn.pressed.connect(func():
 		var idx := _eco_region_ids.find(_city_card_rid)
 		if idx >= 0 and _eco_region_opt != null:
@@ -996,8 +1232,8 @@ func _build_ui() -> void:
 	cc_spawn_btn.text = "Спавн войск"
 	cc_spawn_btn.icon = IconLibrary.get_icon("military")
 	cc_spawn_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cc_spawn_btn.add_theme_font_size_override("font_size", 11)
-	_style_compact_btn(cc_spawn_btn, Color(0.10, 0.22, 0.36, 0.95), Color(0.14, 0.32, 0.50, 1.0), Color(0.28, 0.56, 0.84, 1.0), 8.0, 4.0)
+	DesignTokens.style_button(cc_spawn_btn, "amber", 8, 5)
+	DesignTokens.apply_ui(cc_spawn_btn, 11, "semibold", DesignTokens.TEXT_BRIGHT)
 	cc_spawn_btn.pressed.connect(func():
 		var sidx := _mil_spawn_ids.find(_city_card_rid)
 		if sidx >= 0 and _mil_spawn_opt != null:
@@ -1015,13 +1251,15 @@ func _build_ui() -> void:
 	_lasso_panel.anchor_right = 0.5
 	_lasso_panel.anchor_top = 1.0
 	_lasso_panel.anchor_bottom = 1.0
-	_lasso_panel.offset_left = -245
-	_lasso_panel.offset_right = 245
-	_lasso_panel.offset_top = -196
-	_lasso_panel.offset_bottom = -64
+	_lasso_panel.offset_left = -240
+	_lasso_panel.offset_right = 240
+	_lasso_panel.offset_top = -226
+	_lasso_panel.offset_bottom = -92
 	_lasso_panel.visible = false
 	_lasso_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	_lasso_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.058, 0.076, 0.118, 0.97), Color(0.88, 0.56, 0.22, 0.96), 10))
+	_lasso_panel.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(12, 9))
+	DesignTokens.attach_glass_blur(_lasso_panel, 0.86, 1.85, DesignTokens.ACCENT_AMBER, true)
+	DesignTokens.attach_corner_ticks(_lasso_panel, DesignTokens.ACCENT_AMBER, 9.0, 1.5)
 	add_child(_lasso_panel)
 
 	var lp_vb := VBoxContainer.new()
@@ -1035,29 +1273,25 @@ func _build_ui() -> void:
 
 	var lp_ic := TextureRect.new()
 	lp_ic.texture = IconLibrary.get_icon("lasso")
-	lp_ic.custom_minimum_size = Vector2(16, 16)
+	lp_ic.custom_minimum_size = Vector2(15, 15)
 	lp_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	lp_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	lp_ic.modulate = DesignTokens.ACCENT_AMBER
 	lp_hdr.add_child(lp_ic)
 
 	var lp_title := Label.new()
-	lp_title.text = "ПЛАН НАСТУПЛЕНИЯ (ЛАССО)"
-	lp_title.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	lp_title.add_theme_font_size_override("font_size", 11)
-	lp_title.add_theme_color_override("font_color", Color(0.98, 0.80, 0.32))
+	lp_title.text = "ПЛАН НАСТУПЛЕНИЯ"
+	DesignTokens.apply_display(lp_title, 12, true, DesignTokens.ACCENT_AMBER)
 	lp_hdr.add_child(lp_title)
 
-	_lasso_target_lbl = Label.new()
+	_lasso_target_lbl = DesignTokens.make_ellipsis_label("", 11, DesignTokens.ACCENT_RED, false, "semibold")
 	_lasso_target_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_lasso_target_lbl.clip_text = true
-	_lasso_target_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_lasso_target_lbl.add_theme_font_size_override("font_size", 11)
-	_lasso_target_lbl.add_theme_color_override("font_color", Color(0.96, 0.56, 0.50))
 	lp_hdr.add_child(_lasso_target_lbl)
 
 	var lp_close := Button.new()
 	lp_close.icon = IconLibrary.get_icon("close")
 	lp_close.custom_minimum_size = Vector2(24, 24)
+	DesignTokens.style_button(lp_close, "ghost", 2, 2)
 	lp_close.pressed.connect(func():
 		_hide_lasso_planner(true)
 		AudioSynth.play_click()
@@ -1071,20 +1305,16 @@ func _build_ui() -> void:
 	_lasso_avail_lbl = Label.new()
 	_lasso_avail_lbl.text = "Доступно рядом: 0 див."
 	_lasso_avail_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_lasso_avail_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-	_lasso_avail_lbl.add_theme_font_size_override("font_size", 11)
-	_lasso_avail_lbl.add_theme_color_override("font_color", Color(0.68, 0.84, 0.98))
+	DesignTokens.apply_mono(_lasso_avail_lbl, 11, false, DesignTokens.TEXT_SECONDARY)
 	lp_stat_row.add_child(_lasso_avail_lbl)
 
 	_lasso_chosen_lbl = Label.new()
 	_lasso_chosen_lbl.text = "Отправить: 0 див."
-	_lasso_chosen_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_lasso_chosen_lbl.add_theme_font_size_override("font_size", 11)
-	_lasso_chosen_lbl.add_theme_color_override("font_color", Color(0.98, 0.90, 0.44))
+	DesignTokens.apply_mono(_lasso_chosen_lbl, 11, true, DesignTokens.ACCENT_AMBER)
 	lp_stat_row.add_child(_lasso_chosen_lbl)
 
 	var lp_ctl_row := HBoxContainer.new()
-	lp_ctl_row.add_theme_constant_override("separation", 6)
+	lp_ctl_row.add_theme_constant_override("separation", 5)
 	lp_vb.add_child(lp_ctl_row)
 
 	_lasso_slider = HSlider.new()
@@ -1099,10 +1329,9 @@ func _build_ui() -> void:
 	for pct_def in [[0.25, "25%"], [0.50, "50%"], [1.00, "100%"]]:
 		var pb := Button.new()
 		pb.text = str(pct_def[1])
-		pb.custom_minimum_size = Vector2(44, 24)
-		pb.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-		pb.add_theme_font_size_override("font_size", 10)
-		_style_compact_btn(pb, Color(0.10, 0.16, 0.26, 0.96), Color(0.16, 0.25, 0.40, 1.0), Color(0.32, 0.50, 0.76, 0.95), 5.0, 2.0)
+		pb.custom_minimum_size = Vector2(42, 24)
+		DesignTokens.style_button(pb, "recessed", 4, 2)
+		DesignTokens.apply_mono(pb, 10, true, DesignTokens.TEXT_PRIMARY)
 		var frac: float = float(pct_def[0])
 		pb.pressed.connect(func():
 			_set_lasso_force_fraction(frac)
@@ -1115,20 +1344,19 @@ func _build_ui() -> void:
 	lp_vb.add_child(lp_btns)
 
 	_lasso_launch_btn = Button.new()
-	_lasso_launch_btn.text = "Начать наступление"
+	_lasso_launch_btn.text = "НАЧАТЬ НАСТУПЛЕНИЕ"
 	_lasso_launch_btn.icon = IconLibrary.get_icon("military")
 	_lasso_launch_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_lasso_launch_btn.custom_minimum_size = Vector2(0, 30)
+	_lasso_launch_btn.custom_minimum_size = Vector2(0, 32)
+	DesignTokens.style_chamfer_cta(_lasso_launch_btn, "danger", 8.0, 12, 4)
 	_lasso_launch_btn.add_theme_font_size_override("font_size", 12)
-	_style_compact_btn(_lasso_launch_btn, Color(0.46, 0.14, 0.14, 0.97), Color(0.60, 0.18, 0.18, 1.0), Color(0.94, 0.36, 0.30, 1.0), 10.0, 4.0)
 	_lasso_launch_btn.pressed.connect(_on_lasso_launch_pressed)
 	lp_btns.add_child(_lasso_launch_btn)
 
 	var lp_cancel := Button.new()
 	lp_cancel.text = "Отмена"
-	lp_cancel.custom_minimum_size = Vector2(92, 30)
-	lp_cancel.add_theme_font_size_override("font_size", 11)
-	_style_compact_btn(lp_cancel, Color(0.10, 0.13, 0.20, 0.95), Color(0.16, 0.20, 0.30, 1.0), Color(0.28, 0.36, 0.48, 0.95), 8.0, 4.0)
+	lp_cancel.custom_minimum_size = Vector2(88, 32)
+	DesignTokens.style_button(lp_cancel, "normal", 8, 4)
 	lp_cancel.pressed.connect(func():
 		_hide_lasso_planner(true)
 		AudioSynth.play_click()
@@ -1141,13 +1369,15 @@ func _build_ui() -> void:
 	_sel_bar_panel.anchor_right = 0.5
 	_sel_bar_panel.anchor_top = 1.0
 	_sel_bar_panel.anchor_bottom = 1.0
-	_sel_bar_panel.offset_left = -306
-	_sel_bar_panel.offset_right = 306
-	_sel_bar_panel.offset_top = -132
-	_sel_bar_panel.offset_bottom = -64
+	_sel_bar_panel.offset_left = -275
+	_sel_bar_panel.offset_right = 275
+	_sel_bar_panel.offset_top = -156
+	_sel_bar_panel.offset_bottom = -92
 	_sel_bar_panel.visible = false
 	_sel_bar_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	_sel_bar_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.054, 0.078, 0.120, 0.96), Color(0.26, 0.48, 0.76, 0.96), 10))
+	_sel_bar_panel.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(10, 7))
+	DesignTokens.attach_glass_blur(_sel_bar_panel, 0.85, 1.75, DesignTokens.BORDER_HOVER, true)
+	DesignTokens.attach_corner_ticks(_sel_bar_panel, DesignTokens.ACCENT_AMBER, 7.0, 1.5)
 	add_child(_sel_bar_panel)
 
 	var sb_vb := VBoxContainer.new()
@@ -1161,49 +1391,39 @@ func _build_ui() -> void:
 
 	var sb_ic := TextureRect.new()
 	sb_ic.texture = IconLibrary.get_icon("shield")
-	sb_ic.custom_minimum_size = Vector2(16, 16)
+	sb_ic.custom_minimum_size = Vector2(15, 15)
 	sb_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	sb_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	sb_ic.modulate = DesignTokens.ACCENT_AMBER
 	sb_top.add_child(sb_ic)
 
 	_sel_title_lbl = Label.new()
 	_sel_title_lbl.text = "ВЫДЕЛЕНО: 0 див."
-	_sel_title_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_sel_title_lbl.add_theme_font_size_override("font_size", 11)
-	_sel_title_lbl.add_theme_color_override("font_color", Color(0.98, 0.88, 0.36))
+	DesignTokens.apply_mono(_sel_title_lbl, 11, true, DesignTokens.ACCENT_AMBER)
 	sb_top.add_child(_sel_title_lbl)
 
-	_sel_branches_lbl = Label.new()
+	_sel_branches_lbl = DesignTokens.make_ellipsis_label("", 11, DesignTokens.TEXT_PRIMARY)
 	_sel_branches_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_sel_branches_lbl.clip_text = true
-	_sel_branches_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_sel_branches_lbl.add_theme_font_size_override("font_size", 11)
-	_sel_branches_lbl.add_theme_color_override("font_color", Color(0.84, 0.92, 1.0))
 	sb_top.add_child(_sel_branches_lbl)
 
 	_sel_stats_lbl = Label.new()
-	_sel_stats_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_sel_stats_lbl.add_theme_font_size_override("font_size", 11)
-	_sel_stats_lbl.add_theme_color_override("font_color", Color(0.36, 0.92, 0.56))
+	DesignTokens.apply_mono(_sel_stats_lbl, 11, true, DesignTokens.ACCENT_GREEN)
 	sb_top.add_child(_sel_stats_lbl)
 
 	var sb_bot := HBoxContainer.new()
-	sb_bot.add_theme_constant_override("separation", 6)
+	sb_bot.add_theme_constant_override("separation", 5)
 	sb_vb.add_child(sb_bot)
 
-	var sb_hint := Label.new()
-	sb_hint.text = "ПКМ по карте — перебросить весь отряд строем"
+	var sb_hint := DesignTokens.make_ellipsis_label("ПКМ по карте — перебросить весь отряд строем", 10, DesignTokens.TEXT_SECONDARY)
 	sb_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sb_hint.add_theme_font_size_override("font_size", 10)
-	sb_hint.add_theme_color_override("font_color", Color(0.58, 0.72, 0.86))
 	sb_bot.add_child(sb_hint)
 
 	var sb_stop_btn := Button.new()
-	sb_stop_btn.text = "Стоп / Удерживать позицию"
+	sb_stop_btn.text = "Стоп / Удерживать"
 	sb_stop_btn.icon = IconLibrary.get_icon("pause")
-	sb_stop_btn.add_theme_font_size_override("font_size", 10)
-	sb_stop_btn.custom_minimum_size = Vector2(0, 26)
-	_style_compact_btn(sb_stop_btn, Color(0.34, 0.22, 0.08, 0.96), Color(0.46, 0.30, 0.11, 1.0), Color(0.92, 0.68, 0.24, 1.0), 8.0, 2.0)
+	sb_stop_btn.custom_minimum_size = Vector2(0, 24)
+	DesignTokens.style_button(sb_stop_btn, "amber", 7, 2)
+	DesignTokens.apply_ui(sb_stop_btn, 10, "semibold", DesignTokens.TEXT_BRIGHT)
 	sb_stop_btn.pressed.connect(_on_stop_selected_units_pressed)
 	sb_bot.add_child(sb_stop_btn)
 
@@ -1211,17 +1431,17 @@ func _build_ui() -> void:
 	sb_base_btn.text = "На базу"
 	sb_base_btn.icon = IconLibrary.get_icon("base")
 	sb_base_btn.tooltip_text = "Разместить выделенные дивизии в ближайшей построенной военной базе"
-	sb_base_btn.add_theme_font_size_override("font_size", 10)
-	sb_base_btn.custom_minimum_size = Vector2(0, 26)
-	_style_compact_btn(sb_base_btn, Color(0.08, 0.24, 0.34, 0.96), Color(0.12, 0.34, 0.48, 1.0), Color(0.32, 0.72, 0.96, 1.0), 8.0, 2.0)
+	sb_base_btn.custom_minimum_size = Vector2(0, 24)
+	DesignTokens.style_button(sb_base_btn, "steel", 7, 2)
+	DesignTokens.apply_ui(sb_base_btn, 10, "semibold", Color("#D7E6EC"))
 	sb_base_btn.pressed.connect(_on_send_selected_to_nearest_base)
 	sb_bot.add_child(sb_base_btn)
 
 	var sb_list_btn := Button.new()
 	sb_list_btn.text = "Состав"
-	sb_list_btn.add_theme_font_size_override("font_size", 10)
-	sb_list_btn.custom_minimum_size = Vector2(64, 26)
-	_style_compact_btn(sb_list_btn, Color(0.10, 0.18, 0.30, 0.96), Color(0.15, 0.26, 0.44, 1.0), Color(0.28, 0.48, 0.74, 0.95), 7.0, 2.0)
+	sb_list_btn.custom_minimum_size = Vector2(58, 24)
+	DesignTokens.style_button(sb_list_btn, "normal", 6, 2)
+	DesignTokens.apply_ui(sb_list_btn, 10, "medium", DesignTokens.TEXT_PRIMARY)
 	sb_list_btn.pressed.connect(func():
 		if _stack_panel != null:
 			if _stack_panel.visible:
@@ -1235,7 +1455,8 @@ func _build_ui() -> void:
 	var sb_clr := Button.new()
 	sb_clr.icon = IconLibrary.get_icon("close")
 	sb_clr.tooltip_text = "Снять выделение"
-	sb_clr.custom_minimum_size = Vector2(26, 26)
+	sb_clr.custom_minimum_size = Vector2(24, 24)
+	DesignTokens.style_button(sb_clr, "ghost", 2, 2)
 	sb_clr.pressed.connect(func():
 		if map_ctrl != null:
 			map_ctrl.clear_selection()
@@ -1243,28 +1464,109 @@ func _build_ui() -> void:
 	)
 	sb_bot.add_child(sb_clr)
 
-	# ==================== TACTICAL STATUS TOAST (NEUTRAL BORDER BLOCKED, ETC.) ====================
+	# ==================== TACTICAL STATUS TOAST ====================
 	_toast_panel = PanelContainer.new()
 	_toast_panel.anchor_left = 0.5
 	_toast_panel.anchor_right = 0.5
 	_toast_panel.anchor_top = 0.0
 	_toast_panel.anchor_bottom = 0.0
-	_toast_panel.offset_left = -260
-	_toast_panel.offset_right = 260
-	_toast_panel.offset_top = 62
-	_toast_panel.offset_bottom = 96
+	_toast_panel.offset_left = -250
+	_toast_panel.offset_right = 250
+	_toast_panel.offset_top = 50
+	_toast_panel.offset_bottom = 82
 	_toast_panel.visible = false
 	_toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_toast_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.22, 0.12, 0.06, 0.95), Color(0.94, 0.62, 0.22, 0.98), 8))
+	_toast_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_ELEVATED, DesignTokens.ACCENT_AMBER, 3, 1, 1, 1, 1, 12, 6))
 	add_child(_toast_panel)
 
-	_toast_lbl = Label.new()
+	_toast_lbl = DesignTokens.make_ellipsis_label("", 12, DesignTokens.TEXT_PRIMARY, false, "medium")
 	_toast_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_toast_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_toast_lbl.add_theme_font_size_override("font_size", 12)
-	_toast_lbl.add_theme_color_override("font_color", Color(1.0, 0.94, 0.82))
 	_toast_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_toast_panel.add_child(_toast_lbl)
+
+
+func _on_bottom_mode_clicked(mkey: String) -> void:
+	match mkey:
+		"select":
+			_hide_lasso_planner(false)
+			if map_ctrl:
+				map_ctrl.set_tool_mode("select")
+			_set_contextual_mode("")
+		"army":
+			_set_contextual_mode("" if _ctx_mode == "army" else "army")
+		"build":
+			_set_contextual_mode("" if _ctx_mode == "build" else "build")
+		"layers":
+			_set_contextual_mode("" if _ctx_mode == "layers" else "layers")
+		"deal":
+			_hide_lasso_planner(false)
+			if territory_deal_dlg != null:
+				territory_deal_dlg.open_deal(0)
+		"diplomacy":
+			_toggle_or_switch_drawer(3)
+	_update_bottom_mode_styles()
+
+
+func _set_contextual_mode(mode_key: String) -> void:
+	_ctx_mode = mode_key
+	if _ctx_bar == null:
+		return
+	var show_ctx := (mode_key != "")
+	_ctx_army_row.visible = (mode_key == "army")
+	_ctx_build_row.visible = (mode_key == "build")
+	_ctx_layers_row.visible = (mode_key == "layers")
+	_update_bottom_mode_styles()
+	if show_ctx:
+		var was_vis := _ctx_bar.visible
+		_ctx_bar.visible = true
+		call_deferred("_fit_contextual_bar")
+		if not was_vis:
+			DesignTokens.animate_shutter_open(_ctx_bar, Vector2(0, 10), 0.13)
+	else:
+		_ctx_bar.visible = false
+
+
+func _fit_contextual_bar() -> void:
+	if _ctx_bar == null or not _ctx_bar.visible or not is_inside_tree():
+		return
+	var vp_w := get_viewport_rect().size.x
+	var want_w := clampf(_ctx_hbox.get_combined_minimum_size().x + 22.0, 260.0, vp_w - 64.0)
+	_ctx_bar.offset_left = 54.0
+	_ctx_bar.offset_right = minf(54.0 + want_w, vp_w - 10.0)
+	_ctx_bar.offset_bottom = -48.0
+	_ctx_bar.offset_top = -86.0
+
+
+func _update_bottom_mode_styles() -> void:
+	for mkey: String in _bot_mode_btns.keys():
+		var mb: Button = _bot_mode_btns[mkey]
+		var is_active := (mkey == _ctx_mode) or (mkey == "select" and _ctx_mode == "" and _active_tool_mode == "select")
+		DesignTokens.style_button(mb, "amber" if is_active else "recessed", 7 if _layout_tier <= 1 else 5, 2)
+
+
+func _update_layer_button_styles() -> void:
+	for i in range(_ctx_layer_btns.size()):
+		DesignTokens.style_button(_ctx_layer_btns[i], "amber" if i == _active_map_view else "normal", 8, 2)
+
+
+func _update_rail_active_indicator() -> void:
+	if _rail_indicator == null:
+		return
+	for i in range(_rail_btns.size()):
+		var active := _drawer_open and _drawer_tabs != null and _drawer_tabs.current_tab == i
+		DesignTokens.style_button(_rail_btns[i], "amber" if active else "ghost", 4, 4)
+	if not _drawer_open or _drawer_tabs == null:
+		_rail_indicator.visible = false
+		return
+	var idx := clampi(_drawer_tabs.current_tab, 0, _rail_btns.size() - 1)
+	var target_btn := _rail_btns[idx]
+	var target_y := target_btn.position.y + 8.0 + 4.0
+	_rail_indicator.visible = true
+	if _rail_ind_tween != null and _rail_ind_tween.is_running():
+		_rail_ind_tween.kill()
+	_rail_ind_tween = create_tween().set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+	_rail_ind_tween.tween_property(_rail_indicator, "position:y", target_y, 0.13)
 
 
 func _toggle_or_switch_drawer(tab_idx: int) -> void:
@@ -1274,24 +1576,26 @@ func _toggle_or_switch_drawer(tab_idx: int) -> void:
 		_drawer_tabs.current_tab = tab_idx
 		_set_drawer_open(true)
 		_force_refresh_active_tab()
+	_update_rail_active_indicator()
 
 
 func _set_drawer_open(open_state: bool) -> void:
 	_drawer_open = open_state
 	if _drawer_tween != null and _drawer_tween.is_running():
 		_drawer_tween.kill()
-	_drawer_tween = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_drawer_tween = create_tween().set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
 	if open_state:
 		_drawer_panel.visible = true
-		_drawer_tween.parallel().tween_property(_drawer_panel, "offset_left", 70.0, 0.22)
-		_drawer_tween.parallel().tween_property(_drawer_panel, "offset_right", 70.0 + _drawer_width, 0.22)
+		_drawer_tween.parallel().tween_property(_drawer_panel, "offset_left", 52.0, 0.145)
+		_drawer_tween.parallel().tween_property(_drawer_panel, "offset_right", 52.0 + _drawer_width, 0.145)
 	else:
-		_drawer_tween.parallel().tween_property(_drawer_panel, "offset_left", -_drawer_width - 20.0, 0.18)
-		_drawer_tween.parallel().tween_property(_drawer_panel, "offset_right", -20.0, 0.18)
+		_drawer_tween.parallel().tween_property(_drawer_panel, "offset_left", -_drawer_width - 16.0, 0.125)
+		_drawer_tween.parallel().tween_property(_drawer_panel, "offset_right", -16.0, 0.125)
 		_drawer_tween.chain().tween_callback(func():
 			if not _drawer_open:
 				_drawer_panel.visible = false
 		)
+	_update_rail_active_indicator()
 
 
 func _build_economy_tab() -> void:
@@ -1307,7 +1611,7 @@ func _build_economy_tab() -> void:
 	vb.add_theme_constant_override("separation", 7)
 	scroll.add_child(vb)
 
-	var h1 := Label.new(); h1.text = "Форма правления и законы"; h1.add_theme_color_override("font_color", Color(0.48, 0.80, 1.0))
+	var h1 := Label.new(); h1.text = "ФОРМА ПРАВЛЕНИЯ И ЗАКОНЫ"; DesignTokens.apply_display(h1, 11, true, DesignTokens.ACCENT_AMBER)
 	vb.add_child(h1)
 
 	_gov_opt = OptionButton.new()
@@ -1323,6 +1627,7 @@ func _build_economy_tab() -> void:
 	var apply_law := Button.new()
 	apply_law.text = "Применить законы"
 	apply_law.icon = IconLibrary.get_icon("check")
+	DesignTokens.style_button(apply_law, "amber", 10, 6)
 	apply_law.pressed.connect(func():
 		GameBridge.submit_command({
 			"action": "law_change",
@@ -1335,7 +1640,7 @@ func _build_economy_tab() -> void:
 	vb.add_child(apply_law)
 	vb.add_child(HSeparator.new())
 
-	var h2 := Label.new(); h2.text = "Строительство в регионе (дома, заводы, бункеры)"; h2.add_theme_color_override("font_color", Color(0.36, 0.90, 0.56))
+	var h2 := Label.new(); h2.text = "СТРОИТЕЛЬСТВО В РЕГИОНЕ"; DesignTokens.apply_display(h2, 11, true, DesignTokens.ACCENT_GREEN)
 	vb.add_child(h2)
 
 	_eco_region_opt = OptionButton.new()
@@ -1348,17 +1653,19 @@ func _build_economy_tab() -> void:
 	)
 	vb.add_child(_eco_region_opt)
 
+	var reg_stat_box := PanelContainer.new()
+	reg_stat_box.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 6))
+	vb.add_child(reg_stat_box)
+
 	_eco_region_stats = Label.new()
 	_eco_region_stats.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_eco_region_stats.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-	_eco_region_stats.add_theme_font_size_override("font_size", 11)
-	vb.add_child(_eco_region_stats)
+	DesignTokens.apply_mono(_eco_region_stats, 11, false, DesignTokens.TEXT_PRIMARY)
+	reg_stat_box.add_child(_eco_region_stats)
 
 	var house_hint := Label.new()
 	house_hint.text = "Жилые дома дают +420 000 мест жилого фонда, ускоряют прирост населения и повышают стабильность."
 	house_hint.autowrap_mode = TextServer.AUTOWRAP_WORD
-	house_hint.add_theme_font_size_override("font_size", 10)
-	house_hint.add_theme_color_override("font_color", Color(0.56, 0.84, 0.68))
+	DesignTokens.apply_ui(house_hint, 10, "regular", DesignTokens.TEXT_SECONDARY)
 	vb.add_child(house_hint)
 
 	var grid := GridContainer.new()
@@ -1405,8 +1712,8 @@ func _build_economy_tab() -> void:
 
 	vb.add_child(HSeparator.new())
 	var qh := Label.new()
-	qh.text = "Очередь строительства"
-	qh.add_theme_color_override("font_color", Color(0.95, 0.82, 0.34))
+	qh.text = "ОЧЕРЕДЬ СТРОИТЕЛЬСТВА"
+	DesignTokens.apply_display(qh, 11, true, DesignTokens.ACCENT_AMBER)
 	vb.add_child(qh)
 
 	_eco_queue_box = VBoxContainer.new()
@@ -1420,28 +1727,35 @@ func _build_research_tab() -> void:
 	vb.name = "Наука"
 	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vb.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vb.custom_minimum_size = Vector2(410, 420)
+	vb.custom_minimum_size = Vector2(410, 400)
 	vb.add_theme_constant_override("separation", 6)
 	_drawer_tabs.add_child(vb)
 
+	var act_card := PanelContainer.new()
+	act_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 6))
+	vb.add_child(act_card)
+	var act_vb := VBoxContainer.new()
+	act_vb.add_theme_constant_override("separation", 5)
+	act_card.add_child(act_vb)
+
 	var act_row := HBoxContainer.new()
 	act_row.add_theme_constant_override("separation", 6)
-	vb.add_child(act_row)
+	act_vb.add_child(act_row)
 
 	_tech_active_lbl = Label.new()
 	_tech_active_lbl.text = "Нет активного исследования"
 	_tech_active_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_tech_active_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_tech_active_lbl.add_theme_color_override("font_color", Color(0.45, 0.85, 1.0))
+	DesignTokens.apply_ui(_tech_active_lbl, 12, "semibold", DesignTokens.ACCENT_BLUE)
 	act_row.add_child(_tech_active_lbl)
 
 	_tech_cancel_btn = Button.new()
 	_tech_cancel_btn.text = "Отменить"
 	_tech_cancel_btn.icon = IconLibrary.get_icon("close")
 	_tech_cancel_btn.visible = false
-	_tech_cancel_btn.custom_minimum_size = Vector2(0, 26)
-	_tech_cancel_btn.add_theme_font_size_override("font_size", 10)
-	_style_compact_btn(_tech_cancel_btn, Color(0.32, 0.12, 0.12, 0.94), Color(0.44, 0.16, 0.16, 1.0), Color(0.76, 0.28, 0.28, 0.95), 7.0, 2.0)
+	_tech_cancel_btn.custom_minimum_size = Vector2(0, 24)
+	DesignTokens.style_button(_tech_cancel_btn, "danger", 7, 2)
+	DesignTokens.apply_ui(_tech_cancel_btn, 10, "semibold", Color("#F2D7D2"))
 	_tech_cancel_btn.pressed.connect(func():
 		GameBridge.submit_command({"action": "cancel_research"})
 		_tech_dirty_sig = ""
@@ -1451,8 +1765,11 @@ func _build_research_tab() -> void:
 
 	_tech_progress = ProgressBar.new()
 	_tech_progress.max_value = 100.0
-	_tech_progress.custom_minimum_size = Vector2(0, 20)
-	vb.add_child(_tech_progress)
+	_tech_progress.custom_minimum_size = Vector2(0, 16)
+	_tech_progress.add_theme_stylebox_override("background", DesignTokens.make_progress_bg())
+	_tech_progress.add_theme_stylebox_override("fill", DesignTokens.make_progress_fill(DesignTokens.ACCENT_BLUE))
+	DesignTokens.apply_mono(_tech_progress, 10, true, DesignTokens.TEXT_PRIMARY)
+	act_vb.add_child(_tech_progress)
 
 	_tech_branch_opt = OptionButton.new()
 	for bn in TECH_BRANCH_NAMES:
@@ -1466,7 +1783,7 @@ func _build_research_tab() -> void:
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.custom_minimum_size = Vector2(0, 320)
+	scroll.custom_minimum_size = Vector2(0, 300)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	vb.add_child(scroll)
 	_tech_list_box = VBoxContainer.new()
@@ -1475,23 +1792,14 @@ func _build_research_tab() -> void:
 	scroll.add_child(_tech_list_box)
 
 
-func _make_compact_style(bg: Color, border: Color, radius: int = 6, pad_x: float = 7.0, pad_y: float = 3.0) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = pad_x
-	sb.content_margin_right = pad_x
-	sb.content_margin_top = pad_y
-	sb.content_margin_bottom = pad_y
-	return sb
+func _make_compact_style(bg: Color, border: Color, radius: int = 1, pad_x: float = 7.0, pad_y: float = 3.0) -> StyleBoxFlat:
+	return DesignTokens.make_flat(bg, border, clampi(radius, 0, 2), 1, int(round(pad_x)), int(round(pad_y)))
 
 
 func _style_compact_btn(btn: Button, bg: Color, hover_bg: Color, border: Color, pad_x: float = 7.0, pad_y: float = 3.0) -> void:
-	btn.add_theme_stylebox_override("normal", _make_compact_style(bg, border, 6, pad_x, pad_y))
-	btn.add_theme_stylebox_override("hover", _make_compact_style(hover_bg, border.lightened(0.22), 6, pad_x, pad_y))
-	btn.add_theme_stylebox_override("pressed", _make_compact_style(bg.darkened(0.15), border, 6, pad_x, pad_y))
+	btn.add_theme_stylebox_override("normal", _make_compact_style(bg, border, 1, pad_x, pad_y))
+	btn.add_theme_stylebox_override("hover", _make_compact_style(hover_bg, border.lightened(0.18), 1, pad_x, pad_y))
+	btn.add_theme_stylebox_override("pressed", _make_compact_style(bg.darkened(0.15), DesignTokens.ACCENT_AMBER, 1, pad_x, pad_y))
 
 
 func _build_military_mobilization_tab() -> void:
@@ -1499,32 +1807,24 @@ func _build_military_mobilization_tab() -> void:
 	root_vb.name = "Армия"
 	root_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	root_vb.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root_vb.custom_minimum_size = Vector2(410, 420)
+	root_vb.custom_minimum_size = Vector2(410, 400)
 	root_vb.add_theme_constant_override("separation", 6)
 	_drawer_tabs.add_child(root_vb)
 
 	# ==================== 1. COMPACT MOBILIZATION STRIP (3 TIGHT ROWS) ====================
 	var mob_card := PanelContainer.new()
-	mob_card.add_theme_stylebox_override("panel", _make_compact_style(Color(0.062, 0.086, 0.130, 0.96), Color(0.20, 0.30, 0.45, 1.0), 8, 9.0, 6.0))
+	mob_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(9, 6))
 	root_vb.add_child(mob_card)
 	var mvb := VBoxContainer.new()
 	mvb.add_theme_constant_override("separation", 4)
 	mob_card.add_child(mvb)
 
-	# Row 1: Single crisp status line
-	_mob_summary_lbl = Label.new()
-	_mob_summary_lbl.text = "Гражданские: — | Резерв (рекруты): — | В армии: —"
-	_mob_summary_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_mob_summary_lbl.add_theme_font_size_override("font_size", 10)
-	_mob_summary_lbl.add_theme_color_override("font_color", Color(0.86, 0.93, 1.0))
-	_mob_summary_lbl.clip_text = true
-	_mob_summary_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	# Row 1: Single crisp tabular status line
+	_mob_summary_lbl = DesignTokens.make_ellipsis_label("Гражданские: — | Резерв (рекруты): — | В армии: —", 10, DesignTokens.TEXT_PRIMARY, true, "semibold")
 	mvb.add_child(_mob_summary_lbl)
 
 	_mob_pending_lbl = Label.new()
-	_mob_pending_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-	_mob_pending_lbl.add_theme_font_size_override("font_size", 10)
-	_mob_pending_lbl.add_theme_color_override("font_color", Color(0.45, 0.86, 1.0))
+	DesignTokens.apply_mono(_mob_pending_lbl, 10, false, DesignTokens.ACCENT_AMBER)
 	_mob_pending_lbl.visible = false
 	mvb.add_child(_mob_pending_lbl)
 
@@ -1546,17 +1846,15 @@ func _build_military_mobilization_tab() -> void:
 	_mob_pct_lbl = Label.new()
 	_mob_pct_lbl.text = "1.0%"
 	_mob_pct_lbl.custom_minimum_size = Vector2(36, 0)
-	_mob_pct_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_mob_pct_lbl.add_theme_font_size_override("font_size", 11)
-	_mob_pct_lbl.add_theme_color_override("font_color", Color(0.96, 0.84, 0.36))
+	DesignTokens.apply_mono(_mob_pct_lbl, 11, true, DesignTokens.ACCENT_AMBER)
 	sl_row.add_child(_mob_pct_lbl)
 
 	for pct_val: float in [1.0, 3.0, 7.0, 15.0]:
 		var tb := Button.new()
 		tb.text = "%d%%" % int(pct_val)
 		tb.custom_minimum_size = Vector2(34, 24)
-		tb.add_theme_font_size_override("font_size", 10)
-		_style_compact_btn(tb, Color(0.09, 0.13, 0.20, 0.94), Color(0.15, 0.22, 0.34, 1.0), Color(0.24, 0.34, 0.50, 0.9), 4.0, 2.0)
+		DesignTokens.style_button(tb, "normal", 4, 2)
+		DesignTokens.apply_mono(tb, 10, true, DesignTokens.TEXT_PRIMARY)
 		var pv: float = pct_val
 		tb.pressed.connect(func():
 			_mob_slider.value = pv
@@ -1564,7 +1862,7 @@ func _build_military_mobilization_tab() -> void:
 		)
 		sl_row.add_child(tb)
 
-	# Row 3: Exact SpinBox + one clear green "Призвать" + small "Распустить"
+	# Row 3: Exact SpinBox + "Призвать" + small "Распустить"
 	var act_row := HBoxContainer.new()
 	act_row.add_theme_constant_override("separation", 5)
 	mvb.add_child(act_row)
@@ -1584,8 +1882,8 @@ func _build_military_mobilization_tab() -> void:
 	btn_mob.icon = IconLibrary.get_icon("military")
 	btn_mob.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_mob.custom_minimum_size = Vector2(0, 28)
-	btn_mob.add_theme_font_size_override("font_size", 11)
-	_style_compact_btn(btn_mob, Color(0.10, 0.36, 0.22, 0.96), Color(0.14, 0.48, 0.30, 1.0), Color(0.24, 0.80, 0.48, 1.0), 8.0, 3.0)
+	DesignTokens.style_button(btn_mob, "sage", 8, 3)
+	DesignTokens.apply_ui(btn_mob, 11, "semibold", Color("#DCE8DC"))
 	btn_mob.pressed.connect(func():
 		var cnt := int(_mob_spin.value)
 		if cnt > 0:
@@ -1598,8 +1896,8 @@ func _build_military_mobilization_tab() -> void:
 	btn_demob.text = "Распустить"
 	btn_demob.tooltip_text = "Демобилизовать выбранное число резервистов обратно в экономику"
 	btn_demob.custom_minimum_size = Vector2(0, 28)
-	btn_demob.add_theme_font_size_override("font_size", 10)
-	_style_compact_btn(btn_demob, Color(0.11, 0.14, 0.20, 0.94), Color(0.17, 0.22, 0.32, 1.0), Color(0.28, 0.36, 0.50, 0.9), 8.0, 3.0)
+	DesignTokens.style_button(btn_demob, "normal", 8, 3)
+	DesignTokens.apply_ui(btn_demob, 10, "medium", DesignTokens.TEXT_SECONDARY)
 	btn_demob.pressed.connect(func():
 		var cnt := int(_mob_spin.value)
 		if cnt > 0:
@@ -1608,12 +1906,7 @@ func _build_military_mobilization_tab() -> void:
 	)
 	act_row.add_child(btn_demob)
 
-	_mob_preview_lbl = Label.new()
-	_mob_preview_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-	_mob_preview_lbl.add_theme_font_size_override("font_size", 10)
-	_mob_preview_lbl.add_theme_color_override("font_color", Color(0.64, 0.76, 0.90))
-	_mob_preview_lbl.clip_text = true
-	_mob_preview_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_mob_preview_lbl = DesignTokens.make_ellipsis_label("", 10, DesignTokens.TEXT_SECONDARY, true)
 	mvb.add_child(_mob_preview_lbl)
 
 	# ==================== 2. COMPACT BRANCH FILTER TABS ====================
@@ -1624,16 +1917,17 @@ func _build_military_mobilization_tab() -> void:
 	var mil_tabs := [
 		["all", "Все"],
 		["infantry", "Пехота"],
-		["armor", "Танки и техника"],
-		["air", "Авиация и БПЛА"],
+		["armor", "Техника"],
+		["air", "Авиация"],
 		["navy", "Флот"],
 	]
 	for mt in mil_tabs:
 		var mkey: String = str(mt[0])
 		var fb := Button.new()
 		fb.text = str(mt[1])
-		fb.add_theme_font_size_override("font_size", 10)
+		fb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		fb.custom_minimum_size = Vector2(0, 26)
+		DesignTokens.apply_ui(fb, 10, "medium", DesignTokens.TEXT_PRIMARY)
 		fb.pressed.connect(func():
 			_set_mil_filter(mkey)
 			AudioSynth.play_click()
@@ -1649,8 +1943,7 @@ func _build_military_mobilization_tab() -> void:
 
 	var sp_lbl := Label.new()
 	sp_lbl.text = "Спавн:"
-	sp_lbl.add_theme_font_size_override("font_size", 11)
-	sp_lbl.add_theme_color_override("font_color", Color(0.66, 0.78, 0.90))
+	DesignTokens.apply_ui(sp_lbl, 11, "medium", DesignTokens.TEXT_SECONDARY)
 	sp_row.add_child(sp_lbl)
 
 	_mil_spawn_opt = OptionButton.new()
@@ -1667,9 +1960,9 @@ func _build_military_mobilization_tab() -> void:
 	_mil_pick_btn = Button.new()
 	_mil_pick_btn.text = "Город на карте"
 	_mil_pick_btn.icon = IconLibrary.get_icon("city")
-	_mil_pick_btn.add_theme_font_size_override("font_size", 10)
 	_mil_pick_btn.tooltip_text = "Выбрать дружественный город кликом прямо на карте"
-	_style_compact_btn(_mil_pick_btn, Color(0.09, 0.15, 0.24, 0.95), Color(0.14, 0.23, 0.36, 1.0), Color(0.28, 0.44, 0.66, 0.95), 7.0, 3.0)
+	DesignTokens.style_button(_mil_pick_btn, "normal", 7, 3)
+	DesignTokens.apply_ui(_mil_pick_btn, 10, "medium", DesignTokens.TEXT_PRIMARY)
 	_mil_pick_btn.pressed.connect(func():
 		if map_ctrl != null:
 			var next_mode := "select" if map_ctrl.tool_mode == "pick_spawn" else "pick_spawn"
@@ -1679,20 +1972,14 @@ func _build_military_mobilization_tab() -> void:
 	sp_row.add_child(_mil_pick_btn)
 
 	# Compact Supply Limit & Army Upkeep Bar
-	_mil_supply_lbl = Label.new()
-	_mil_supply_lbl.text = "Лимит снабжения: — | Содержание: — | В сборке: 0"
-	_mil_supply_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-	_mil_supply_lbl.add_theme_font_size_override("font_size", 10)
-	_mil_supply_lbl.add_theme_color_override("font_color", Color(0.68, 0.82, 0.96))
-	_mil_supply_lbl.clip_text = true
-	_mil_supply_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_mil_supply_lbl = DesignTokens.make_ellipsis_label("Лимит снабжения: — | Содержание: — | В сборке: 0", 10, DesignTokens.TEXT_SECONDARY, true)
 	root_vb.add_child(_mil_supply_lbl)
 
 	# ==================== 4. COMPACT SCROLLABLE UNIT LIST (+1 / +5) & ASSEMBLY QUEUE ====================
 	var u_scroll := ScrollContainer.new()
 	u_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	u_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	u_scroll.custom_minimum_size = Vector2(0, 220)
+	u_scroll.custom_minimum_size = Vector2(0, 200)
 	u_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	root_vb.add_child(u_scroll)
 
@@ -1712,13 +1999,13 @@ func _build_military_mobilization_tab() -> void:
 	_mil_list_box.add_theme_constant_override("separation", 4)
 	list_wrap.add_child(_mil_list_box)
 
-	# Collapsible KB section at the bottom (clean, out of the way until opened)
+	# Collapsible KB section at the bottom
 	_kb_toggle_btn = Button.new()
 	_kb_toggle_btn.text = "КБ: разработать свою модель техники (300 казны)"
 	_kb_toggle_btn.icon = IconLibrary.get_icon("star")
 	_kb_toggle_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	_kb_toggle_btn.add_theme_font_size_override("font_size", 10)
-	_style_compact_btn(_kb_toggle_btn, Color(0.08, 0.11, 0.16, 0.92), Color(0.12, 0.17, 0.25, 1.0), Color(0.24, 0.30, 0.42, 0.85), 8.0, 4.0)
+	DesignTokens.style_button(_kb_toggle_btn, "recessed", 8, 4)
+	DesignTokens.apply_ui(_kb_toggle_btn, 10, "medium", DesignTokens.TEXT_SECONDARY)
 	_kb_toggle_btn.pressed.connect(func():
 		_kb_body.visible = not _kb_body.visible
 		AudioSynth.play_click()
@@ -1776,12 +2063,7 @@ func _set_mil_filter(f_key: String) -> void:
 func _update_mil_filter_styles() -> void:
 	for k: String in _mil_filter_btns.keys():
 		var b: Button = _mil_filter_btns[k]
-		if k == _mil_filter:
-			_style_compact_btn(b, Color(0.14, 0.30, 0.52, 0.98), Color(0.18, 0.38, 0.64, 1.0), Color(0.38, 0.68, 1.0, 1.0), 6.0, 3.0)
-			b.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0))
-		else:
-			_style_compact_btn(b, Color(0.08, 0.11, 0.17, 0.90), Color(0.13, 0.18, 0.27, 1.0), Color(0.20, 0.28, 0.40, 0.85), 6.0, 3.0)
-			b.add_theme_color_override("font_color", Color(0.70, 0.78, 0.88))
+		DesignTokens.style_button(b, "amber" if k == _mil_filter else "recessed", 5, 3)
 
 
 func _on_spawn_region_picked(rid: int) -> void:
@@ -1894,7 +2176,7 @@ func _build_diplomacy_tab() -> void:
 	un_diplo_btn.text = "ООН"
 	un_diplo_btn.icon = IconLibrary.get_icon("un")
 	un_diplo_btn.tooltip_text = "Открыть Совет Безопасности ООН и уставы НАТО / ОДКБ"
-	_style_btn(un_diplo_btn, Color(0.10, 0.24, 0.42, 0.96), Color(0.15, 0.34, 0.58, 1.0), Color(0.34, 0.66, 0.98, 1.0))
+	DesignTokens.style_button(un_diplo_btn, "steel", 8, 5)
 	un_diplo_btn.pressed.connect(func():
 		if un_charter_dlg != null:
 			un_charter_dlg.open_dialog()
@@ -1924,7 +2206,7 @@ func _build_diplomacy_tab() -> void:
 	bvb.add_theme_constant_override("separation", 6)
 	bot_scroll.add_child(bvb)
 
-	var ah := Label.new(); ah.text = "Создать военно-экономический союз"; ah.add_theme_color_override("font_color", Color(0.48, 0.82, 1.0))
+	var ah := Label.new(); ah.text = "ВОЕННО-ЭКОНОМИЧЕСКИЕ СОЮЗЫ"; DesignTokens.apply_display(ah, 11, true, DesignTokens.ACCENT_BLUE)
 	bvb.add_child(ah)
 	var arow := HBoxContainer.new()
 	arow.add_theme_constant_override("separation", 6)
@@ -1936,10 +2218,11 @@ func _build_diplomacy_tab() -> void:
 	var abtn := Button.new()
 	abtn.text = "Создать"
 	abtn.icon = IconLibrary.get_icon("plus")
+	DesignTokens.style_button(abtn, "steel", 8, 5)
 	abtn.pressed.connect(func():
 		var nm := _alliance_name_edit.text.strip_edges()
 		if nm == "": nm = "Военный Альянс"
-		GameBridge.submit_command({"action": "create_alliance", "name": nm, "emblem": "shield", "color": "#22C55E"})
+		GameBridge.submit_command({"action": "create_alliance", "name": nm, "emblem": "shield", "color": "#5E8C61"})
 		_diplo_dirty_sig = ""
 		AudioSynth.play_confirm()
 	)
@@ -1949,7 +2232,7 @@ func _build_diplomacy_tab() -> void:
 	_alliances_box.add_theme_constant_override("separation", 3)
 	bvb.add_child(_alliances_box)
 
-	var ch := Label.new(); ch.text = "Ваши колонии"; ch.add_theme_color_override("font_color", Color(0.95, 0.65, 0.30))
+	var ch := Label.new(); ch.text = "ВАШИ КОЛОНИИ"; DesignTokens.apply_display(ch, 11, true, DesignTokens.ACCENT_AMBER)
 	bvb.add_child(ch)
 	_colonies_box = VBoxContainer.new()
 	_colonies_box.add_theme_constant_override("separation", 4)
@@ -1961,7 +2244,7 @@ func _build_saves_net_tab() -> void:
 	scroll.name = "Сохранения"
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.custom_minimum_size = Vector2(410, 420)
+	scroll.custom_minimum_size = Vector2(410, 400)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_drawer_tabs.add_child(scroll)
 	var vb := VBoxContainer.new()
@@ -1969,7 +2252,7 @@ func _build_saves_net_tab() -> void:
 	vb.add_theme_constant_override("separation", 8)
 	scroll.add_child(vb)
 
-	var h1 := Label.new(); h1.text = "Сохранение текущей партии"; h1.add_theme_color_override("font_color", Color(0.95, 0.84, 0.35))
+	var h1 := Label.new(); h1.text = "СОХРАНЕНИЕ ПАРТИИ"; DesignTokens.apply_display(h1, 11, true, DesignTokens.ACCENT_AMBER)
 	vb.add_child(h1)
 
 	var srow := HBoxContainer.new()
@@ -1982,6 +2265,7 @@ func _build_saves_net_tab() -> void:
 	var sbtn := Button.new()
 	sbtn.text = "Сохранить"
 	sbtn.icon = IconLibrary.get_icon("save")
+	DesignTokens.style_button(sbtn, "amber", 8, 5)
 	sbtn.pressed.connect(func(): _save_game(_save_name_edit.text.strip_edges()))
 	srow.add_child(sbtn)
 
@@ -1990,13 +2274,15 @@ func _build_saves_net_tab() -> void:
 	vb.add_child(_saves_box)
 
 	vb.add_child(HSeparator.new())
-	var h2 := Label.new(); h2.text = "Сетевая игра (Radmin VPN)"; h2.add_theme_color_override("font_color", Color(0.35, 0.92, 0.58))
+	var h2 := Label.new(); h2.text = "СЕТЕВАЯ СЕССИЯ"; DesignTokens.apply_display(h2, 11, true, DesignTokens.ACCENT_GREEN)
 	vb.add_child(h2)
+	var net_card := PanelContainer.new()
+	net_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 6))
+	vb.add_child(net_card)
 	_net_info_lbl = Label.new()
 	_net_info_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_net_info_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-	_net_info_lbl.add_theme_font_size_override("font_size", 11)
-	vb.add_child(_net_info_lbl)
+	DesignTokens.apply_mono(_net_info_lbl, 11, false, DesignTokens.TEXT_PRIMARY)
+	net_card.add_child(_net_info_lbl)
 
 	var sync_btn := Button.new()
 	sync_btn.text = "Синхронизировать мир с игроками"
@@ -2059,8 +2345,26 @@ func _refresh_saves_list() -> void:
 
 
 func _update_speed_buttons() -> void:
+	var active_idx := clampi(GameBridge.game_speed, 0, maxi(0, _speed_btns.size() - 1))
 	for i in range(_speed_btns.size()):
-		_speed_btns[i].modulate = Color(1.0, 0.88, 0.35) if i == GameBridge.game_speed else Color.WHITE
+		var sb := _speed_btns[i]
+		var is_act := (i == active_idx)
+		DesignTokens.style_button(sb, "amber" if is_act else "ghost", 3 if _layout_tier == 0 else 2, 1)
+		sb.add_theme_color_override("font_color", DesignTokens.ACCENT_AMBER if is_act else DesignTokens.TEXT_SECONDARY)
+		sb.add_theme_color_override("icon_normal_color", DesignTokens.ACCENT_AMBER if is_act else DesignTokens.TEXT_SECONDARY)
+	if _speed_indicator != null and active_idx < _speed_btns.size():
+		var target_btn := _speed_btns[active_idx]
+		var tx := target_btn.position.x + 2.0
+		var tw := maxf(18.0, target_btn.size.x)
+		_speed_indicator.size = Vector2(tw, 2.0)
+		_speed_indicator.position.y = maxf(24.0, _speed_wrap.size.y - 3.0)
+		if _speed_ind_tween != null and _speed_ind_tween.is_running():
+			_speed_ind_tween.kill()
+		if is_inside_tree() and visible:
+			_speed_ind_tween = create_tween().set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+			_speed_ind_tween.tween_property(_speed_indicator, "position:x", tx, 0.12)
+		else:
+			_speed_indicator.position.x = tx
 
 
 func _on_map_country_selected(cid: int, rid: int) -> void:
@@ -2114,21 +2418,21 @@ func _refresh_city_card() -> void:
 		ch.queue_free()
 
 	var slots := [
-		["housing", "Жилые дома", "%d кв." % int(r.get("housing_districts", 0)), Color(0.40, 0.90, 0.58)],
-		["factory", "Гражд. заводы", "%d" % int(r.get("civ_factories", 0)), Color(0.54, 0.82, 1.0)],
-		["military", "Воен. заводы", "%d" % int(r.get("mil_factories", 0)), Color(0.96, 0.78, 0.36)],
-		["layers", "Верфи", "%d" % int(r.get("dockyards", 0)), Color(0.48, 0.78, 0.96)],
-		["power", "Электростанции", "%d" % int(r.get("power_plants", 0)), Color(0.96, 0.88, 0.38)],
-		["economy", "Инфраструктура", "%d / 10" % int(r.get("infrastructure", 0)), Color(0.76, 0.86, 0.96)],
-		["bunker", "Бункеры / ДОТы", "%d / 5" % int(r.get("bunkers", 0)), Color(0.84, 0.76, 0.58)],
-		["radar", "ПВО / ПРО", "%d / 5" % int(r.get("aa_batteries", 0)), Color(0.46, 0.88, 0.92)],
-		["shelter", "Убежища ГО", "%d / 10" % int(r.get("shelters", 0)), Color(0.68, 0.82, 0.72)],
-		["nuke", "Ядерные шахты", "%d" % int(r.get("nuclear_silos", 0)), Color(0.98, 0.44, 0.38)],
+		["housing", "Жилые дома", "%d кв." % int(r.get("housing_districts", 0)), DesignTokens.ACCENT_GREEN],
+		["factory", "Гражд. заводы", "%d" % int(r.get("civ_factories", 0)), DesignTokens.TEXT_PRIMARY],
+		["military", "Воен. заводы", "%d" % int(r.get("mil_factories", 0)), DesignTokens.ACCENT_AMBER],
+		["layers", "Верфи", "%d" % int(r.get("dockyards", 0)), DesignTokens.ACCENT_BLUE],
+		["power", "Электростанции", "%d" % int(r.get("power_plants", 0)), DesignTokens.ACCENT_AMBER],
+		["economy", "Инфраструктура", "%d / 10" % int(r.get("infrastructure", 0)), DesignTokens.TEXT_PRIMARY],
+		["bunker", "Бункеры / ДОТы", "%d / 5" % int(r.get("bunkers", 0)), DesignTokens.ACCENT_AMBER],
+		["radar", "ПВО / ПРО", "%d / 5" % int(r.get("aa_batteries", 0)), DesignTokens.ACCENT_BLUE],
+		["shelter", "Убежища ГО", "%d / 10" % int(r.get("shelters", 0)), DesignTokens.ACCENT_GREEN],
+		["nuke", "Ядерные шахты", "%d" % int(r.get("nuclear_silos", 0)), DesignTokens.ACCENT_RED],
 	]
 	for sd in slots:
 		var slot_pc := PanelContainer.new()
 		slot_pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		slot_pc.add_theme_stylebox_override("panel", _make_compact_style(Color(0.072, 0.098, 0.148, 0.94), Color(0.18, 0.25, 0.36, 0.90), 6, 7.0, 4.0))
+		slot_pc.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(7, 4))
 		var sh := HBoxContainer.new()
 		sh.add_theme_constant_override("separation", 6)
 		slot_pc.add_child(sh)
@@ -2137,19 +2441,14 @@ func _refresh_city_card() -> void:
 		sic.custom_minimum_size = Vector2(14, 14)
 		sic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		sic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		sic.modulate = DesignTokens.TEXT_SECONDARY
 		sh.add_child(sic)
-		var sl := Label.new()
-		sl.text = str(sd[1])
+		var sl := DesignTokens.make_ellipsis_label(str(sd[1]), 10, DesignTokens.TEXT_SECONDARY)
 		sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		sl.add_theme_font_size_override("font_size", 10)
-		sl.add_theme_color_override("font_color", Color(0.72, 0.80, 0.90))
-		sl.clip_text = true
 		sh.add_child(sl)
 		var sv := Label.new()
 		sv.text = str(sd[2])
-		sv.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-		sv.add_theme_font_size_override("font_size", 11)
-		sv.add_theme_color_override("font_color", sd[3])
+		DesignTokens.apply_mono(sv, 11, true, sd[3])
 		sh.add_child(sv)
 		_city_card_slots_grid.add_child(slot_pc)
 
@@ -2183,8 +2482,7 @@ func _on_unit_stack_clicked(units_list: Array, is_airbase: bool, _screen_pos: Ve
 		var row_btn := Button.new()
 		row_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		row_btn.custom_minimum_size = Vector2(0, 34)
-		row_btn.add_theme_font_size_override("font_size", 10)
-		_style_compact_btn(row_btn, Color(0.075, 0.104, 0.156, 0.94), Color(0.12, 0.18, 0.28, 1.0), Color(0.20, 0.30, 0.44, 0.90), 6.0, 3.0)
+		DesignTokens.style_button(row_btn, "recessed", 6, 3)
 		var cap_uid := uid
 		row_btn.pressed.connect(func():
 			if map_ctrl != null:
@@ -2209,21 +2507,14 @@ func _on_unit_stack_clicked(units_list: Array, is_airbase: bool, _screen_pos: Ve
 		uic.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		rh.add_child(uic)
 
-		var ul := Label.new()
-		ul.text = umodel
+		var ul := DesignTokens.make_ellipsis_label(umodel, 11, DesignTokens.TEXT_PRIMARY)
 		ul.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		ul.clip_text = true
-		ul.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		ul.add_theme_font_size_override("font_size", 11)
-		ul.add_theme_color_override("font_color", Color(0.94, 0.97, 1.0))
 		ul.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		rh.add_child(ul)
 
 		var ust := Label.new()
 		ust.text = "HP %d%% | Орг %d%%" % [hp_pct, org_pct]
-		ust.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-		ust.add_theme_font_size_override("font_size", 10)
-		ust.add_theme_color_override("font_color", Color(0.36, 0.92, 0.56) if hp_pct >= 60 else Color(0.98, 0.46, 0.36))
+		DesignTokens.apply_mono(ust, 10, false, DesignTokens.ACCENT_GREEN if hp_pct >= 60 else DesignTokens.ACCENT_RED)
 		ust.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		rh.add_child(ust)
 
@@ -2233,7 +2524,7 @@ func _on_unit_stack_clicked(units_list: Array, is_airbase: bool, _screen_pos: Ve
 func _on_lasso_draft_ready(preview_info: Dictionary, _points: PackedVector2Array, _arrow_mode: bool) -> void:
 	if _lasso_panel == null:
 		return
-	var raw_ids: PackedInt32Array = preview_info.get("nearby_unit_ids", PackedInt32Array())
+	var raw_ids: PackedInt64Array = preview_info.get("nearby_unit_ids", PackedInt64Array())
 	_lasso_candidate_ids.clear()
 
 	# If player had already selected divisions beforehand, prioritize them first in candidate list!
@@ -2343,6 +2634,10 @@ func _on_selection_changed(selected_units: Array) -> void:
 		_sel_bar_panel.visible = false
 		if _stack_panel != null:
 			_stack_panel.visible = false
+		if _ctx_sel_hint_lbl != null:
+			_ctx_sel_hint_lbl.text = ""
+		if _ctx_mode == "army" and _active_tool_mode == "select":
+			_set_contextual_mode("")
 		return
 
 	var cnt := selected_units.size()
@@ -2380,9 +2675,14 @@ func _on_selection_changed(selected_units: Array) -> void:
 	var avg_org := int(round((org_sum / float(cnt)) * 100.0))
 	_sel_title_lbl.text = "ВЫДЕЛЕНО: %d див." % cnt
 	_sel_branches_lbl.text = "  |  ".join(parts)
-	_sel_stats_lbl.text = "Боеспособность: %d%% | Орг.: %d%%" % [avg_hp, avg_org]
-	_sel_stats_lbl.add_theme_color_override("font_color", Color(0.36, 0.92, 0.56) if avg_hp >= 65 else (Color(0.98, 0.78, 0.28) if avg_hp >= 35 else Color(0.96, 0.36, 0.32)))
+	_sel_stats_lbl.text = "Боесп.: %d%% | Орг.: %d%%" % [avg_hp, avg_org]
+	_sel_stats_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN if avg_hp >= 65 else (DesignTokens.ACCENT_AMBER if avg_hp >= 35 else DesignTokens.ACCENT_RED))
+	if _ctx_sel_hint_lbl != null:
+		_ctx_sel_hint_lbl.text = "[%d див.]" % cnt
 
+	# Automatically open contextual Army sub-bar when units are selected
+	if _ctx_mode != "army":
+		_set_contextual_mode("army")
 	if _lasso_panel == null or not _lasso_panel.visible:
 		_sel_bar_panel.visible = true
 
@@ -2459,17 +2759,15 @@ func _show_toast(msg: String, is_warning: bool = true) -> void:
 	if _toast_panel == null or _toast_lbl == null or msg == "":
 		return
 	_toast_lbl.text = msg
-	if is_warning:
-		_toast_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.24, 0.11, 0.06, 0.95), Color(0.96, 0.58, 0.20, 0.98), 8))
-	else:
-		_toast_panel.add_theme_stylebox_override("panel", _make_card_style(Color(0.07, 0.14, 0.22, 0.95), Color(0.34, 0.68, 0.96, 0.96), 8))
+	var acc := DesignTokens.ACCENT_AMBER if is_warning else DesignTokens.ACCENT_BLUE
+	_toast_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_ELEVATED, acc, 3, 1, 1, 1, 1, 12, 6))
 	_toast_panel.modulate = Color(1.0, 1.0, 1.0, 1.0)
 	_toast_panel.visible = true
 	if _toast_tween != null and _toast_tween.is_running():
 		_toast_tween.kill()
 	_toast_tween = create_tween()
 	_toast_tween.tween_interval(2.8)
-	_toast_tween.tween_property(_toast_panel, "modulate:a", 0.0, 0.6)
+	_toast_tween.tween_property(_toast_panel, "modulate:a", 0.0, 0.45)
 	_toast_tween.tween_callback(func(): _toast_panel.visible = false)
 
 
@@ -2479,7 +2777,7 @@ func _on_map_cell_hovered(cid: int, rid: int, _cell: Vector2i) -> void:
 		return
 	var cinfo: Dictionary = GameBridge.sim.call("get_country_info", cid)
 	var rinfo: Dictionary = GameBridge.sim.call("get_region_info", rid)
-	_hover_lbl.text = "%s  |  %s (г. %s)  |  Население: %s  |  Бункеры: %d  ПВО: %d" % [
+	_hover_lbl.text = "%s  |  %s (г. %s)  |  Нас.: %s  |  Бункеры: %d  ПВО: %d" % [
 		str(cinfo.get("name", "")), str(rinfo.get("name", "")), str(rinfo.get("city", "")),
 		IconLibrary.format_int(int(rinfo.get("population", 0))),
 		int(rinfo.get("bunkers", 0)), int(rinfo.get("aa_batteries", 0))
@@ -2487,22 +2785,31 @@ func _on_map_cell_hovered(cid: int, rid: int, _cell: Vector2i) -> void:
 
 
 func _on_tool_changed(t: String) -> void:
+	_active_tool_mode = t
 	match t:
-		"select": _tool_lbl.text = "Режим: Выбор"
-		"lasso_poly": _tool_lbl.text = "Лассо: обведите территорию врага (ЛКМ)"
-		"lasso_arrow": _tool_lbl.text = "Стрела: укажите направление удара (ЛКМ)"
-		"pick_spawn": _tool_lbl.text = "Выбор города спавна: кликните по вашему региону (ЛКМ)"
-		"build_base": _tool_lbl.text = "Военная база: кликните по своей/союзной территории (320 к., 35 ст.)"
-		"deploy_base_target": _tool_lbl.text = "Развёртывание гарнизона: укажите точку на карте (ЛКМ)"
-		"deal_region": _tool_lbl.text = "Сделка (Области): кликните ЛКМ по вашей области или области партнёра"
-		"deal_lasso": _tool_lbl.text = "Сделка (Лассо): обведите произвольный участок земли на карте"
-		"nuke_tac": _tool_lbl.text = "Тактический ядерный удар: укажите цель"
-		"nuke_strat": _tool_lbl.text = "Стратегическая МБР: укажите цель"
+		"select": _tool_lbl.text = "Выбор"
+		"lasso_poly":
+			_tool_lbl.text = "Лассо"
+			if _ctx_mode != "army": _set_contextual_mode("army")
+		"lasso_arrow":
+			_tool_lbl.text = "Стрела"
+			if _ctx_mode != "army": _set_contextual_mode("army")
+		"pick_spawn": _tool_lbl.text = "Точка спавна"
+		"build_base":
+			_tool_lbl.text = "Военная база"
+			if _ctx_mode != "build": _set_contextual_mode("build")
+		"deploy_base_target": _tool_lbl.text = "Развёртывание"
+		"deal_region": _tool_lbl.text = "Сделка (области)"
+		"deal_lasso": _tool_lbl.text = "Сделка (лассо)"
+		"nuke_tac":
+			_tool_lbl.text = "Такт. ЯО"
+			if _ctx_mode != "army": _set_contextual_mode("army")
+		"nuke_strat":
+			_tool_lbl.text = "Страт. МБР"
+			if _ctx_mode != "army": _set_contextual_mode("army")
+	_update_bottom_mode_styles()
 	if _mil_pick_btn != null:
-		if t == "pick_spawn":
-			_style_compact_btn(_mil_pick_btn, Color(0.45, 0.32, 0.08, 0.96), Color(0.56, 0.40, 0.10, 1.0), Color(0.98, 0.78, 0.26, 1.0), 7.0, 3.0)
-		else:
-			_style_compact_btn(_mil_pick_btn, Color(0.09, 0.15, 0.24, 0.95), Color(0.14, 0.23, 0.36, 1.0), Color(0.28, 0.44, 0.66, 0.95), 7.0, 3.0)
+		DesignTokens.style_button(_mil_pick_btn, "amber" if t == "pick_spawn" else "normal", 7, 3)
 
 
 func _get_selected_eco_region_id() -> int:
@@ -2641,8 +2948,8 @@ func refresh_hud() -> void:
 	# 1. Казна (+доход/д) + detailed resource tooltip
 	var inc := float(c.get("daily_income", 0.0))
 	_treasury_lbl.text = IconLibrary.format_int(int(c.get("treasury", 0.0)))
-	_income_lbl.text = "(%+.1f/д)" % inc
-	_income_lbl.add_theme_color_override("font_color", Color(0.35, 0.92, 0.56) if inc >= 0.0 else Color(0.96, 0.36, 0.34))
+	_income_lbl.text = "(%+.1f)" % inc
+	_income_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN if inc >= 0.0 else DesignTokens.ACCENT_RED)
 	_treasury_box.tooltip_text = (
 		"Казна государства: %s (доход %+.1f/день)\n" +
 		"ВВП: $%.1f млрд\n" +
@@ -2653,13 +2960,14 @@ func refresh_hud() -> void:
 		float(c.get("uranium", 0.0)), float(c.get("power", 0.0))
 	]
 
-	# 2. Точное население
+	# 2. Население (compact on narrow viewports, exact in tooltip and wide screens)
 	var tot_pop := int(c.get("population", 0))
 	var civ_pop := int(c.get("civilian_population", tot_pop))
 	var mp := int(c.get("manpower", 0))
 	var army_p := int(c.get("army_personnel", 0))
 	_last_total_pop = maxi(100, tot_pop)
-	_pop_lbl.text = IconLibrary.format_int(tot_pop)
+	var vp_w_now := get_viewport_rect().size.x if is_inside_tree() else 1600.0
+	_pop_lbl.text = IconLibrary.format_int(tot_pop) if vp_w_now >= 1480.0 else IconLibrary.format_pop_short(tot_pop)
 	_pop_box.tooltip_text = (
 		"Общее население: %s чел.\n" +
 		"Гражданское население: %s чел.\n" +
@@ -2702,8 +3010,8 @@ func refresh_hud() -> void:
 	var over_pen := float(c.get("over_supply_penalty_pct", 0.0))
 	var nt := int(c.get("nukes_tactical", 0))
 	var ns := int(c.get("nukes_strategic", 0))
-	_army_lbl.text = "%d / %d" % [ucnt, sup_lim]
-	_army_lbl.add_theme_color_override("font_color", Color(0.98, 0.44, 0.36) if ucnt > sup_lim else Color(0.84, 0.90, 0.98))
+	_army_lbl.text = "%d/%d" % [ucnt, sup_lim]
+	_army_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED if ucnt > sup_lim else DesignTokens.TEXT_PRIMARY)
 	var over_note := ("\nПРЕВЫШЕН ЛИМИТ СНАБЖЕНИЯ (+%.0f%%): содержание резко выросло, боеспособность снижена!" % over_pen) if ucnt > sup_lim else "\nСнабжение в норме (лимит растёт от военных заводов и инфраструктуры)"
 	_army_box.tooltip_text = "Дивизий: %d / лимит снабжения %d\nЛичный состав: %s чел.\nСодержание армии: -%.1f казны/д, -%.1f нефти/д\nЯдерный арсенал: %d такт., %d страт.%s" % [
 		ucnt, sup_lim, IconLibrary.format_int(army_p), upk_d, oil_d, nt, ns, over_note
@@ -2712,7 +3020,10 @@ func refresh_hud() -> void:
 	# 7. Активные войны
 	var my_wars: Array = c.get("war_details", [])
 	_wars_lbl.text = str(my_wars.size())
-	_wars_lbl.add_theme_color_override("font_color", Color(0.98, 0.34, 0.32) if my_wars.size() > 0 else Color(0.62, 0.74, 0.86))
+	_wars_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED if my_wars.size() > 0 else DesignTokens.TEXT_SECONDARY)
+	if _wars_box is PanelContainer:
+		(_wars_box as PanelContainer).add_theme_stylebox_override("panel",
+			DesignTokens.make_recessed_cell(6 if _layout_tier <= 1 else 4, 2, DesignTokens.ACCENT_RED if my_wars.size() > 0 else DesignTokens.BORDER_GRID))
 	if my_wars.is_empty():
 		_wars_box.tooltip_text = "Ваша страна находится в состоянии мира.\nВсего войн в мире: %d" % int(ws.get("active_wars", 0))
 	else:
@@ -2818,7 +3129,7 @@ func _refresh_construction_queue() -> void:
 
 	for item in q:
 		var card := PanelContainer.new()
-		card.add_theme_stylebox_override("panel", _make_card_style(Color(0.065, 0.090, 0.138, 0.94), Color(0.20, 0.28, 0.42, 1.0), 8))
+		card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 6))
 		var cvb := VBoxContainer.new()
 		cvb.add_theme_constant_override("separation", 3)
 		card.add_child(cvb)
@@ -2833,14 +3144,15 @@ func _refresh_construction_queue() -> void:
 			by_suffix
 		]
 		hdr.autowrap_mode = TextServer.AUTOWRAP_WORD
-		hdr.add_theme_font_size_override("font_size", 11)
-		hdr.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+		DesignTokens.apply_ui(hdr, 11, "medium", DesignTokens.TEXT_PRIMARY)
 		cvb.add_child(hdr)
 		var pb := ProgressBar.new()
 		pb.max_value = 100.0
 		pb.value = float(item.get("progress_pct", 0.0))
-		pb.custom_minimum_size = Vector2(0, 12)
+		pb.custom_minimum_size = Vector2(0, 10)
 		pb.show_percentage = false
+		pb.add_theme_stylebox_override("background", DesignTokens.make_progress_bg())
+		pb.add_theme_stylebox_override("fill", DesignTokens.make_progress_fill(DesignTokens.ACCENT_AMBER))
 		cvb.add_child(pb)
 		_eco_queue_box.add_child(card)
 
@@ -2886,26 +3198,35 @@ func _refresh_tech_tab() -> void:
 		if br_filter != "all" and str(t.get("branch", "")) != br_filter:
 			continue
 		var card := PanelContainer.new()
-		var cvb := VBoxContainer.new()
-		card.add_child(cvb)
-		var row := HBoxContainer.new()
-		cvb.add_child(row)
-		var nm := Label.new()
-		nm.text = "[Ур.%d] %s" % [int(t.get("tier", 1)), str(t.get("name", ""))]
-		nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var done := bool(t.get("completed", false))
 		var act := bool(t.get("active", false))
 		var unl := bool(t.get("unlockable", false))
-		nm.add_theme_color_override("font_color", Color(0.35, 0.92, 0.55) if done else (Color(0.35, 0.85, 1.0) if act else (Color.WHITE if unl else Color(0.55, 0.60, 0.68))))
+		card.add_theme_stylebox_override("panel", DesignTokens.make_flat(
+			DesignTokens.BG_ELEVATED if (unl or act or done) else DesignTokens.BG_RECESSED,
+			DesignTokens.ACCENT_BLUE if act else (DesignTokens.ACCENT_GREEN if done else DesignTokens.BORDER_GRID),
+			1, 1, 9, 7))
+		var cvb := VBoxContainer.new()
+		cvb.add_theme_constant_override("separation", 4)
+		card.add_child(cvb)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		cvb.add_child(row)
+		var nm := DesignTokens.make_ellipsis_label("[Ур.%d] %s" % [int(t.get("tier", 1)), str(t.get("name", ""))], 12,
+			DesignTokens.ACCENT_GREEN if done else (DesignTokens.ACCENT_BLUE if act else (DesignTokens.TEXT_PRIMARY if unl else DesignTokens.TEXT_DISABLED)),
+			false, "semibold")
+		nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(nm)
 
 		var btn := Button.new()
 		if done:
 			btn.text = "Изучено"; btn.icon = IconLibrary.get_icon("check"); btn.disabled = true
+			DesignTokens.style_button(btn, "sage", 7, 3)
 		elif act:
 			btn.text = "В процессе"; btn.icon = IconLibrary.get_icon("tech"); btn.disabled = true
+			DesignTokens.style_button(btn, "steel", 7, 3)
 		elif unl:
 			btn.text = "Изучить (%.0f)" % float(t.get("cost", 100.0))
+			DesignTokens.style_button(btn, "amber", 8, 3)
 			var tid := str(t.get("id", ""))
 			btn.pressed.connect(func():
 				GameBridge.submit_command({"action": "research", "tech_id": tid})
@@ -2914,13 +3235,13 @@ func _refresh_tech_tab() -> void:
 			)
 		else:
 			btn.text = "Закрыто"; btn.icon = IconLibrary.get_icon("lock"); btn.disabled = true
+			DesignTokens.style_button(btn, "recessed", 7, 3)
 		row.add_child(btn)
 
 		var desc := Label.new()
 		desc.text = str(t.get("desc", ""))
 		desc.autowrap_mode = TextServer.AUTOWRAP_WORD
-		desc.add_theme_font_size_override("font_size", 11)
-		desc.add_theme_color_override("font_color", Color(0.66, 0.74, 0.84))
+		DesignTokens.apply_ui(desc, 11, "regular", DesignTokens.TEXT_SECONDARY)
 		cvb.add_child(desc)
 		_tech_list_box.add_child(card)
 
@@ -3020,20 +3341,19 @@ func _refresh_military_tab() -> void:
 		var unl := bool(u.get("unlocked", true))
 
 		var card := PanelContainer.new()
-		card.add_theme_stylebox_override("panel", _make_compact_style(
-			Color(0.068, 0.092, 0.138, 0.94) if unl else Color(0.055, 0.068, 0.095, 0.78),
-			Color(0.19, 0.27, 0.40, 0.95) if unl else Color(0.14, 0.18, 0.26, 0.70),
-			7, 7.0, 4.0
-		))
+		card.add_theme_stylebox_override("panel", DesignTokens.make_flat(
+			DesignTokens.BG_ELEVATED if unl else DesignTokens.BG_RECESSED,
+			DesignTokens.BORDER_GRID if unl else Color(0.14, 0.15, 0.13, 0.75),
+			1, 1, 7, 4))
 		var h := HBoxContainer.new()
 		h.add_theme_constant_override("separation", 7)
 		h.alignment = BoxContainer.ALIGNMENT_CENTER
 		card.add_child(h)
 
-		# Pixel-art equipment model preview (38x38 Nearest)
+		# Pixel-art equipment model preview (38x38 Nearest — preserved crisp pixel art!)
 		var icon_frame := PanelContainer.new()
 		icon_frame.custom_minimum_size = Vector2(40, 40)
-		icon_frame.add_theme_stylebox_override("panel", _make_compact_style(Color(0.042, 0.060, 0.092, 0.96), Color(0.22, 0.30, 0.44, 0.85), 6, 2.0, 2.0))
+		icon_frame.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(2, 2))
 		var sp_rect := TextureRect.new()
 		sp_rect.texture = IconLibrary.get_sprite("unit_" + utype)
 		sp_rect.custom_minimum_size = Vector2(36, 36)
@@ -3041,7 +3361,7 @@ func _refresh_military_tab() -> void:
 		sp_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		sp_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		if not unl:
-			sp_rect.modulate = Color(0.55, 0.60, 0.68, 0.75)
+			sp_rect.modulate = Color(0.55, 0.56, 0.52, 0.72)
 		icon_frame.add_child(sp_rect)
 		h.add_child(icon_frame)
 
@@ -3051,16 +3371,13 @@ func _refresh_military_tab() -> void:
 		info_vb.add_theme_constant_override("separation", 2)
 		h.add_child(info_vb)
 
-		var l1 := Label.new()
-		l1.text = ("%s — %s" % [uname, umodel]) if (umodel != "" and umodel != uname) else uname
-		l1.clip_text = true
-		l1.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		var l1 := DesignTokens.make_ellipsis_label(
+			("%s — %s" % [uname, umodel]) if (umodel != "" and umodel != uname) else uname,
+			11, DesignTokens.TEXT_PRIMARY if unl else DesignTokens.TEXT_DISABLED, false, "semibold")
 		l1.tooltip_text = l1.text
-		l1.add_theme_font_size_override("font_size", 11)
-		l1.add_theme_color_override("font_color", Color(0.94, 0.97, 1.0) if unl else Color(0.58, 0.64, 0.74))
 		info_vb.add_child(l1)
 
-		var l2 := Label.new()
+		var l2 := DesignTokens.make_ellipsis_label("", 10, DesignTokens.TEXT_SECONDARY, true)
 		var b_days := int(u.get("build_days", 0))
 		var req_mf := int(u.get("req_mil_factories", 0))
 		var d_tag := (" | %d дн." % b_days) if b_days > 0 else ""
@@ -3068,11 +3385,6 @@ func _refresh_military_tab() -> void:
 			float(u.get("attack", 0)), float(u.get("defense", 0)),
 			float(u.get("cost_treasury", 0)), IconLibrary.format_pop_short(int(u.get("cost_manpower", 0))), d_tag
 		]
-		l2.clip_text = true
-		l2.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		l2.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-		l2.add_theme_font_size_override("font_size", 10)
-		l2.add_theme_color_override("font_color", Color(0.64, 0.76, 0.88))
 		info_vb.add_child(l2)
 
 		var full_tip := "%s\nЦена: %.0f казны, %.0f стали, %.0f нефти, %.0f вольфрама | Рекруты: %s\nСодержание: -%.1f к./д, -%.2f нефти/д | Сборка: %s | Воен. заводы: %d/%d" % [
@@ -3084,16 +3396,15 @@ func _refresh_military_tab() -> void:
 		]
 		card.tooltip_text = full_tip
 
-		# Quick-order buttons: +1 and +5 (check both tech unlock & military factory requirement!)
+		# Quick-order buttons: +1 and +5
 		var fac_ok := (mil_have >= req_mf)
 		if unl and fac_ok:
 			var b1 := Button.new()
 			b1.text = "+1"
 			b1.tooltip_text = full_tip
 			b1.custom_minimum_size = Vector2(36, 30)
-			b1.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-			b1.add_theme_font_size_override("font_size", 11)
-			_style_compact_btn(b1, Color(0.10, 0.24, 0.38, 0.96), Color(0.15, 0.34, 0.54, 1.0), Color(0.30, 0.58, 0.86, 1.0), 4.0, 2.0)
+			DesignTokens.style_button(b1, "normal", 4, 2)
+			DesignTokens.apply_mono(b1, 11, true, DesignTokens.TEXT_PRIMARY)
 			var cap_u := utype
 			b1.pressed.connect(func(): _train_units_batch(cap_u, 1))
 			h.add_child(b1)
@@ -3102,9 +3413,8 @@ func _refresh_military_tab() -> void:
 			b5.text = "+5"
 			b5.tooltip_text = "Заказать 5 ед. (с учётом ресурсов и линий сборки)"
 			b5.custom_minimum_size = Vector2(36, 30)
-			b5.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-			b5.add_theme_font_size_override("font_size", 11)
-			_style_compact_btn(b5, Color(0.10, 0.34, 0.22, 0.96), Color(0.14, 0.46, 0.30, 1.0), Color(0.24, 0.78, 0.48, 1.0), 4.0, 2.0)
+			DesignTokens.style_button(b5, "amber", 4, 2)
+			DesignTokens.apply_mono(b5, 11, true, DesignTokens.TEXT_BRIGHT)
 			b5.pressed.connect(func(): _train_units_batch(cap_u, 5))
 			h.add_child(b5)
 		else:
@@ -3113,6 +3423,7 @@ func _refresh_military_tab() -> void:
 			lock_b.icon = IconLibrary.get_icon("lock")
 			lock_b.disabled = true
 			lock_b.tooltip_text = ("Требуется минимум %d военных заводов (сейчас: %d)" % [req_mf, mil_have]) if unl else "Требуется исследование в разделе «Наука»"
+			DesignTokens.style_button(lock_b, "recessed", 5, 2)
 			lock_b.add_theme_font_size_override("font_size", 10)
 			h.add_child(lock_b)
 
@@ -3121,28 +3432,27 @@ func _refresh_military_tab() -> void:
 		for v in custom_vars:
 			if str(v.get("base_type", "")) == utype:
 				var vrow_card := PanelContainer.new()
-				vrow_card.add_theme_stylebox_override("panel", _make_compact_style(Color(0.10, 0.12, 0.18, 0.92), Color(0.42, 0.34, 0.16, 0.85), 6, 7.0, 3.0))
+				vrow_card.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_AMBER_DIM, DesignTokens.ACCENT_AMBER, 1, 1, 7, 3))
 				var vh := HBoxContainer.new()
 				vh.add_theme_constant_override("separation", 5)
 				vrow_card.add_child(vh)
-				var vl := Label.new()
-				vl.text = "КБ: %s (атака x%.2f)" % [str(v["name"]), float(v["atk_mult"])]
+				var vl := DesignTokens.make_ellipsis_label("КБ: %s (атака x%.2f)" % [str(v["name"]), float(v["atk_mult"])], 10, DesignTokens.ACCENT_AMBER, true)
 				vl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-				vl.add_theme_font_size_override("font_size", 10)
-				vl.add_theme_color_override("font_color", Color(0.98, 0.86, 0.44))
 				vh.add_child(vl)
 				var vn := str(v["name"])
 				var cap_ut := utype
 				var vb1 := Button.new()
 				vb1.text = "+1"
 				vb1.custom_minimum_size = Vector2(32, 24)
-				vb1.add_theme_font_size_override("font_size", 10)
+				DesignTokens.style_button(vb1, "normal", 4, 2)
+				DesignTokens.apply_mono(vb1, 10, true, DesignTokens.TEXT_PRIMARY)
 				vb1.pressed.connect(func(): _train_units_batch(cap_ut, 1, vn))
 				vh.add_child(vb1)
 				var vb5 := Button.new()
 				vb5.text = "+5"
 				vb5.custom_minimum_size = Vector2(32, 24)
-				vb5.add_theme_font_size_override("font_size", 10)
+				DesignTokens.style_button(vb5, "amber", 4, 2)
+				DesignTokens.apply_mono(vb5, 10, true, DesignTokens.TEXT_BRIGHT)
 				vb5.pressed.connect(func(): _train_units_batch(cap_ut, 5, vn))
 				vh.add_child(vb5)
 				_mil_list_box.add_child(vrow_card)
@@ -3216,6 +3526,7 @@ func _refresh_diplomacy_tab() -> void:
 		war_b.add_theme_font_size_override("font_size", 10)
 		if at_war:
 			war_b.text = "Мир"
+			DesignTokens.style_button(war_b, "sage", 8, 3)
 			war_b.pressed.connect(func():
 				_on_peace_conference_open(GameBridge.player_country_id, cap_cid)
 				AudioSynth.play_click()
@@ -3223,7 +3534,7 @@ func _refresh_diplomacy_tab() -> void:
 		else:
 			war_b.text = "Война"
 			war_b.disabled = is_ally
-			_style_btn(war_b, Color(0.42, 0.10, 0.12, 0.94), Color(0.55, 0.14, 0.16, 1.0), Color(0.88, 0.28, 0.28, 1.0))
+			DesignTokens.style_button(war_b, "danger", 8, 3)
 			war_b.pressed.connect(func():
 				if country_action_dlg: country_action_dlg.open_for_country(cap_cid, true)
 				AudioSynth.play_click()
@@ -3309,48 +3620,50 @@ func _set_event_filter(f_key: String) -> void:
 func _update_event_filter_styles() -> void:
 	for k: String in _ev_filter_btns.keys():
 		var b: Button = _ev_filter_btns[k]
-		if k == _ev_filter:
-			_style_compact_btn(b, Color(0.14, 0.30, 0.52, 0.98), Color(0.18, 0.38, 0.64, 1.0), Color(0.40, 0.70, 1.0, 1.0), 6.0, 2.0)
-			b.add_theme_color_override("font_color", Color(0.96, 0.99, 1.0))
-		else:
-			_style_compact_btn(b, Color(0.08, 0.11, 0.17, 0.88), Color(0.13, 0.18, 0.27, 1.0), Color(0.20, 0.28, 0.40, 0.82), 6.0, 2.0)
-			b.add_theme_color_override("font_color", Color(0.68, 0.76, 0.86))
+		DesignTokens.style_button(b, "amber" if k == _ev_filter else "recessed", 6, 2)
 
 
 func _set_event_feed_collapsed(collapsed: bool) -> void:
 	_ev_collapsed = collapsed
 	if _ev_panel != null:
 		_ev_panel.visible = not collapsed
-	if _ev_collapsed_btn != null:
-		_ev_collapsed_btn.visible = collapsed
+		if not collapsed:
+			DesignTokens.animate_shutter_open(_ev_panel, Vector2(0, 12), 0.13)
 	if not collapsed:
-		_ev_unread_important = 0
+		_ev_unread_count = 0
 		_rebuild_event_feed()
 	_update_collapsed_pill_visual()
 
 
+func _mark_all_events_read() -> void:
+	_ev_unread_count = 0
+	for ev in _ev_history:
+		ev["_read"] = true
+	_update_collapsed_pill_visual()
+	_rebuild_event_feed()
+
+
 func _update_collapsed_pill_visual() -> void:
-	if _ev_collapsed_btn == null:
+	if _ev_dock_btn == null:
 		return
-	if _ev_unread_important > 0:
-		_ev_collapsed_btn.text = "Сводка штаба [%d новых]" % _ev_unread_important
-		_style_compact_btn(_ev_collapsed_btn, Color(0.22, 0.17, 0.06, 0.96), Color(0.32, 0.24, 0.09, 1.0), Color(0.98, 0.78, 0.26, 1.0), 10.0, 5.0)
-		_ev_collapsed_btn.add_theme_color_override("font_color", Color(1.0, 0.94, 0.72))
-	else:
-		_ev_collapsed_btn.text = "Сводка штаба"
-		_style_compact_btn(_ev_collapsed_btn, Color(0.06, 0.09, 0.14, 0.94), Color(0.10, 0.15, 0.24, 1.0), Color(0.24, 0.36, 0.54, 0.95), 10.0, 5.0)
-		_ev_collapsed_btn.add_theme_color_override("font_color", Color(0.84, 0.90, 0.98))
+	var has_unread := _ev_unread_count > 0
+	if _ev_dock_dot != null:
+		_ev_dock_dot.visible = has_unread
+	if _ev_dock_count_lbl != null:
+		_ev_dock_count_lbl.text = str(_ev_unread_count) if has_unread else str(_ev_history.size())
+		_ev_dock_count_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_AMBER if has_unread else DesignTokens.TEXT_SECONDARY)
+	DesignTokens.style_button(_ev_dock_btn, "amber" if (not _ev_collapsed) else "recessed", 7, 2)
 
 
 func _event_matches_filter(ev: Dictionary) -> bool:
 	var cat := str(ev.get("category", "info"))
 	match _ev_filter:
-		"important":
-			return bool(ev.get("important", false))
 		"wars":
-			return cat in ["war", "peace", "capitulation_ready", "capture", "nuke", "nuke_intercepted", "rebellion"]
+			return cat in ["war", "peace", "capitulation_ready", "capture", "battle", "nuke", "nuke_intercepted", "rebellion", "military"]
+		"economy":
+			return cat in ["build_complete", "research", "economy", "save"]
 		"diplomacy":
-			return cat in ["diplo_alliance", "diplomacy", "peace", "unification", "colony", "diplo_rejected"]
+			return cat in ["diplo_alliance", "diplomacy", "peace", "unification", "colony", "diplo_rejected", "border_blocked"]
 		_:
 			return true
 
@@ -3358,32 +3671,32 @@ func _event_matches_filter(ev: Dictionary) -> bool:
 func _event_tag_meta(cat: String) -> Dictionary:
 	match cat:
 		"war":
-			return {"tag": "[ВОЙНА]", "hex": "#FA5C57", "border": Color(0.76, 0.24, 0.22, 0.85)}
+			return {"tag": "ВОЙНА", "hex": "#C84232", "border": DesignTokens.ACCENT_RED, "group_fmt": "%d новых объявлений войны"}
 		"peace":
-			return {"tag": "[МИР]", "hex": "#5CEB94", "border": Color(0.20, 0.62, 0.38, 0.85)}
+			return {"tag": "МИР", "hex": "#5E8C61", "border": DesignTokens.ACCENT_GREEN, "group_fmt": "%d мирных соглашений"}
 		"capitulation_ready":
-			return {"tag": "[КАПИТУЛЯЦИЯ]", "hex": "#5CEB94", "border": Color(0.24, 0.78, 0.46, 0.92)}
-		"capture":
-			return {"tag": "[ФРОНТ]", "hex": "#FAC748", "border": Color(0.72, 0.56, 0.18, 0.85)}
+			return {"tag": "КАПИТУЛЯЦИЯ", "hex": "#5E8C61", "border": DesignTokens.ACCENT_GREEN, "group_fmt": "%d капитуляций"}
+		"capture", "battle":
+			return {"tag": "ФРОНТ", "hex": "#D99B26", "border": DesignTokens.ACCENT_AMBER, "group_fmt": "%d новых сражений и сдвигов фронта"}
 		"diplo_alliance", "unification":
-			return {"tag": "[СОЮЗ]", "hex": "#6BD1FF", "border": Color(0.22, 0.52, 0.76, 0.85)}
+			return {"tag": "СОЮЗ", "hex": "#4B7A8C", "border": DesignTokens.ACCENT_BLUE, "group_fmt": "%d событий в союзах"}
 		"colony":
-			return {"tag": "[КОЛОНИЯ]", "hex": "#F5A84C", "border": Color(0.70, 0.44, 0.18, 0.85)}
+			return {"tag": "КОЛОНИЯ", "hex": "#D99B26", "border": DesignTokens.ACCENT_AMBER, "group_fmt": "%d колониальных сводок"}
 		"diplomacy", "diplo_rejected":
-			return {"tag": "[ДИПЛО]", "hex": "#AEC7F0", "border": Color(0.32, 0.44, 0.62, 0.85)}
+			return {"tag": "ДИПЛО", "hex": "#4B7A8C", "border": DesignTokens.ACCENT_BLUE, "group_fmt": "%d дипломатических нот"}
 		"research":
-			return {"tag": "[НАУКА]", "hex": "#61E6F5", "border": Color(0.20, 0.62, 0.72, 0.85)}
+			return {"tag": "НАУКА", "hex": "#4B7A8C", "border": DesignTokens.ACCENT_BLUE, "group_fmt": "%d завершённых исследований"}
 		"build_complete":
-			return {"tag": "[СТРОЙКА]", "hex": "#70EB9E", "border": Color(0.22, 0.62, 0.38, 0.85)}
+			return {"tag": "СТРОЙКА", "hex": "#5E8C61", "border": DesignTokens.ACCENT_GREEN, "group_fmt": "%d завершённых построек"}
 		"military":
-			return {"tag": "[АРМИЯ]", "hex": "#F5CC6B", "border": Color(0.68, 0.52, 0.20, 0.85)}
+			return {"tag": "АРМИЯ", "hex": "#D99B26", "border": DesignTokens.ACCENT_AMBER, "group_fmt": "%d сводок формирования войск"}
 		"nuke", "nuke_intercepted":
-			return {"tag": "[ЯО]", "hex": "#FF573D", "border": Color(0.92, 0.28, 0.20, 0.95)}
+			return {"tag": "ЯО", "hex": "#C84232", "border": DesignTokens.ACCENT_RED, "group_fmt": "%d ядерных тревог"}
 		"rebellion":
-			return {"tag": "[БУНТ]", "hex": "#FA7A42", "border": Color(0.82, 0.36, 0.18, 0.85)}
+			return {"tag": "БУНТ", "hex": "#C84232", "border": DesignTokens.ACCENT_RED, "group_fmt": "%d очагов восстания"}
 		"border_blocked":
-			return {"tag": "[ГРАНИЦА]", "hex": "#F5A84C", "border": Color(0.84, 0.52, 0.18, 0.90)}
-	return {"tag": "[ИНФО]", "hex": "#A8C2E0", "border": Color(0.24, 0.34, 0.48, 0.80)}
+			return {"tag": "ГРАНИЦА", "hex": "#D99B26", "border": DesignTokens.ACCENT_AMBER, "group_fmt": "%d пограничных предупреждений"}
+	return {"tag": "ШТАБ", "hex": "#8A897E", "border": DesignTokens.BORDER_HOVER, "group_fmt": "%d служебных сообщений"}
 
 
 func _on_legacy_notification(category: String, msg: String) -> void:
@@ -3416,14 +3729,17 @@ func _push_ticker_event(category: String, msg: String) -> void:
 
 
 func _on_structured_event(ev: Dictionary) -> void:
-	_ev_history.push_front(ev)
-	while _ev_history.size() > 64:
+	var copy_ev := ev.duplicate()
+	copy_ev["_read"] = not _ev_collapsed
+	_ev_history.push_front(copy_ev)
+	while _ev_history.size() > 96:
 		_ev_history.pop_back()
-	if _ev_collapsed and bool(ev.get("important", false)):
-		_ev_unread_important += 1
+	if _ev_collapsed:
+		_ev_unread_count += 1
 		_update_collapsed_pill_visual()
-	if not _ev_collapsed:
+	else:
 		_rebuild_event_feed()
+		_update_collapsed_pill_visual()
 
 
 func _on_event_card_clicked(ev: Dictionary) -> void:
@@ -3442,6 +3758,59 @@ func _on_event_card_clicked(ev: Dictionary) -> void:
 	AudioSynth.play_click()
 
 
+func _group_filtered_events() -> Array[Dictionary]:
+	# Collapse consecutive same-category events (e.g. "5 новых сражений", "12 завершённых построек")
+	var groups: Array[Dictionary] = []
+	for ev in _ev_history:
+		if not _event_matches_filter(ev):
+			continue
+		var cat := str(ev.get("category", "info"))
+		var norm_cat := "capture" if cat == "battle" else cat
+		if not groups.is_empty() and str(groups[groups.size() - 1]["norm_cat"]) == norm_cat:
+			var g: Dictionary = groups[groups.size() - 1]
+			g["count"] = int(g["count"]) + 1
+		else:
+			groups.append({
+				"norm_cat": norm_cat,
+				"category": cat,
+				"latest": ev,
+				"count": 1,
+			})
+		if groups.size() >= 28:
+			break
+	return groups
+
+
+func _ru_plural(n: int, form1: String, form2: String, form5: String) -> String:
+	var m100: int = absi(n) % 100
+	var m10: int = absi(n) % 10
+	if m100 >= 11 and m100 <= 19:
+		return "%d %s" % [n, form5]
+	if m10 == 1:
+		return "%d %s" % [n, form1]
+	if m10 >= 2 and m10 <= 4:
+		return "%d %s" % [n, form2]
+	return "%d %s" % [n, form5]
+
+
+func _event_group_label(cat: String, n: int) -> String:
+	match cat:
+		"war": return _ru_plural(n, "новое объявление войны", "новых объявления войны", "новых объявлений войны")
+		"peace": return _ru_plural(n, "мирное соглашение", "мирных соглашения", "мирных соглашений")
+		"capitulation_ready": return _ru_plural(n, "капитуляция", "капитуляции", "капитуляций")
+		"capture", "battle": return _ru_plural(n, "новое сражение", "новых сражения", "новых сражений")
+		"diplo_alliance", "unification": return _ru_plural(n, "событие в союзах", "события в союзах", "событий в союзах")
+		"colony": return _ru_plural(n, "колониальная сводка", "колониальные сводки", "колониальных сводок")
+		"diplomacy", "diplo_rejected": return _ru_plural(n, "дипломатическая нота", "дипломатические ноты", "дипломатических нот")
+		"research": return _ru_plural(n, "завершённое исследование", "завершённых исследования", "завершённых исследований")
+		"build_complete": return _ru_plural(n, "завершённая постройка", "завершённые постройки", "завершённых построек")
+		"military": return _ru_plural(n, "сводка формирования войск", "сводки формирования войск", "сводок формирования войск")
+		"nuke", "nuke_intercepted": return _ru_plural(n, "ядерная тревога", "ядерные тревоги", "ядерных тревог")
+		"rebellion": return _ru_plural(n, "очаг восстания", "очага восстания", "очагов восстания")
+		"border_blocked": return _ru_plural(n, "пограничное предупреждение", "пограничных предупреждения", "пограничных предупреждений")
+	return _ru_plural(n, "служебное сообщение", "служебных сообщения", "служебных сообщений")
+
+
 func _rebuild_event_feed() -> void:
 	if _ev_list_box == null:
 		return
@@ -3450,20 +3819,17 @@ func _rebuild_event_feed() -> void:
 			_ev_list_box.remove_child(ch)
 			ch.queue_free()
 
-	var shown := 0
-	for ev in _ev_history:
-		if not _event_matches_filter(ev):
-			continue
-		if shown >= 28:
-			break
-		shown += 1
-
-		var cat := str(ev.get("category", "info"))
+	var grouped := _group_filtered_events()
+	for grp in grouped:
+		var ev: Dictionary = grp["latest"]
+		var cnt: int = int(grp["count"])
+		var cat := str(grp["category"])
 		var msg := str(ev.get("message", ""))
 		var dstr := str(ev.get("date", ""))
 		var meta := _event_tag_meta(cat)
-		var norm_sb := _make_compact_style(Color(0.072, 0.098, 0.146, 0.92), Color(0.18, 0.26, 0.38, 0.85), 6, 7.0, 4.0)
-		var hov_sb := _make_compact_style(Color(0.11, 0.16, 0.25, 0.98), meta["border"], 6, 7.0, 4.0)
+		var b_col: Color = meta["border"]
+		var norm_sb := DesignTokens.make_flat_edges(DesignTokens.BG_RECESSED, b_col, 2, 1, 1, 1, 1, 8, 5)
+		var hov_sb := DesignTokens.make_flat_edges(DesignTokens.BG_HOVER, b_col, 3, 1, 1, 1, 1, 8, 5)
 
 		var card := PanelContainer.new()
 		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -3481,9 +3847,15 @@ func _rebuild_event_feed() -> void:
 		rtl.add_theme_font_size_override("normal_font_size", 11)
 		rtl.add_theme_font_size_override("bold_font_size", 11)
 		var safe_msg := msg.replace("[", "[lb]")
-		rtl.text = "[color=%s][b]%s[/b][/color] [color=#8EA5C2]%s —[/color] [color=#ECF2FA]%s[/color]" % [
-			str(meta["hex"]), str(meta["tag"]), dstr, safe_msg
-		]
+		if cnt > 1:
+			var summary_line := _event_group_label(cat, cnt)
+			rtl.text = "[color=%s][b][%s x%d][/b][/color] [color=#8A897E]%s[/color] — [color=#E6E2D8][b]%s[/b][/color]\n[color=#8A897E]Последнее: %s[/color]" % [
+				str(meta["hex"]), str(meta["tag"]), cnt, dstr, summary_line, safe_msg
+			]
+		else:
+			rtl.text = "[color=%s][b][%s][/b][/color] [color=#8A897E]%s[/color] — [color=#E6E2D8]%s[/color]" % [
+				str(meta["hex"]), str(meta["tag"]), dstr, safe_msg
+			]
 		card.add_child(rtl)
 
 		var ev_copy: Dictionary = ev
@@ -3499,17 +3871,17 @@ func _rebuild_event_feed() -> void:
 		_ev_list_box.add_child(card)
 
 	if _ev_empty_lbl != null:
-		_ev_empty_lbl.visible = (shown == 0)
-		if shown == 0:
+		_ev_empty_lbl.visible = grouped.is_empty()
+		if grouped.is_empty():
 			match _ev_filter:
-				"important":
-					_ev_empty_lbl.text = "Важных событий пока нет. Здесь отображаются события вашей страны, союзников и границ."
 				"wars":
 					_ev_empty_lbl.text = "Военных событий пока нет."
+				"economy":
+					_ev_empty_lbl.text = "Экономических и научных сводок пока нет."
 				"diplomacy":
 					_ev_empty_lbl.text = "Дипломатических событий пока нет."
 				_:
-					_ev_empty_lbl.text = "Журнал событий пуст."
+					_ev_empty_lbl.text = "Журнал сводки пуст."
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -3597,12 +3969,14 @@ func _on_incoming_territory_deal(deal: Dictionary, _from_peer_id: int) -> void:
 func _build_coop_management_ui() -> void:
 	_coop_panel = PanelContainer.new()
 	_coop_panel.visible = false
-	_coop_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	_coop_panel.offset_left = -360
-	_coop_panel.offset_right = -14
-	_coop_panel.offset_top = 56
-	_coop_panel.offset_bottom = 290
-	_coop_panel.add_theme_stylebox_override("panel", _make_compact_style(Color(0.052, 0.072, 0.112, 0.97), Color(0.26, 0.48, 0.78, 1.0), 12, 12.0, 10.0))
+	_coop_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	_coop_panel.offset_left = 54
+	_coop_panel.offset_right = 390
+	_coop_panel.offset_top = 46
+	_coop_panel.offset_bottom = 266
+	_coop_panel.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(12, 10))
+	DesignTokens.attach_glass_blur(_coop_panel, 0.86, 1.85, DesignTokens.ACCENT_BLUE, true)
+	DesignTokens.attach_corner_ticks(_coop_panel, DesignTokens.ACCENT_BLUE, 8.0, 1.5)
 	add_child(_coop_panel)
 
 	var cvb := VBoxContainer.new()
@@ -3614,12 +3988,12 @@ func _build_coop_management_ui() -> void:
 	var ct := Label.new()
 	ct.text = "УЧАСТНИКИ УПРАВЛЕНИЯ СТРАНОЙ"
 	ct.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ct.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	ct.add_theme_font_size_override("font_size", 11)
-	ct.add_theme_color_override("font_color", Color(0.46, 0.84, 1.0))
+	DesignTokens.apply_display(ct, 11, true, DesignTokens.ACCENT_BLUE)
 	ch.add_child(ct)
 	var cclose := Button.new()
 	cclose.icon = IconLibrary.get_icon("close")
+	cclose.custom_minimum_size = Vector2(24, 24)
+	DesignTokens.style_button(cclose, "ghost", 2, 2)
 	cclose.pressed.connect(func(): _coop_panel.visible = false)
 	ch.add_child(cclose)
 
@@ -3632,9 +4006,11 @@ func _build_coop_management_ui() -> void:
 	_inmatch_coop_modal.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	_inmatch_coop_modal.offset_left = -220
 	_inmatch_coop_modal.offset_right = 220
-	_inmatch_coop_modal.offset_top = -95
-	_inmatch_coop_modal.offset_bottom = 95
-	_inmatch_coop_modal.add_theme_stylebox_override("panel", _make_compact_style(Color(0.052, 0.076, 0.122, 0.98), Color(0.30, 0.62, 0.96, 1.0), 14, 16.0, 14.0))
+	_inmatch_coop_modal.offset_top = -96
+	_inmatch_coop_modal.offset_bottom = 96
+	_inmatch_coop_modal.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(16, 14))
+	DesignTokens.attach_glass_blur(_inmatch_coop_modal, 0.88, 2.0, DesignTokens.ACCENT_AMBER, true)
+	DesignTokens.attach_corner_ticks(_inmatch_coop_modal, DesignTokens.ACCENT_AMBER, 10.0, 1.5)
 	add_child(_inmatch_coop_modal)
 
 	var mvb := VBoxContainer.new()
@@ -3642,13 +4018,11 @@ func _build_coop_management_ui() -> void:
 	_inmatch_coop_modal.add_child(mvb)
 	var mh := Label.new()
 	mh.text = "ЗАПРОС НА СОВМЕСТНУЮ ИГРУ"
-	mh.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	mh.add_theme_font_size_override("font_size", 13)
-	mh.add_theme_color_override("font_color", Color(0.46, 0.84, 1.0))
+	DesignTokens.apply_display(mh, 13, true, DesignTokens.ACCENT_AMBER)
 	mvb.add_child(mh)
 	_inmatch_coop_msg = Label.new()
 	_inmatch_coop_msg.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_inmatch_coop_msg.add_theme_font_size_override("font_size", 13)
+	DesignTokens.apply_ui(_inmatch_coop_msg, 13, "regular", DesignTokens.TEXT_PRIMARY)
 	mvb.add_child(_inmatch_coop_msg)
 	var mrow := HBoxContainer.new()
 	mrow.add_theme_constant_override("separation", 10)
@@ -3657,7 +4031,8 @@ func _build_coop_management_ui() -> void:
 	mdec.text = "Отклонить"
 	mdec.icon = IconLibrary.get_icon("close")
 	mdec.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mdec.custom_minimum_size = Vector2(0, 38)
+	mdec.custom_minimum_size = Vector2(0, 36)
+	DesignTokens.style_button(mdec, "normal", 10, 6)
 	mdec.pressed.connect(func():
 		_inmatch_coop_modal.visible = false
 		GameBridge.respond_coop_request(
@@ -3670,11 +4045,11 @@ func _build_coop_management_ui() -> void:
 	)
 	mrow.add_child(mdec)
 	var macc := Button.new()
-	macc.text = "Принять"
+	macc.text = "ПРИНЯТЬ"
 	macc.icon = IconLibrary.get_icon("check")
 	macc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	macc.custom_minimum_size = Vector2(0, 38)
-	_style_btn(macc, Color(0.08, 0.36, 0.22, 0.98), Color(0.11, 0.48, 0.30, 1.0), Color(0.24, 0.82, 0.52, 1.0))
+	macc.custom_minimum_size = Vector2(0, 36)
+	DesignTokens.style_chamfer_cta(macc, "sage", 8.0, 12, 6)
 	macc.pressed.connect(func():
 		_inmatch_coop_modal.visible = false
 		GameBridge.respond_coop_request(
@@ -3699,7 +4074,7 @@ func _refresh_coop_members_panel() -> void:
 	if plist.is_empty():
 		var el := Label.new()
 		el.text = "Вы не привязаны к управлению страной."
-		el.add_theme_font_size_override("font_size", 11)
+		DesignTokens.apply_ui(el, 11, "regular", DesignTokens.TEXT_SECONDARY)
 		_coop_members_box.add_child(el)
 		return
 	for p in plist:
@@ -3707,16 +4082,15 @@ func _refresh_coop_members_panel() -> void:
 		var role_ru := "Лидер" if str(p.get("role", "")) == "leader" else "Соправитель"
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 6)
-		var lbl := Label.new()
-		lbl.text = "%s (%s)" % [str(p.get("name", "Игрок")), role_ru]
+		var lbl := DesignTokens.make_ellipsis_label("%s (%s)" % [str(p.get("name", "Игрок")), role_ru], 12, DesignTokens.TEXT_PRIMARY)
 		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		lbl.add_theme_font_size_override("font_size", 12)
 		row.add_child(lbl)
 		if am_leader and pid != GameBridge.my_peer_id:
 			var rev_b := Button.new()
 			rev_b.text = "Отозвать доступ"
 			rev_b.icon = IconLibrary.get_icon("close")
-			rev_b.custom_minimum_size = Vector2(126, 28)
+			rev_b.custom_minimum_size = Vector2(126, 26)
+			DesignTokens.style_button(rev_b, "danger", 7, 2)
 			var cap_pid := pid
 			rev_b.pressed.connect(func():
 				GameBridge.revoke_coop_member(cap_pid)
@@ -3771,115 +4145,140 @@ func _on_country_context_changed(_new_cid: int) -> void:
 func _apply_responsive_layout() -> void:
 	if _top_bar == null or _bot_bar == null or not is_inside_tree():
 		return
-	var vp_w: float = get_viewport_rect().size.x
-	if vp_w <= 10.0:
+	var vp := get_viewport_rect().size
+	var vp_w: float = vp.x
+	var vp_h: float = vp.y
+	if vp_w <= 10.0 or vp_h <= 10.0:
 		return
-	var tier := 0 if vp_w >= 1640.0 else (1 if vp_w >= 1360.0 else 2)
+	var tier := 0 if vp_w >= 1600.0 else (1 if vp_w >= 1360.0 else 2)
 	_layout_tier = tier
 
-	# Strict full-viewport anchoring (0.0 .. 1.0, zero overflow)
+	# Strict full-viewport anchoring (0.0 .. 1.0, zero clipping on 1280x720..4K & 125%/150%)
 	_top_bar.anchor_left = 0.0
 	_top_bar.anchor_right = 1.0
 	_top_bar.offset_left = 0.0
 	_top_bar.offset_right = 0.0
+	_top_bar.offset_bottom = 42.0
 	_bot_bar.anchor_left = 0.0
 	_bot_bar.anchor_right = 1.0
 	_bot_bar.offset_left = 0.0
 	_bot_bar.offset_right = 0.0
+	_bot_bar.offset_top = -42.0
 
-	var top_sep := 8 if tier == 0 else (5 if tier == 1 else 4)
-	var top_pad_x := 8.0 if tier == 0 else (6.0 if tier == 1 else 5.0)
+	var top_sep := 6 if tier == 0 else (4 if tier == 1 else 3)
+	var top_pad_x := 8 if tier == 0 else (6 if tier == 1 else 4)
 	_top_hbox.add_theme_constant_override("separation", top_sep)
-	_top_bar.add_theme_stylebox_override("panel", _make_compact_style(Color(0.052, 0.070, 0.106, 0.94), Color(0.18, 0.25, 0.36, 0.95), 0, top_pad_x, 5.0))
+	_top_bar.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(top_pad_x, 4))
 
 	if _flag_btn != null:
-		_flag_btn.custom_minimum_size = Vector2(40, 26) if tier == 0 else (Vector2(34, 24) if tier == 1 else Vector2(30, 22))
+		_flag_btn.custom_minimum_size = Vector2(36, 24) if tier == 0 else (Vector2(32, 22) if tier == 1 else Vector2(28, 20))
 	if _country_name_lbl != null:
 		_country_name_lbl.add_theme_font_size_override("font_size", 13 if tier == 0 else (12 if tier == 1 else 11))
+		_country_name_lbl.clip_text = true
 		if tier == 0:
-			_country_name_lbl.clip_text = false
-			_country_name_lbl.custom_minimum_size = Vector2(0, 0)
+			_country_name_lbl.custom_minimum_size = Vector2(160 if vp_w >= 1800.0 else 128, 0)
 		elif tier == 1:
-			_country_name_lbl.clip_text = true
-			_country_name_lbl.custom_minimum_size = Vector2(126, 0)
+			_country_name_lbl.custom_minimum_size = Vector2(102, 0)
 		else:
-			_country_name_lbl.clip_text = true
-			_country_name_lbl.custom_minimum_size = Vector2(92, 0)
+			_country_name_lbl.custom_minimum_size = Vector2(74, 0)
 
+	var cell_px := 6 if tier == 0 else (5 if tier == 1 else 4)
 	var m_sep := 4 if tier == 0 else 3
-	for mhb in _metric_boxes:
+	for mcell in _metric_boxes:
+		if mcell is PanelContainer and mcell != _wars_box:
+			(mcell as PanelContainer).add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(cell_px, 2))
+	for mhb in _metric_hboxes:
 		mhb.add_theme_constant_override("separation", m_sep)
 	for mp in _metric_prefixes:
 		var lbl: Label = mp["lbl"]
 		if tier == 0:
 			lbl.visible = true
 			lbl.text = str(mp["wide"])
-			lbl.add_theme_font_size_override("font_size", 11)
+			lbl.add_theme_font_size_override("font_size", 10)
 		elif tier == 1:
 			lbl.visible = true
 			lbl.text = str(mp["med"])
-			lbl.add_theme_font_size_override("font_size", 10)
+			lbl.add_theme_font_size_override("font_size", 9)
 		else:
 			lbl.visible = false
-	var val_fs := 13 if tier == 0 else (12 if tier == 1 else 11)
+	var val_fs := 12 if tier == 0 else (11 if tier == 1 else 10)
 	for vl in _metric_vals:
 		vl.add_theme_font_size_override("font_size", val_fs)
 
 	if _income_lbl != null:
 		_income_lbl.visible = (vp_w >= 1460.0)
-		_income_lbl.add_theme_font_size_override("font_size", 11 if tier == 0 else 10)
+		_income_lbl.add_theme_font_size_override("font_size", 10)
 	if _date_lbl != null:
-		_date_lbl.add_theme_font_size_override("font_size", 13 if tier == 0 else (12 if tier == 1 else 11))
+		_date_lbl.add_theme_font_size_override("font_size", 12 if tier == 0 else (11 if tier == 1 else 10))
+	if _date_cell != null:
+		_date_cell.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(7 if tier == 0 else 5, 3))
 
-	var btn_px := 7.0 if tier == 0 else (5.0 if tier == 1 else 4.0)
-	var spd_w := 28.0 if tier == 0 else (25.0 if tier == 1 else 23.0)
+	var spd_w := 26.0 if tier == 0 else (23.0 if tier == 1 else 21.0)
 	var spd_fs := 11 if tier <= 1 else 10
 	for sb in _speed_btns:
-		sb.custom_minimum_size = Vector2(spd_w, 26)
+		sb.custom_minimum_size = Vector2(spd_w, 24)
 		sb.add_theme_font_size_override("font_size", spd_fs)
-		_style_compact_btn(sb, Color(0.088, 0.118, 0.176, 0.94), Color(0.14, 0.20, 0.30, 1.0), Color(0.22, 0.30, 0.44, 0.92), 4.0 if tier == 0 else 2.0, 2.0)
+	call_deferred("_update_speed_buttons")
 
 	if _coop_btn != null:
 		_coop_btn.add_theme_font_size_override("font_size", 11 if tier <= 1 else 10)
-		_style_compact_btn(_coop_btn, Color(0.085, 0.140, 0.220, 0.94), Color(0.13, 0.22, 0.34, 1.0), Color(0.24, 0.44, 0.72, 0.95), btn_px, 2.0)
+		DesignTokens.style_button(_coop_btn, "steel", 7 if tier <= 1 else 4, 2)
 	if _qsave_btn != null:
-		_qsave_btn.custom_minimum_size = Vector2(28 if tier <= 1 else 26, 26)
-		_style_compact_btn(_qsave_btn, Color(0.088, 0.118, 0.176, 0.94), Color(0.14, 0.20, 0.30, 1.0), Color(0.22, 0.30, 0.44, 0.92), 4.0, 2.0)
+		_qsave_btn.custom_minimum_size = Vector2(28 if tier <= 1 else 25, 28)
 	if _menu_btn != null:
+		_menu_btn.text = "Меню" if vp_w >= 1340.0 else ""
+		_menu_btn.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT if vp_w >= 1340.0 else HORIZONTAL_ALIGNMENT_CENTER
+		_menu_btn.custom_minimum_size = Vector2(0 if vp_w >= 1340.0 else 28, 28)
 		_menu_btn.add_theme_font_size_override("font_size", 12 if tier == 0 else 11)
-		_style_compact_btn(_menu_btn, Color(0.10, 0.13, 0.19, 0.94), Color(0.16, 0.22, 0.32, 1.0), Color(0.26, 0.36, 0.50, 0.92), btn_px, 2.0)
+		DesignTokens.style_button(_menu_btn, "recessed", 7 if vp_w >= 1340.0 else 4, 2)
 
-	# Bottom bar adaptive buttons (all 12 tools fit cleanly even on 1280x720 and 1536x864 @125% DPI)
-	var bot_sep := 6 if tier == 0 else (4 if tier == 1 else 3)
-	var bot_px := 8.0 if tier == 0 else (6.0 if tier == 1 else 5.0)
+	# Bottom bar compact mode strip + embedded status cell + docked log button
+	var bot_sep := 5 if tier == 0 else (4 if tier == 1 else 3)
 	var bot_fs := 12 if tier == 0 else (11 if tier == 1 else 10)
-	var use_short_bot := (vp_w < 1600.0)
+	var use_short_bot := (vp_w < 1540.0)
 	_bot_hbox.add_theme_constant_override("separation", bot_sep)
-	_bot_bar.add_theme_stylebox_override("panel", _make_compact_style(Color(0.052, 0.070, 0.106, 0.94), Color(0.18, 0.25, 0.36, 0.95), 0, top_pad_x, 5.0))
+	_bot_bar.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(top_pad_x, 4))
 	for td in _bot_tool_btns:
 		var b: Button = td["btn"]
 		b.text = str(td["short"]) if use_short_bot else str(td["wide"])
 		b.add_theme_font_size_override("font_size", bot_fs)
-		_style_compact_btn(b, Color(0.086, 0.116, 0.172, 0.94), Color(0.14, 0.20, 0.30, 1.0), Color(0.22, 0.30, 0.44, 0.92), bot_px, 3.0)
+	_update_bottom_mode_styles()
 
-	# Hover pill & HQ Event Feed strictly inset from edges
-	if _hover_pill != null:
-		var pill_w := clampf(vp_w * 0.42, 340.0, 560.0)
-		_hover_pill.offset_left = 10.0
-		_hover_pill.offset_right = 10.0 + pill_w
-		_hover_pill.offset_bottom = -52.0
-		_hover_pill.offset_top = -80.0
-	if _ev_collapsed_btn != null:
-		_ev_collapsed_btn.offset_right = -16.0
-		_ev_collapsed_btn.offset_left = -212.0
-		_ev_collapsed_btn.offset_bottom = -52.0
-		_ev_collapsed_btn.offset_top = -86.0
+	# Fit drawer width cleanly on narrow 1280x720 screens
+	_drawer_width = clampf(472.0, 360.0, vp_w - 68.0)
+	if _drawer_panel != null:
+		_drawer_panel.custom_minimum_size = Vector2(_drawer_width, minf(420.0, vp_h - 110.0))
+		if _drawer_open:
+			_drawer_panel.offset_left = 52.0
+			_drawer_panel.offset_right = 52.0 + _drawer_width
+		else:
+			_drawer_panel.offset_left = -_drawer_width - 16.0
+			_drawer_panel.offset_right = -16.0
+
+	if _ctx_bar != null and _ctx_bar.visible:
+		call_deferred("_fit_contextual_bar")
+
 	if _ev_panel != null:
-		var ev_w := 464.0 if vp_w >= 1400.0 else 390.0
-		_ev_panel.offset_right = -16.0
-		_ev_panel.offset_left = -16.0 - ev_w
-		_ev_panel.offset_bottom = -52.0
-		_ev_panel.offset_top = -256.0
+		var ev_w := clampf(450.0, 340.0, vp_w - 68.0)
+		var ev_h := clampf(276.0, 200.0, vp_h - 120.0)
+		_ev_panel.offset_right = -10.0
+		_ev_panel.offset_left = -10.0 - ev_w
+		_ev_panel.offset_bottom = -48.0
+		_ev_panel.offset_top = -48.0 - ev_h
+
+	if _sel_bar_panel != null:
+		var sel_w := clampf(540.0, 420.0, vp_w - 140.0)
+		_sel_bar_panel.offset_left = -sel_w * 0.5
+		_sel_bar_panel.offset_right = sel_w * 0.5
+		_sel_bar_panel.offset_bottom = -92.0
+		_sel_bar_panel.offset_top = -156.0
+
+	if _stack_panel != null:
+		var st_w := 290.0 if vp_w < 1380.0 else 320.0
+		_stack_panel.offset_left = 54.0
+		_stack_panel.offset_right = 54.0 + st_w
+		_stack_panel.offset_bottom = -162.0 if vp_w < 1380.0 else -92.0
+		_stack_panel.offset_top = _stack_panel.offset_bottom - 246.0
 
 	if visible and GameBridge.is_multiplayer:
 		var mcnt := maxi(1, GameBridge.get_country_players(GameBridge.player_country_id).size())

@@ -22,38 +22,40 @@ var _upgrade_btn: Button
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(468, 460)
+	custom_minimum_size = Vector2(440, 440)
 	set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	offset_left = -484
-	offset_right = -16
-	offset_top = 64
-	offset_bottom = 556
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	add_theme_stylebox_override("panel", _make_style(Color(0.052, 0.074, 0.114, 0.97), Color(0.26, 0.62, 0.88, 0.96), 12, 14.0, 12.0))
+	add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(14, 12))
+	DesignTokens.attach_glass_blur(self, 0.85, 1.85, DesignTokens.ACCENT_BLUE, true)
+	DesignTokens.attach_corner_ticks(self, DesignTokens.ACCENT_BLUE, 10.0, 1.5)
 	_build_ui()
+	get_viewport().size_changed.connect(_fit_to_viewport)
+	_fit_to_viewport()
 	GameBridge.state_updated.connect(func():
 		if visible:
 			refresh()
 	)
 
 
-func _make_style(bg: Color, border: Color, radius: int = 8, px: float = 10.0, py: float = 7.0) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = px
-	sb.content_margin_right = px
-	sb.content_margin_top = py
-	sb.content_margin_bottom = py
-	return sb
+func _fit_to_viewport() -> void:
+	var vp := get_viewport_rect().size
+	if vp.x < 100.0 or vp.y < 100.0:
+		vp = Vector2(1600, 900)
+	var w := minf(460.0, vp.x - 66.0)
+	offset_right = -10.0
+	offset_left = -10.0 - w
+	offset_top = 48.0
+	offset_bottom = minf(548.0, vp.y - 48.0)
+
+
+func _make_style(bg: Color, border: Color, radius: int = 1, px: float = 10.0, py: float = 7.0) -> StyleBoxFlat:
+	return DesignTokens.make_flat(bg, border, clampi(radius, 0, 2), 1, int(round(px)), int(round(py)))
 
 
 func _style_btn(b: Button, bg: Color, hov: Color, brd: Color) -> void:
-	b.add_theme_stylebox_override("normal", _make_style(bg, brd, 7, 8.0, 4.0))
-	b.add_theme_stylebox_override("hover", _make_style(hov, brd.lightened(0.2), 7, 8.0, 4.0))
-	b.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.15), brd, 7, 8.0, 4.0))
+	b.add_theme_stylebox_override("normal", _make_style(bg, brd, 1, 8.0, 4.0))
+	b.add_theme_stylebox_override("hover", _make_style(hov, brd.lightened(0.18), 1, 8.0, 4.0))
+	b.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.15), DesignTokens.ACCENT_AMBER, 1, 8.0, 4.0))
 
 
 func _build_ui() -> void:
@@ -74,19 +76,15 @@ func _build_ui() -> void:
 	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	hdr.add_child(ic)
 
-	_title_lbl = Label.new()
-	_title_lbl.text = "ВОЕННАЯ БАЗА"
+	_title_lbl = DesignTokens.make_ellipsis_label("ВОЕННАЯ БАЗА", 14, DesignTokens.ACCENT_BLUE)
+	DesignTokens.apply_display(_title_lbl, 14, true, DesignTokens.ACCENT_BLUE)
 	_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_title_lbl.clip_text = true
-	_title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_title_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_title_lbl.add_theme_font_size_override("font_size", 13)
-	_title_lbl.add_theme_color_override("font_color", Color(0.56, 0.86, 1.0))
 	hdr.add_child(_title_lbl)
 
 	var close_b := Button.new()
 	close_b.icon = IconLibrary.get_icon("close")
 	close_b.custom_minimum_size = Vector2(26, 26)
+	DesignTokens.style_button(close_b, "ghost", 2, 2)
 	close_b.pressed.connect(func():
 		visible = false
 		AudioSynth.play_click()
@@ -94,30 +92,25 @@ func _build_ui() -> void:
 	hdr.add_child(close_b)
 
 	var info_card := PanelContainer.new()
-	info_card.add_theme_stylebox_override("panel", _make_style(Color(0.068, 0.096, 0.146, 0.94), Color(0.20, 0.30, 0.46, 0.90), 8, 10.0, 7.0))
+	info_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 7))
 	root.add_child(info_card)
 	var ivb := VBoxContainer.new()
 	ivb.add_theme_constant_override("separation", 4)
 	info_card.add_child(ivb)
 
 	_stats_lbl = Label.new()
-	_stats_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_stats_lbl.add_theme_font_size_override("font_size", 11)
-	_stats_lbl.add_theme_color_override("font_color", Color(0.96, 0.94, 0.82))
+	DesignTokens.apply_mono(_stats_lbl, 11, true, DesignTokens.TEXT_PRIMARY)
 	ivb.add_child(_stats_lbl)
 
 	_bonus_lbl = Label.new()
 	_bonus_lbl.text = "Бонусы базы: нет истощения | ремонт 3x | содержание -45% | оборона +52%"
 	_bonus_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_bonus_lbl.add_theme_font_size_override("font_size", 10)
-	_bonus_lbl.add_theme_color_override("font_color", Color(0.42, 0.92, 0.62))
+	DesignTokens.apply_ui(_bonus_lbl, 10, "medium", DesignTokens.ACCENT_GREEN)
 	ivb.add_child(_bonus_lbl)
 
 	var lcap := Label.new()
 	lcap.text = "ГАРНИЗОН БАЗЫ (ПКМ ПО БАЗЕ — РАЗМЕСТИТЬ ВОЙСКА)"
-	lcap.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	lcap.add_theme_font_size_override("font_size", 10)
-	lcap.add_theme_color_override("font_color", Color(0.62, 0.78, 0.96))
+	DesignTokens.apply_display(lcap, 10, true, DesignTokens.TEXT_SECONDARY)
 	root.add_child(lcap)
 
 	var sc := ScrollContainer.new()
@@ -139,16 +132,14 @@ func _build_ui() -> void:
 	_deploy_sel_btn = Button.new()
 	_deploy_sel_btn.text = "Развернуть выбранные"
 	_deploy_sel_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_deploy_sel_btn.add_theme_font_size_override("font_size", 11)
-	_style_btn(_deploy_sel_btn, Color(0.10, 0.28, 0.42, 0.96), Color(0.14, 0.38, 0.56, 1.0), Color(0.32, 0.68, 0.96, 1.0))
+	DesignTokens.style_button(_deploy_sel_btn, "steel", 8, 5)
 	_deploy_sel_btn.pressed.connect(_on_deploy_selected)
 	r1.add_child(_deploy_sel_btn)
 
 	_deploy_all_btn = Button.new()
 	_deploy_all_btn.text = "Развернуть весь гарнизон"
 	_deploy_all_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_deploy_all_btn.add_theme_font_size_override("font_size", 11)
-	_style_btn(_deploy_all_btn, Color(0.10, 0.34, 0.22, 0.96), Color(0.14, 0.46, 0.30, 1.0), Color(0.24, 0.78, 0.48, 1.0))
+	DesignTokens.style_button(_deploy_all_btn, "sage", 8, 5)
 	_deploy_all_btn.pressed.connect(_on_deploy_all)
 	r1.add_child(_deploy_all_btn)
 
@@ -160,8 +151,7 @@ func _build_ui() -> void:
 	_deploy_front_btn.text = "Отправить в точку"
 	_deploy_front_btn.icon = IconLibrary.get_icon("arrow")
 	_deploy_front_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_deploy_front_btn.add_theme_font_size_override("font_size", 10)
-	_style_btn(_deploy_front_btn, Color(0.36, 0.24, 0.08, 0.96), Color(0.48, 0.32, 0.11, 1.0), Color(0.94, 0.72, 0.26, 1.0))
+	DesignTokens.style_button(_deploy_front_btn, "amber", 8, 5)
 	_deploy_front_btn.pressed.connect(_on_deploy_to_point)
 	r2.add_child(_deploy_front_btn)
 
@@ -169,8 +159,7 @@ func _build_ui() -> void:
 	_upgrade_btn.text = "Улучшить базу"
 	_upgrade_btn.icon = IconLibrary.get_icon("plus")
 	_upgrade_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_upgrade_btn.add_theme_font_size_override("font_size", 10)
-	_style_btn(_upgrade_btn, Color(0.14, 0.18, 0.28, 0.96), Color(0.20, 0.26, 0.40, 1.0), Color(0.44, 0.58, 0.80, 1.0))
+	DesignTokens.style_button(_upgrade_btn, "normal", 8, 5)
 	_upgrade_btn.pressed.connect(_on_upgrade_pressed)
 	r2.add_child(_upgrade_btn)
 
@@ -278,10 +267,7 @@ func refresh() -> void:
 			var btn := Button.new()
 			btn.custom_minimum_size = Vector2(0, 34)
 			btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-			btn.add_theme_stylebox_override("normal", _make_style(
-				Color(0.12, 0.24, 0.38, 0.96) if is_sel else Color(0.072, 0.100, 0.150, 0.94),
-				Color(0.42, 0.76, 1.0, 1.0) if is_sel else Color(0.18, 0.27, 0.40, 0.88), 6, 6.0, 3.0
-			))
+			DesignTokens.style_button(btn, "amber" if is_sel else "recessed", 6, 3)
 			var cap_uid := uid
 			btn.pressed.connect(func():
 				_selected_garrison_ids[cap_uid] = not bool(_selected_garrison_ids.get(cap_uid, false))

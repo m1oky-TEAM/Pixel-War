@@ -17,11 +17,13 @@ var territory_deal_dlg: TerritoryDealDialog
 
 
 func _ready() -> void:
-	# Apply crisp MSDF default UI font globally so fullscreen / 2K / 125% DPI stays razor-sharp
+	# Apply crisp three-tier MSDF typography globally (IBM Plex Sans UI body + JetBrains Mono numbers + Tektur display)
 	var proj_theme := ThemeDB.get_project_theme()
 	if proj_theme != null:
-		proj_theme.default_font = IconLibrary.get_mono_font(false)
-		proj_theme.set_font("bold_font", "RichTextLabel", IconLibrary.get_mono_font(true))
+		proj_theme.default_font = IconLibrary.get_ui_font("regular")
+		proj_theme.set_font("bold_font", "RichTextLabel", IconLibrary.get_ui_font("semibold"))
+		proj_theme.set_font("mono_font", "RichTextLabel", IconLibrary.get_mono_font(false))
+		proj_theme.set_font("font", "SpinBox", IconLibrary.get_mono_font(false))
 
 	var world_root := get_node_or_null("WorldRoot")
 	if world_root == null:

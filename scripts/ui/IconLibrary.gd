@@ -1,11 +1,16 @@
 class_name IconLibrary
 extends RefCounted
-## Central loader for minimalist 24x24 SVG vector icons, JetBrains Mono font, and Russian UI localization helpers.
+## Central loader for monochrome 24x24 SVG vector icons (HiDPI DPITexture),
+## three-tier MSDF typography (Tektur display, IBM Plex Sans UI, JetBrains Mono tabular numbers),
+## pixel-art map sprites, and Russian UI localization helpers.
 
 static var _icon_cache: Dictionary = {}
 static var _sprite_cache: Dictionary = {}
 static var _mono_font: Font = null
 static var _mono_bold: Font = null
+static var _ui_fonts: Dictionary = {}
+static var _display_font: Font = null
+static var _display_bold: Font = null
 
 const GOV_RU := {
 	"democracy": "Демократия",
@@ -40,11 +45,17 @@ static func get_icon(icon_name: String) -> Texture2D:
 	if _icon_cache.has(icon_name):
 		return _icon_cache[icon_name]
 	var path := "res://assets/icons/%s.svg" % icon_name
-	if ResourceLoader.exists(path):
-		var tex := load(path) as Texture2D
-		if tex != null:
-			_icon_cache[icon_name] = tex
-			return tex
+	# Prefer DPITexture (Godot 4.5+) so monochrome SVGs rasterize cleanly at exact HiDPI / 125%-200% scale
+	if ClassDB.class_exists("DPITexture") and FileAccess.file_exists(path):
+		var svg_str := FileAccess.get_file_as_string(path)
+		if not svg_str.is_empty():
+			var dpi_tex = ClassDB.instantiate("DPITexture")
+			if dpi_tex != null and dpi_tex.has_method("set_source"):
+				dpi_tex.call("set_source", svg_str)
+				if dpi_tex is Texture2D:
+					_icon_cache[icon_name] = dpi_tex
+					return dpi_tex
+	# Fallback: crisp 2x SVG rasterization or imported resource
 	if FileAccess.file_exists(path):
 		var f := FileAccess.open(path, FileAccess.READ)
 		if f != null:
@@ -53,6 +64,11 @@ static func get_icon(icon_name: String) -> Texture2D:
 				var itex := ImageTexture.create_from_image(img)
 				_icon_cache[icon_name] = itex
 				return itex
+	if ResourceLoader.exists(path):
+		var tex := load(path) as Texture2D
+		if tex != null:
+			_icon_cache[icon_name] = tex
+			return tex
 	return null
 
 
@@ -100,6 +116,57 @@ static func _load_msdf_font(path: String) -> Font:
 		if res is Font:
 			return res as Font
 	return ThemeDB.fallback_font
+
+
+static func get_ui_font(weight: String = "regular") -> Font:
+	var key := weight.to_lower()
+	if _ui_fonts.has(key):
+		return _ui_fonts[key]
+	var path := "res://assets/fonts/IBMPlexSans-Regular.ttf"
+	match key:
+		"medium":
+			path = "res://assets/fonts/IBMPlexSans-Medium.ttf"
+		"semibold":
+			path = "res://assets/fonts/IBMPlexSans-SemiBold.ttf"
+		"bold":
+			path = "res://assets/fonts/IBMPlexSans-Bold.ttf"
+		_:
+			key = "regular"
+	var f := _load_msdf_font(path)
+	if f == ThemeDB.fallback_font:
+		f = get_mono_font(key == "bold" or key == "semibold")
+	_ui_fonts[key] = f
+	return f
+
+
+static func get_display_font(bold: bool = true) -> Font:
+	if bold and _display_bold != null:
+		return _display_bold
+	if not bold and _display_font != null:
+		return _display_font
+	var base := _load_msdf_font("res://assets/fonts/Tektur-Variable.ttf")
+	if base != ThemeDB.fallback_font:
+		var fv := FontVariation.new()
+		fv.base_font = base
+		var ts := TextServerManager.get_primary_interface()
+		if ts != null:
+			var wght_tag: int = ts.name_to_tag("wght")
+			var wdth_tag: int = ts.name_to_tag("wdth")
+			fv.variation_opentype = {
+				wght_tag: (700 if bold else 600),
+				wdth_tag: 100
+			}
+		if bold:
+			_display_bold = fv
+		else:
+			_display_font = fv
+		return fv
+	var fallback := get_ui_font("bold" if bold else "semibold")
+	if bold:
+		_display_bold = fallback
+	else:
+		_display_font = fallback
+	return fallback
 
 
 static func get_mono_font(bold: bool = false) -> Font:

@@ -97,8 +97,11 @@ var _box_start_screen := Vector2.ZERO
 var _box_start_world := Vector2.ZERO
 var _box_end_world := Vector2.ZERO
 
-# Lightweight live caches
+# Lightweight live caches (strict 1:1 authoritative mirror of C++20 sim — zero client-invented units!)
 var _units_cache: Array = []
+var _units_by_id: Dictionary = {} # uid -> unit Dict (strict 1:1 lookup for real target lines)
+var _unit_vis: Dictionary = {}    # uid -> {"pos": Vector2, "facing": Vector2, "recoil": float, "hit_flash": float, "last_hp": float}
+var _spawn_badges_cache: Array = [] # Waiting exit queues on cities & military bases ("Выход: N")
 var _battles_cache: Array = []
 var _active_lassos: Array = []
 var _regions_cache: Array = []
@@ -108,14 +111,18 @@ var _country_colors: Dictionary = {}
 var _country_flags: Dictionary = {}
 var _unit_sprites: Dictionary = {}
 var _city_sprites: Dictionary = {}
-var _unit_facing: Dictionary = {} # uid -> Vector2 direction
-var _rendered_stacks: Array = [] # Visible corps stacks for batched draw & click hit-test
+var _rendered_stacks: Array = [] # Visible tight same-tile stacks for batched draw & click hit-test
 var _rendered_airbases: Array = [] # Visible airbase wing badges beside cities
 var _rendered_bases: Array = [] # Visible military bases for click & RMB garrison hit-test
-var _rendered_battles: Array = [] # Visible battle pills for click -> War Analyzer
 var _deploy_base_id: int = -1
 var _deploy_unit_ids: Array = []
 var _nuke_fx: Array = []
+var _vfx_tracers: Array = []     # Capped (300) direct-fire tracers & parabolic artillery shells
+var _vfx_explosions: Array = []  # Capped (150) muzzle/impact bursts & unit destruction explosions
+var _vfx_wrecks: Array = []      # Capped (80) fading dark smoke craters / wrecks after unit death
+const MAX_VFX_TRACERS := 300
+const MAX_VFX_EXPLOSIONS := 150
+const MAX_VFX_WRECKS := 80
 var _battle_font: Font = null
 
 
@@ -302,6 +309,12 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 		else:
 			city_overlay._clear_cities()
 
+	_unit_vis.clear()
+	_units_by_id.clear()
+	_vfx_tracers.clear()
+	_vfx_explosions.clear()
+	_vfx_wrecks.clear()
+	_spawn_badges_cache.clear()
 	_refresh_live_caches()
 	focus_on_country(GameBridge.player_country_id, true)
 	if city_overlay != null:
@@ -481,16 +494,116 @@ func _refresh_live_caches() -> void:
 	_battles_cache = GameBridge.sim.call("get_active_battles")
 	_active_lassos = GameBridge.sim.call("get_active_lasso_orders")
 	_bases_cache = GameBridge.sim.call("get_military_bases_snapshot")
+	if GameBridge.sim.has_method("get_spawn_queue_badges"):
+		_spawn_badges_cache = GameBridge.sim.call("get_spawn_queue_badges", GameBridge.player_country_id)
+	else:
+		_spawn_badges_cache = []
+
+	# Strict 1:1 authoritative unit reconciliation:
+	# 1 unique unit_id -> max 1 visual entry; dead or garrisoned units are pruned IMMEDIATELY (ZERO phantom clones!)
+	_units_by_id.clear()
+	var alive_open_ids: Dictionary = {}
+	var snap_thresh_sq: float = (80.0 * map_scale) * (80.0 * map_scale)
+	for u in _units_cache:
+		var uid := int(u["id"])
+		_units_by_id[uid] = u
+		if int(u.get("garrison_base_id", 0)) > 0:
+			continue
+		alive_open_ids[uid] = true
+		var srv_pos := Vector2(float(u["x"]), float(u["y"])) * map_scale
+		var fang := float(u.get("facing_angle", 0.0))
+		var srv_dir := Vector2(cos(fang), sin(fang))
+		var cur_hp := float(u.get("hp", 100.0))
+		if not _unit_vis.has(uid):
+			_unit_vis[uid] = {
+				"pos": srv_pos,
+				"srv_pos": srv_pos,
+				"facing": srv_dir,
+				"recoil": 0.0,
+				"hit_flash": 0.0,
+				"last_hp": cur_hp,
+			}
+		else:
+			var vs: Dictionary = _unit_vis[uid]
+			var prev_pos: Vector2 = vs["pos"]
+			# Hard snap ONLY on huge emergency jumps (>80 world px: save load / base deploy)
+			if prev_pos.distance_squared_to(srv_pos) > snap_thresh_sq:
+				vs["pos"] = srv_pos
+			vs["srv_pos"] = srv_pos
+			vs["facing"] = srv_dir
+			if cur_hp < float(vs["last_hp"]) - 0.15:
+				vs["hit_flash"] = 1.0
+			vs["last_hp"] = cur_hp
+
+	# Immediately prune dead, merged, or garrisoned unit visual entries (ZERO zombie sprites!)
+	var stale_uids: Array = []
+	for k in _unit_vis.keys():
+		if not alive_open_ids.has(k):
+			stale_uids.append(k)
+	for su in stale_uids:
+		_unit_vis.erase(su)
+
+	# Consume synchronized C++20 FireEvent & UnitDestroyed VFX (viewport-culled & pool-capped!)
+	if GameBridge.sim.has_method("pop_combat_vfx_events"):
+		var vfx_pkg: Dictionary = GameBridge.sim.call("pop_combat_vfx_events")
+		var cam_z := maxf(0.15, camera.zoom.x)
+		var vp_half := (get_viewport_rect().size * 0.55) / cam_z
+		var vfx_rect := Rect2(camera.position - vp_half, vp_half * 2.0)
+
+		var fires: Array = vfx_pkg.get("fires", [])
+		for fe in fires:
+			var sx := float(fe.get("sx", 0.0))
+			var sy := float(fe.get("sy", 0.0))
+			var hx := float(fe.get("hx", 0.0))
+			var hy := float(fe.get("hy", 0.0))
+			var sp_w := Vector2(sx, sy) * map_scale
+			var hp_w := Vector2(hx, hy) * map_scale
+			# Strict Viewport Culling: zero VFX allocated outside camera view!
+			if not (vfx_rect.has_point(sp_w) or vfx_rect.has_point(hp_w)):
+				continue
+			var sh_id := int(fe.get("shooter_id", 0))
+			var tg_id := int(fe.get("target_id", 0))
+			var wtype := int(fe.get("weapon_type", 0))
+			if _unit_vis.has(sh_id):
+				sp_w = _unit_vis[sh_id]["pos"]
+				# Micro-recoil kickback on cannon/artillery/MLRS shots!
+				_unit_vis[sh_id]["recoil"] = 2.0 if wtype >= 2 else (1.0 if wtype == 1 else 0.45)
+			if _unit_vis.has(tg_id):
+				hp_w = _unit_vis[tg_id]["pos"]
+				_unit_vis[tg_id]["hit_flash"] = 1.0
+			if _vfx_tracers.size() < MAX_VFX_TRACERS:
+				var dur := 0.22 if wtype <= 1 else (0.32 if wtype == 2 else 0.56)
+				_vfx_tracers.append({
+					"from": sp_w,
+					"to": hp_w,
+					"wtype": wtype,
+					"t": 0.0,
+					"dur": dur,
+					"impact_done": false,
+				})
+			if visible:
+				AudioSynth.play_weapon_fire(wtype, hx, hy)
+
+		var destroys: Array = vfx_pkg.get("destroys", [])
+		for de in destroys:
+			var dx := float(de.get("x", 0.0))
+			var dy := float(de.get("y", 0.0))
+			var dp_w := Vector2(dx, dy) * map_scale
+			if not vfx_rect.has_point(dp_w):
+				continue
+			if _vfx_explosions.size() < MAX_VFX_EXPLOSIONS:
+				_vfx_explosions.append({"pos": dp_w, "t": 0.0, "dur": 0.58, "size": 1.65, "kill": true})
+			if _vfx_wrecks.size() >= MAX_VFX_WRECKS:
+				_vfx_wrecks.remove_at(0)
+			_vfx_wrecks.append({"pos": dp_w, "t": 0.0, "dur": 5.2, "armored": str(de.get("type", "")) != "infantry"})
+			if visible:
+				AudioSynth.play_unit_explosion(dx, dy)
 
 	# Drop dead or freshly garrisoned units from current open-map selection & keep bottom bar synced
 	if not selected_unit_ids.is_empty():
-		var alive_ids: Dictionary = {}
-		for u in _units_cache:
-			if int(u.get("garrison_base_id", 0)) == 0:
-				alive_ids[int(u["id"])] = true
 		var kept: Array[int] = []
 		for sid in selected_unit_ids:
-			if alive_ids.has(sid):
+			if alive_open_ids.has(sid):
 				kept.append(sid)
 		selected_unit_ids = kept
 		selected_unit_id = kept[0] if not kept.is_empty() else -1
@@ -696,6 +809,58 @@ func _process(delta: float) -> void:
 			city_overlay.queue_redraw()
 		tactical_overlay.queue_redraw()
 
+	# Smooth per-frame exponential interpolation for ALL active units (ZERO rubber-banding / network jitter!)
+	var u_blend := clampf(1.0 - exp(-14.0 * delta), 0.0, 1.0)
+	var any_unit_anim := false
+	for k in _unit_vis.keys():
+		var vs: Dictionary = _unit_vis[k]
+		var cur_p: Vector2 = vs["pos"]
+		var srv_p: Vector2 = vs["srv_pos"]
+		if cur_p.distance_squared_to(srv_p) > 0.002:
+			vs["pos"] = cur_p.lerp(srv_p, u_blend)
+			any_unit_anim = true
+		else:
+			vs["pos"] = srv_p
+		var rec: float = float(vs["recoil"])
+		if rec > 0.01:
+			vs["recoil"] = maxf(0.0, rec - delta * 11.0)
+			any_unit_anim = true
+		var hf: float = float(vs["hit_flash"])
+		if hf > 0.01:
+			vs["hit_flash"] = maxf(0.0, hf - delta * 6.5)
+			any_unit_anim = true
+
+	# Step capped Combat VFX pools (tracers, artillery shells, impact bursts, fading wrecks)
+	var any_vfx := false
+	if not _vfx_tracers.is_empty():
+		any_vfx = true
+		for i in range(_vfx_tracers.size() - 1, -1, -1):
+			var tr: Dictionary = _vfx_tracers[i]
+			var nt := float(tr["t"]) + delta
+			tr["t"] = nt
+			var dur := maxf(0.05, float(tr["dur"]))
+			if nt >= dur:
+				if not bool(tr["impact_done"]) and _vfx_explosions.size() < MAX_VFX_EXPLOSIONS:
+					tr["impact_done"] = true
+					var wt := int(tr["wtype"])
+					var esz := 0.55 if wt <= 1 else (1.05 if wt == 2 else 1.45)
+					_vfx_explosions.append({"pos": tr["to"], "t": 0.0, "dur": 0.34 if wt <= 1 else 0.48, "size": esz, "kill": false})
+				_vfx_tracers.remove_at(i)
+	if not _vfx_explosions.is_empty():
+		any_vfx = true
+		for i in range(_vfx_explosions.size() - 1, -1, -1):
+			var ex: Dictionary = _vfx_explosions[i]
+			ex["t"] = float(ex["t"]) + delta
+			if float(ex["t"]) >= float(ex["dur"]):
+				_vfx_explosions.remove_at(i)
+	if not _vfx_wrecks.is_empty():
+		any_vfx = true
+		for i in range(_vfx_wrecks.size() - 1, -1, -1):
+			var wr: Dictionary = _vfx_wrecks[i]
+			wr["t"] = float(wr["t"]) + delta
+			if float(wr["t"]) >= float(wr["dur"]):
+				_vfx_wrecks.remove_at(i)
+
 	if not _nuke_fx.is_empty():
 		for i in range(_nuke_fx.size() - 1, -1, -1):
 			var prev_t: float = float(_nuke_fx[i]["t"])
@@ -709,7 +874,7 @@ func _process(delta: float) -> void:
 			if next_t > 2.4:
 				_nuke_fx.remove_at(i)
 		tactical_overlay.queue_redraw()
-	elif _drawing_lasso or _draft_lasso_active or _box_dragging or not _battles_cache.is_empty() or tool_mode == "build_base" or tool_mode == "deploy_base_target":
+	elif any_unit_anim or any_vfx or _drawing_lasso or _draft_lasso_active or _box_dragging or not _battles_cache.is_empty() or tool_mode == "build_base" or tool_mode == "deploy_base_target":
 		tactical_overlay.queue_redraw()
 
 
@@ -1037,15 +1202,7 @@ func _handle_left_click(pressed: bool) -> void:
 		var z_click := maxf(0.35, camera.zoom.x)
 		var inv_zc := 1.0 / z_click
 
-		# 0. Check Battle Progress Pills first -> opens War Analyzer directly on that conflict!
-		for br in _rendered_battles:
-			var brect: Rect2 = br["rect"]
-			if brect.grow(4.0 * inv_zc).has_point(wpos):
-				battle_clicked.emit(int(br["attacker_id"]), int(br["defender_id"]))
-				AudioSynth.play_click()
-				return
-
-		# 0b. Check Military Bases -> opens Military Base Garrison & Deployment Dialog!
+		# 0. Check Military Bases -> opens Military Base Garrison & Deployment Dialog!
 		for rb in _rendered_bases:
 			var bpos: Vector2 = rb["pos"]
 			if bpos.distance_to(wpos) <= 18.0 * inv_zc:
@@ -1325,7 +1482,22 @@ func _draw_tactical_overlay() -> void:
 			tactical_overlay.draw_string(_battle_font, Vector2.ZERO, g_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.84, 0.96, 1.0))
 			tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
-	# 4. Viewport-Culled 2.5D Isometric Corps Stacks & Separated Airbase Wings!
+	# 3d. Fading Battlefield Wrecks / Craters after real unit destruction (drawn beneath active units)
+	if _battle_font == null:
+		_battle_font = IconLibrary.get_mono_font(true)
+	for wr in _vfx_wrecks:
+		var wp: Vector2 = wr["pos"]
+		if not cam_rect.has_point(wp):
+			continue
+		var frac := clampf(float(wr["t"]) / maxf(0.1, float(wr["dur"])), 0.0, 1.0)
+		var alpha := (1.0 - frac) * 0.78
+		var r_cr := (5.2 if bool(wr["armored"]) else 3.8) * inv_z
+		tactical_overlay.draw_circle(wp, r_cr, Color(0.10, 0.09, 0.09, alpha * 0.82))
+		tactical_overlay.draw_arc(wp, r_cr * 1.08, 0.0, TAU, 12, Color(0.34, 0.24, 0.16, alpha * 0.65), 1.0 * inv_z)
+		var sm_off := Vector2(sin(_time_sec * 2.2 + wp.x) * 2.5 * inv_z, -(3.0 + frac * 11.0) * inv_z)
+		tactical_overlay.draw_circle(wp + sm_off, (2.2 + frac * 3.0) * inv_z, Color(0.24, 0.25, 0.28, alpha * 0.55))
+
+	# 4. Viewport-Culled 2.5D Isometric Units with Honest Tight Same-Tile Stacking & Smooth Interpolation!
 	var sel_lookup: Dictionary = {}
 	for sid in selected_unit_ids:
 		sel_lookup[sid] = true
@@ -1333,9 +1505,10 @@ func _draw_tactical_overlay() -> void:
 	_rendered_stacks.clear()
 	_rendered_airbases.clear()
 
-	# Adaptive screen-space grouping cell: prevents ANY overlapping unit pile-ups at every zoom level!
-	var merge_cell := clampf(26.0 * inv_z, 5.5, 52.0)
-	var air_cell := clampf(30.0 * inv_z, 8.0, 56.0)
+	# HONEST STACKING: xN merges ONLY units truly occupying the SAME tight tile (<= 1.65 cell radius),
+	# same owner, same unit class, and same motion state (stationary vs moving) — ZERO tank-spilling or ghost clones!
+	var tight_tile := maxf(1.65 * map_scale, 2.2)
+	var air_cell := clampf(26.0 * inv_z, 8.0, 48.0)
 	var stack_buckets: Dictionary = {}
 	var air_buckets: Dictionary = {}
 
@@ -1343,12 +1516,15 @@ func _draw_tactical_overlay() -> void:
 		# Units garrisoned inside a Military Base are cleanly hidden from open map!
 		if int(u.get("garrison_base_id", 0)) > 0:
 			continue
-		var pos := Vector2(float(u["x"]), float(u["y"])) * map_scale
+		var uid := int(u["id"])
+		var pos: Vector2 = _unit_vis[uid]["pos"] if _unit_vis.has(uid) else (Vector2(float(u["x"]), float(u["y"])) * map_scale)
 		# Strict Viewport Culling — zero work for units off-screen!
 		if not cam_rect.has_point(pos):
 			continue
 		var cid := int(u["country_id"])
 		var dom := int(u.get("domain", 0))
+		var utype := str(u.get("type", "infantry"))
+		var cstate := int(u.get("combat_state", 0))
 		var in_cbt := bool(u.get("in_combat", false))
 		var tpos := Vector2(float(u.get("tx", u["x"])), float(u.get("ty", u["y"]))) * map_scale
 
@@ -1361,43 +1537,41 @@ func _draw_tactical_overlay() -> void:
 			var ab: Dictionary = air_buckets[ak]
 			ab["sum_pos"] = (ab["sum_pos"] as Vector2) + pos
 			(ab["units"] as Array).append(u)
-			if sel_lookup.has(int(u["id"])):
+			if sel_lookup.has(uid):
 				ab["any_sel"] = true
 			continue
 
-		var sk := "%d|%d|%d|%d" % [cid, dom, int(floor(pos.x / merge_cell)), int(floor(pos.y / merge_cell))]
+		# Separate stationary (0) vs moving/fighting (1) vs routing (2) so splitting 5 of 40 tanks detaches IMMEDIATELY!
+		var mot_grp := 2 if cstate == 4 else (0 if (cstate == 0 and pos.distance_to(tpos) <= 1.2 * map_scale) else 1)
+		var sk := "%d|%s|%d|%d|%d" % [cid, utype, mot_grp, int(floor(pos.x / tight_tile)), int(floor(pos.y / tight_tile))]
 		if not stack_buckets.has(sk):
 			stack_buckets[sk] = {
 				"country_id": cid,
 				"domain": dom,
+				"type": utype,
 				"sum_pos": Vector2.ZERO,
 				"units": [],
 				"lead_unit": u,
-				"lead_rank": int(UNIT_VISUAL_RANK.get(str(u.get("type", "infantry")), 1)),
 				"hp_sum": 0.0,
 				"org_sum": 0.0,
 				"any_sel": false,
 				"any_cbt": false,
 				"any_enc": false,
+				"any_routing": false,
 			}
 		var sb: Dictionary = stack_buckets[sk]
 		sb["sum_pos"] = (sb["sum_pos"] as Vector2) + pos
 		(sb["units"] as Array).append(u)
-		var rnk := int(UNIT_VISUAL_RANK.get(str(u.get("type", "infantry")), 1))
-		if rnk > int(sb["lead_rank"]):
-			sb["lead_rank"] = rnk
-			sb["lead_unit"] = u
 		sb["hp_sum"] = float(sb["hp_sum"]) + clampf(float(u["hp"]) / maxf(1.0, float(u["max_hp"])), 0.0, 1.0)
 		sb["org_sum"] = float(sb["org_sum"]) + clampf(float(u.get("org", 100.0)) / maxf(1.0, float(u.get("max_org", 100.0))), 0.0, 1.0)
-		if sel_lookup.has(int(u["id"])):
+		if sel_lookup.has(uid):
 			sb["any_sel"] = true
-		if in_cbt:
+		if in_cbt or int(u.get("target_unit_id", 0)) > 0:
 			sb["any_cbt"] = true
 		if bool(u.get("encircled", false)):
 			sb["any_enc"] = true
-
-	if _battle_font == null:
-		_battle_font = IconLibrary.get_mono_font(true)
+		if cstate == 4:
+			sb["any_routing"] = true
 
 	# 4a. Draw Compact Airbase Wing Badges beside cities (NEVER piled over city names!)
 	var wing_tex: Texture2D = _city_sprites.get("airbase_wing", null)
@@ -1409,7 +1583,6 @@ func _draw_tactical_overlay() -> void:
 		var is_mine := (cid == GameBridge.player_country_id)
 		var is_sel := bool(ab["any_sel"])
 		var base_pos: Vector2 = (ab["sum_pos"] as Vector2) / float(maxi(1, w_cnt))
-		# Offset neatly to top-right side of the city so buildings & names remain 100% readable
 		var badge_w := 32.0 * inv_z
 		var badge_h := 16.0 * inv_z
 		var b_center := base_pos + Vector2(22.0 * inv_z, -14.0 * inv_z)
@@ -1423,15 +1596,15 @@ func _draw_tactical_overlay() -> void:
 		tactical_overlay.draw_rect(b_rect, border_c, false, (1.6 if is_sel else 1.0) * inv_z)
 		if wing_tex != null:
 			tactical_overlay.draw_texture_rect(wing_tex, Rect2(b_rect.position + Vector2(4.0 * inv_z, 2.0 * inv_z), Vector2(14.0 * inv_z, 12.0 * inv_z)), false)
-		# Crisp 1:1 native-pixel MSDF count number
 		tactical_overlay.draw_set_transform(b_rect.position + Vector2(19.0 * inv_z, 12.0 * inv_z), 0.0, Vector2(inv_z, inv_z))
 		tactical_overlay.draw_string(_battle_font, Vector2.ZERO, str(w_cnt), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.92, 0.96, 1.0))
 		tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
-	# 4b. Draw Compact 2.5D Isometric Corps Miniatures (28x28 logical px base + xN Stack Badge!)
+	# 4b. Draw Compact 2.5D Isometric Units Directly Engaging Unit-vs-Unit (ZERO Floating Battle Circles!)
 	var unit_screen_sz := clampf(26.0 + (z - 1.0) * 3.2, 24.0, 36.0)
 	var u_world_sz := unit_screen_sz * inv_z
 	var u_half := u_world_sz * 0.5
+	var mouse_w := get_global_mouse_position()
 
 	for sk: String in stack_buckets.keys():
 		var sb: Dictionary = stack_buckets[sk]
@@ -1440,88 +1613,109 @@ func _draw_tactical_overlay() -> void:
 		var lead: Dictionary = sb["lead_unit"]
 		var uid := int(lead["id"])
 		var cid := int(sb["country_id"])
-		var utype := str(lead.get("type", "infantry"))
+		var utype := str(sb["type"])
 		var is_mine := (cid == GameBridge.player_country_id)
 		var is_sel := bool(sb["any_sel"])
 		var in_cbt := bool(sb["any_cbt"])
+		var is_routing := bool(sb["any_routing"])
 		var pos: Vector2 = (sb["sum_pos"] as Vector2) / float(maxi(1, cnt))
 		var tpos := Vector2(float(lead.get("tx", lead["x"])), float(lead.get("ty", lead["y"]))) * map_scale
 
 		_rendered_stacks.append({"country_id": cid, "pos": pos, "units": st_units})
 
-		# Movement vector ONLY for player's selected corps stack
-		if is_sel and is_mine and pos.distance_to(tpos) > 4.0 * inv_z:
+		# Facing & recoil/hit-flash strictly from authoritative simulation + smooth VFX
+		var vs: Dictionary = _unit_vis.get(uid, {})
+		var facing: Vector2 = vs.get("facing", Vector2.RIGHT)
+		var recoil_px: float = float(vs.get("recoil", 0.0))
+		var hit_flash: float = float(vs.get("hit_flash", 0.0))
+		var draw_pos := pos - facing * (recoil_px * inv_z)
+
+		# Real target_unit_id position for direct fire line!
+		var tgt_uid := int(lead.get("target_unit_id", 0))
+		var has_real_tgt := false
+		var tgt_wpos := Vector2.ZERO
+		if tgt_uid > 0:
+			if _unit_vis.has(tgt_uid):
+				tgt_wpos = _unit_vis[tgt_uid]["pos"]
+				has_real_tgt = true
+			elif _units_by_id.has(tgt_uid):
+				var tu: Dictionary = _units_by_id[tgt_uid]
+				tgt_wpos = Vector2(float(tu["x"]), float(tu["y"])) * map_scale
+				has_real_tgt = true
+
+		# Movement vector for player's selected units, or muted crimson-gray retreat arrow for ROUTING units!
+		if is_routing and pos.distance_to(tpos) > 3.5 * inv_z:
+			var rdir := (tpos - pos).normalized()
+			var r_end := pos + rdir * minf(pos.distance_to(tpos), 28.0 * inv_z)
+			var r_col := Color(0.76, 0.34, 0.34, 0.80)
+			tactical_overlay.draw_line(pos, r_end, r_col, 1.5 * inv_z)
+			var perp := Vector2(-rdir.y, rdir.x)
+			tactical_overlay.draw_line(r_end, r_end - rdir * 5.0 * inv_z + perp * 3.2 * inv_z, r_col, 1.4 * inv_z)
+			tactical_overlay.draw_line(r_end, r_end - rdir * 5.0 * inv_z - perp * 3.2 * inv_z, r_col, 1.4 * inv_z)
+		elif is_sel and is_mine and pos.distance_to(tpos) > 4.0 * inv_z:
 			tactical_overlay.draw_line(pos, tpos, Color(0.32, 0.92, 0.58, 0.88), 1.8 * inv_z)
 			tactical_overlay.draw_circle(tpos, 3.4 * inv_z, Color(0.32, 0.92, 0.58, 0.95))
 
-		# Determine facing direction
-		var facing: Vector2 = _unit_facing.get(uid, Vector2.RIGHT)
-		var combat_target := Vector2.ZERO
-		var has_combat_target := false
-		if in_cbt:
-			var best_bd := 1e9
-			for b in _battles_cache:
-				if int(b.get("attacker_id", 0)) == cid or int(b.get("defender_id", 0)) == cid:
-					var bpt := Vector2(float(b.get("x", 0.0)), float(b.get("y", 0.0))) * map_scale
-					var bd := pos.distance_squared_to(bpt)
-					if bd < best_bd:
-						best_bd = bd
-						combat_target = bpt
-						has_combat_target = true
-			if has_combat_target and combat_target.distance_to(pos) > 0.5:
-				facing = (combat_target - pos).normalized()
-				_unit_facing[uid] = facing
-		elif pos.distance_to(tpos) > 1.5:
-			facing = (tpos - pos).normalized()
-			_unit_facing[uid] = facing
+		# Thin dashed targeting line to actual engaged enemy unit when selected, hovered, or zoomed in!
+		var is_hovered_u := (pos.distance_to(mouse_w) <= u_world_sz * 0.9)
+		if has_real_tgt and (is_sel or is_hovered_u or z >= 2.2):
+			tactical_overlay.draw_dashed_line(draw_pos, tgt_wpos, Color(0.98, 0.56, 0.22, 0.52 if not is_sel else 0.78), 1.0 * inv_z, 4.0 * inv_z)
 
 		var c_col: Color = _country_colors.get(cid, Color(0.32, 0.85, 0.54) if is_mine else Color(0.92, 0.36, 0.34))
-		var ring_col := Color(0.98, 0.88, 0.28, 0.98) if is_sel else (Color(0.98, 0.50, 0.14, 0.95) if in_cbt else Color(c_col.r, c_col.g, c_col.b, 0.82))
+		var ring_col := Color(0.98, 0.88, 0.28, 0.98) if is_sel else (Color(0.74, 0.36, 0.36, 0.86) if is_routing else (Color(0.98, 0.52, 0.16, 0.92) if in_cbt else Color(c_col.r, c_col.g, c_col.b, 0.82)))
 
-		# Crisp subtle tactical selection/combat ring around miniature base
 		if is_sel or in_cbt:
-			tactical_overlay.draw_arc(Vector2(pos.x, pos.y + u_half * 0.42), u_half * 0.64, 0.0, TAU, 22, ring_col, (2.0 if is_sel else 1.5) * inv_z)
+			tactical_overlay.draw_arc(Vector2(draw_pos.x, draw_pos.y + u_half * 0.42), u_half * 0.62, 0.0, TAU, 20, ring_col, (2.0 if is_sel else 1.35) * inv_z)
 
-		# Draw 2.5D Isometric Miniature (32x32 art rendered compactly at ~28px logical size!)
+		# Draw 2.5D Isometric Miniature with recoil offset, hit flash & routing desaturation
+		var tint := Color(0.72, 0.62, 0.62, 0.86) if is_routing else (Color(1.0 + hit_flash * 0.55, 1.0 + hit_flash * 0.35, 1.0 - hit_flash * 0.15, 1.0) if hit_flash > 0.05 else Color.WHITE)
 		var is_rot_air := (utype == "fighter" or utype == "bomber" or utype == "uav")
 		if _unit_sprites.has(utype):
 			var stex: Texture2D = _unit_sprites[utype]
 			if is_rot_air:
 				var ang := atan2(facing.y, facing.x)
-				tactical_overlay.draw_set_transform(pos, ang, Vector2.ONE)
-				tactical_overlay.draw_texture_rect(stex, Rect2(-u_half, -u_half, u_world_sz, u_world_sz), false)
+				tactical_overlay.draw_set_transform(draw_pos, ang, Vector2.ONE)
+				tactical_overlay.draw_texture_rect(stex, Rect2(-u_half, -u_half, u_world_sz, u_world_sz), false, tint)
 				tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 			elif facing.x < -0.15:
-				tactical_overlay.draw_set_transform(pos, 0.0, Vector2(-1.0, 1.0))
-				tactical_overlay.draw_texture_rect(stex, Rect2(-u_half, -u_half, u_world_sz, u_world_sz), false)
+				tactical_overlay.draw_set_transform(draw_pos, 0.0, Vector2(-1.0, 1.0))
+				tactical_overlay.draw_texture_rect(stex, Rect2(-u_half, -u_half, u_world_sz, u_world_sz), false, tint)
 				tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 			else:
-				tactical_overlay.draw_texture_rect(stex, Rect2(pos.x - u_half, pos.y - u_half, u_world_sz, u_world_sz), false)
+				tactical_overlay.draw_texture_rect(stex, Rect2(draw_pos.x - u_half, draw_pos.y - u_half, u_world_sz, u_world_sz), false, tint)
 
 		# Small crisp country flag chip (top-left)
 		var fl_w := 11.0 * inv_z
 		var fl_h := 7.0 * inv_z
-		var fl_pos := pos + Vector2(-u_half * 0.95, -u_half * 0.88)
+		var fl_pos := draw_pos + Vector2(-u_half * 0.95, -u_half * 0.88)
 		if _country_flags.has(cid):
 			tactical_overlay.draw_rect(Rect2(fl_pos - Vector2(0.8 * inv_z, 0.8 * inv_z), Vector2(fl_w + 1.6 * inv_z, fl_h + 1.6 * inv_z)), Color(0.05, 0.07, 0.11, 0.92), true)
 			tactical_overlay.draw_texture_rect(_country_flags[cid], Rect2(fl_pos, Vector2(fl_w, fl_h)), false)
 
-		# Combined HP + Organization bar below miniature
-		var bar_w := maxf(20.0 * inv_z, u_world_sz * 0.78)
-		var bar_h := 2.3 * inv_z
-		var bar_pos := Vector2(pos.x - bar_w * 0.5, pos.y + u_half * 0.72)
+		# Individual HP (green -> yellow -> red) + Organization (cyan/white) micro-bars on EVERY unit (when zoomed/selected/fighting)
 		var hp_frac := clampf(float(sb["hp_sum"]) / float(maxi(1, cnt)), 0.0, 1.0)
 		var org_frac := clampf(float(sb["org_sum"]) / float(maxi(1, cnt)), 0.0, 1.0)
-		tactical_overlay.draw_rect(Rect2(bar_pos - Vector2(0.7 * inv_z, 0.7 * inv_z), Vector2(bar_w + 1.4 * inv_z, bar_h * 2.0 + 2.0 * inv_z)), Color(0.04, 0.06, 0.10, 0.90), true)
-		tactical_overlay.draw_rect(Rect2(bar_pos, Vector2(bar_w * hp_frac, bar_h)), Color(0.24, 0.92, 0.48) if hp_frac > 0.45 else Color(0.96, 0.26, 0.22), true)
-		tactical_overlay.draw_rect(Rect2(bar_pos + Vector2(0.0, bar_h + 0.7 * inv_z), Vector2(bar_w * org_frac, bar_h * 0.72)), Color(0.32, 0.78, 0.98), true)
+		if is_sel or in_cbt or is_routing or hp_frac < 0.98 or z >= 1.15:
+			var bar_w := maxf(20.0 * inv_z, u_world_sz * 0.78)
+			var bar_h := 2.4 * inv_z
+			var bar_pos := Vector2(draw_pos.x - bar_w * 0.5, draw_pos.y + u_half * 0.72)
+			var hp_col := Color(0.24, 0.92, 0.48) if hp_frac > 0.55 else (Color(0.96, 0.80, 0.24) if hp_frac > 0.28 else Color(0.96, 0.26, 0.22))
+			tactical_overlay.draw_rect(Rect2(bar_pos - Vector2(0.7 * inv_z, 0.7 * inv_z), Vector2(bar_w + 1.4 * inv_z, bar_h * 2.0 + 2.0 * inv_z)), Color(0.04, 0.06, 0.10, 0.92), true)
+			tactical_overlay.draw_rect(Rect2(bar_pos, Vector2(bar_w * hp_frac, bar_h)), hp_col, true)
+			tactical_overlay.draw_rect(Rect2(bar_pos + Vector2(0.0, bar_h + 0.7 * inv_z), Vector2(bar_w * org_frac, bar_h * 0.74)), Color(0.42, 0.84, 1.0) if not is_routing else Color(0.78, 0.36, 0.36), true)
 
-		# Crisp Corps Stack Counter Pill ("x8") when multiple divisions occupy the same sector/city!
+		# Damaged vehicle dark rising smoke plume when HP < 40%!
+		if hp_frac < 0.40 and z >= 1.1:
+			var sm_ph := fmod(_time_sec * 1.4 + float(uid) * 0.37, 1.0)
+			var sm_p := draw_pos + Vector2(sin(_time_sec * 3.0 + float(uid)) * 2.0 * inv_z, -(3.0 + sm_ph * 12.0) * inv_z)
+			tactical_overlay.draw_circle(sm_p, (1.8 + sm_ph * 3.2) * inv_z, Color(0.22, 0.24, 0.28, (1.0 - sm_ph) * 0.52))
+
+		# Honest Tight-Tile Stack Counter Pill ("x8") ONLY for co-located identical-class units
 		if cnt > 1:
 			var tag_txt := "x%d" % cnt
 			var pill_w := (10.0 + float(tag_txt.length()) * 6.2) * inv_z
 			var pill_h := 13.0 * inv_z
-			var pill_pos := Vector2(pos.x + u_half * 0.22, pos.y + u_half * 0.16)
+			var pill_pos := Vector2(draw_pos.x + u_half * 0.22, draw_pos.y + u_half * 0.16)
 			tactical_overlay.draw_rect(Rect2(pill_pos, Vector2(pill_w, pill_h)), Color(0.05, 0.08, 0.14, 0.95), true)
 			tactical_overlay.draw_rect(Rect2(pill_pos, Vector2(pill_w, pill_h)), ring_col, false, 1.1 * inv_z)
 			tactical_overlay.draw_set_transform(pill_pos + Vector2(3.5 * inv_z, 10.0 * inv_z), 0.0, Vector2(inv_z, inv_z))
@@ -1530,77 +1724,82 @@ func _draw_tactical_overlay() -> void:
 
 		# Encircled warning diamond
 		if bool(sb["any_enc"]):
-			var wc := pos + Vector2(u_half * 0.78, -u_half * 0.72)
+			var wc := draw_pos + Vector2(u_half * 0.78, -u_half * 0.72)
 			var dr := 3.5 * inv_z
 			var dia := PackedVector2Array([wc + Vector2(0, -dr), wc + Vector2(dr, 0), wc + Vector2(0, dr), wc + Vector2(-dr, 0)])
 			tactical_overlay.draw_colored_polygon(dia, Color(0.98, 0.72, 0.14))
 
-		# Animated muzzle flash, tracer streaks & battle smoke when in combat (visible stacks only!)
-		if in_cbt and z >= 1.25:
-			var ph := fmod(_time_sec * 9.0 + float(uid) * 1.73, 1.0)
-			var muzzle_dir := Vector2(1.0 if facing.x >= -0.15 else -1.0, -0.08) if not is_rot_air else facing
-			var muzzle_pt := pos + muzzle_dir * (u_half * 0.85)
-			if ph < 0.28:
-				var f_r := (4.2 if ph < 0.14 else 2.8) * inv_z
-				tactical_overlay.draw_circle(muzzle_pt, f_r * 1.4, Color(1.0, 0.56, 0.14, 0.55))
-				tactical_overlay.draw_circle(muzzle_pt, f_r * 0.8, Color(1.0, 0.96, 0.76, 0.95))
-				if has_combat_target:
-					var tr_end := muzzle_pt.lerp(combat_target, clampf(ph * 3.2, 0.2, 0.88))
-					tactical_overlay.draw_line(muzzle_pt, tr_end, Color(1.0, 0.86, 0.36, 0.82), 1.3 * inv_z)
-			var sm_ph := fmod(_time_sec * 1.6 + float(uid) * 0.61, 1.0)
-			var sm_pt := muzzle_pt + Vector2(-muzzle_dir.x * sm_ph * 3.5 * inv_z, -sm_ph * 10.0 * inv_z)
-			tactical_overlay.draw_circle(sm_pt, (2.0 + sm_ph * 3.8) * inv_z, Color(0.72, 0.76, 0.82, (1.0 - sm_ph) * 0.40))
-
-	# 4b. Active Frontline Clash Indicators — strictly on colliding frontline units (clickable -> War Analyzer!)
-	_rendered_battles.clear()
-	var pulse := 0.5 + 0.5 * sin(_time_sec * 5.0)
-	var clash_check_r := maxf(30.0 * inv_z, 26.0 * map_scale)
-	for b in _battles_cache:
-		var bpos := Vector2(float(b.get("x", 0.0)), float(b.get("y", 0.0))) * map_scale
-		if not cam_rect.has_point(bpos):
+	# 4b. Synchronized Direct-Fire Tracers, Muzzle Flashes, Artillery Arcs & Explosions (Capped & Viewport-Culled!)
+	for tr in _vfx_tracers:
+		var p0: Vector2 = tr["from"]
+		var p1: Vector2 = tr["to"]
+		if not (cam_rect.has_point(p0) or cam_rect.has_point(p1)):
 			continue
-		# Safety guard: only display battle badge when actual fighting divisions are right at the frontline contact!
-		var has_unit_contact := false
-		for st in _rendered_stacks:
-			if (st["pos"] as Vector2).distance_to(bpos) <= clash_check_r:
-				has_unit_contact = true
-				break
-		if not has_unit_contact:
+		var frac := clampf(float(tr["t"]) / maxf(0.05, float(tr["dur"])), 0.0, 1.0)
+		var wt := int(tr["wtype"])
+		var dir := (p1 - p0).normalized() if p0.distance_squared_to(p1) > 0.01 else Vector2.RIGHT
+		var muzzle := p0 + dir * (u_half * 0.55)
+
+		# Muzzle flash at shooter barrel during first 28% of shot
+		if frac < 0.28:
+			var mf_r := (2.6 if wt <= 1 else (4.4 if wt == 2 else 5.2)) * (1.0 - frac * 2.2) * inv_z
+			if mf_r > 0.4 * inv_z:
+				tactical_overlay.draw_circle(muzzle, mf_r * 1.45, Color(1.0, 0.56, 0.14, 0.58))
+				tactical_overlay.draw_circle(muzzle, mf_r * 0.75, Color(1.0, 0.97, 0.82, 0.96))
+
+		if wt == 3 or wt == 4:
+			# Parabolic artillery / MLRS shell arc from second line!
+			var arc_h := clampf(p0.distance_to(p1) * 0.34, 8.0 * inv_z, 42.0 * inv_z)
+			var head_p := muzzle.lerp(p1, frac) + Vector2(0.0, -sin(frac * PI) * arc_h)
+			var tail_f := maxf(0.0, frac - 0.20)
+			var tail_p := muzzle.lerp(p1, tail_f) + Vector2(0.0, -sin(tail_f * PI) * arc_h)
+			var col_sh := Color(1.0, 0.62, 0.18, 0.95) if wt == 3 else Color(1.0, 0.38, 0.20, 0.96)
+			tactical_overlay.draw_line(tail_p, head_p, col_sh, (2.0 if wt == 4 else 1.7) * inv_z)
+			tactical_overlay.draw_circle(head_p, 2.2 * inv_z, Color(1.0, 0.96, 0.82, 0.98))
+		else:
+			# Direct-fire rifle / MG / autocannon / tank cannon tracer streak!
+			var tail_f := maxf(0.0, frac - (0.28 if wt <= 1 else 0.22))
+			var head_p := muzzle.lerp(p1, frac)
+			var tail_p := muzzle.lerp(p1, tail_f)
+			var col_tr := Color(1.0, 0.92, 0.64, 0.90) if wt == 0 else (Color(1.0, 0.82, 0.32, 0.94) if wt == 1 else Color(1.0, 0.58, 0.16, 0.98))
+			var wid := (1.1 if wt == 0 else (1.5 if wt == 1 else 2.1)) * inv_z
+			tactical_overlay.draw_line(tail_p, head_p, col_tr, wid)
+			if wt == 2:
+				tactical_overlay.draw_circle(head_p, 1.9 * inv_z, Color(1.0, 0.96, 0.80, 0.98))
+
+	for ex in _vfx_explosions:
+		var ep: Vector2 = ex["pos"]
+		if not cam_rect.has_point(ep):
 			continue
+		var frac := clampf(float(ex["t"]) / maxf(0.05, float(ex["dur"])), 0.0, 1.0)
+		var sz := float(ex["size"])
+		var is_kill := bool(ex["kill"])
+		var inv_f := 1.0 - frac
+		var r_out := (3.5 + frac * 7.5) * sz * inv_z
+		tactical_overlay.draw_circle(ep, r_out, Color(1.0, 0.44, 0.12, inv_f * (0.68 if is_kill else 0.45)))
+		tactical_overlay.draw_circle(ep, r_out * 0.52, Color(1.0, 0.94, 0.72, inv_f * 0.92))
+		if is_kill or sz >= 1.0:
+			tactical_overlay.draw_arc(ep, r_out * 1.25, 0.0, TAU, 16, Color(0.98, 0.68, 0.24, inv_f * 0.72), 1.3 * inv_z)
+			var sm_p := ep + Vector2(0.0, -frac * 8.5 * inv_z)
+			tactical_overlay.draw_circle(sm_p, (2.2 + frac * 4.5) * sz * inv_z, Color(0.35, 0.36, 0.40, inv_f * 0.48))
 
-		var prog := clampf(float(b.get("progress", 50.0)), 0.0, 100.0)
-		var is_pl := bool(b.get("player_involved", false))
-		var accent_col := Color(0.26, 0.92, 0.52) if prog >= 56.0 else (Color(0.98, 0.78, 0.24) if prog >= 44.0 else Color(0.96, 0.32, 0.26))
-
-		# Sleek compact tactical victory pill anchored directly above the frontline clash
-		var pill_w := (34.0 if is_pl else 26.0) * inv_z
-		var pill_h := (12.0 if is_pl else 9.0) * inv_z
-		var p_top := bpos + Vector2(-pill_w * 0.5, -22.0 * inv_z)
-		var p_rect := Rect2(p_top, Vector2(pill_w, pill_h))
-		_rendered_battles.append({
-			"rect": p_rect,
-			"attacker_id": int(b.get("attacker_id", 0)),
-			"defender_id": int(b.get("defender_id", 0)),
-		})
-
-		# Subtle crimson frontline flash aura on the ground
-		tactical_overlay.draw_arc(bpos, (9.0 + 2.5 * pulse) * inv_z, 0.0, TAU, 18, Color(accent_col.r, accent_col.g, accent_col.b, 0.45), 1.4 * inv_z)
-		# Compact progress bar pill (no black circle, no giant X!)
-		tactical_overlay.draw_rect(p_rect, Color(0.06, 0.08, 0.13, 0.94), true)
-		var bar_pad := 2.0 * inv_z
-		var bar_w := pill_w - bar_pad * 2.0
-		var bar_h := 3.4 * inv_z
-		var bar_pos := p_top + Vector2(bar_pad, pill_h - bar_h - bar_pad)
-		tactical_overlay.draw_rect(Rect2(bar_pos, Vector2(bar_w, bar_h)), Color(0.84, 0.22, 0.20, 0.94), true)
-		tactical_overlay.draw_rect(Rect2(bar_pos, Vector2(bar_w * (prog / 100.0), bar_h)), Color(0.24, 0.88, 0.48, 0.98), true)
-		tactical_overlay.draw_rect(p_rect, accent_col, false, 1.1 * inv_z)
-
-		# Small numeric battle progress readout inside top of pill when player involved or zoomed in
-		if is_pl or z >= 1.45:
-			var pct_txt := "%d%%" % int(round(prog))
-			tactical_overlay.draw_set_transform(p_top + Vector2(pill_w * 0.5, 7.6 * inv_z), 0.0, Vector2(inv_z, inv_z))
-			tactical_overlay.draw_string(_battle_font, Vector2(-11.0, 0.0), pct_txt, HORIZONTAL_ALIGNMENT_CENTER, 22.0, 8, Color(0.96, 0.97, 0.99))
-			tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	# 4b-2. City & Base Spawn Exit Queue Badges ("Выход: N") drawn ABOVE units so always 100% readable!
+	for sq in _spawn_badges_cache:
+		var sq_cnt := int(sq.get("count", 0))
+		if sq_cnt <= 0:
+			continue
+		var sq_pos := Vector2(float(sq.get("x", 0.0)), float(sq.get("y", 0.0))) * map_scale
+		if not cam_rect.has_point(sq_pos):
+			continue
+		var sq_txt := "Выход: %d" % sq_cnt
+		var sq_w := (12.0 + float(sq_txt.length()) * 5.8) * inv_z
+		var sq_h := 15.0 * inv_z
+		var sq_p := sq_pos + Vector2(-sq_w * 0.5, -32.0 * inv_z)
+		tactical_overlay.draw_rect(Rect2(sq_p, Vector2(sq_w, sq_h)), Color(0.04, 0.08, 0.15, 0.96), true)
+		tactical_overlay.draw_rect(Rect2(sq_p, Vector2(sq_w, sq_h)), Color(0.34, 0.84, 1.0, 0.95), false, 1.1 * inv_z)
+		tactical_overlay.draw_set_transform(sq_p + Vector2(5.5 * inv_z, 11.0 * inv_z), 0.0, Vector2(inv_z, inv_z))
+		tactical_overlay.draw_string(_battle_font, Vector2.ZERO, sq_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.88, 0.97, 1.0))
+		tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	# 4c. LMB Drag Unit Box Selection Frame
 	if _box_dragging:

@@ -29,12 +29,15 @@ var _region_ids: Array[int] = []
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(372, 0)
+	custom_minimum_size = Vector2(368, 0)
 	set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
-	offset_left = 14
-	offset_top = 14
-	offset_right = 386
-	offset_bottom = -14
+	offset_left = 10
+	offset_top = 10
+	offset_right = 378
+	offset_bottom = -10
+	add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(14, 12))
+	DesignTokens.attach_glass_blur(self, 0.86, 1.85, DesignTokens.BORDER_GRID, true)
+	DesignTokens.attach_corner_ticks(self, DesignTokens.ACCENT_AMBER, 10.0, 1.5)
 	_build_ui()
 
 
@@ -59,13 +62,12 @@ func _build_ui() -> void:
 	hdr.add_child(eic)
 	var title := Label.new()
 	title.text = "КОНСТРУКТОР: СВОЯ КАРТА И СТРАНА"
-	title.add_theme_font_size_override("font_size", 14)
-	title.add_theme_color_override("font_color", Color(0.95, 0.84, 0.35))
+	DesignTokens.apply_display(title, 13, true, DesignTokens.ACCENT_AMBER)
 	hdr.add_child(title)
 
 	var gen_lbl := Label.new()
-	gen_lbl.text = "1. Основа карты"
-	gen_lbl.add_theme_color_override("font_color", Color(0.45, 0.78, 1.0))
+	gen_lbl.text = "1. ОСНОВА КАРТЫ"
+	DesignTokens.apply_display(gen_lbl, 11, true, DesignTokens.TEXT_SECONDARY)
 	vb.add_child(gen_lbl)
 
 	var gen_row := HBoxContainer.new()
@@ -211,9 +213,10 @@ func _build_ui() -> void:
 	vb.add_child(HSeparator.new())
 
 	var start_btn := Button.new()
-	start_btn.text = "Начать партию за выбранную страну"
+	start_btn.text = "НАЧАТЬ ПАРТИЮ"
 	start_btn.icon = IconLibrary.get_icon("play")
-	start_btn.custom_minimum_size = Vector2(0, 40)
+	start_btn.custom_minimum_size = Vector2(0, 42)
+	DesignTokens.style_chamfer_cta(start_btn, "amber", 9.0, 14, 6)
 	start_btn.pressed.connect(func():
 		var cid := _get_selected_country_id()
 		if map_ctrl:

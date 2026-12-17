@@ -30,32 +30,35 @@ var _content_split: HBoxContainer
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(940, 640)
+	custom_minimum_size = Vector2(760, 520)
 	anchor_left = 0.5
 	anchor_right = 0.5
 	anchor_top = 0.5
 	anchor_bottom = 0.5
-	offset_left = -480
-	offset_right = 480
-	offset_top = -335
-	offset_bottom = 335
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	add_theme_stylebox_override("panel", _make_style(Color(0.050, 0.068, 0.106, 0.97), Color(0.76, 0.28, 0.26, 0.96), 12, 14.0, 12.0))
+	add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(14, 12))
+	DesignTokens.attach_glass_blur(self, 0.86, 1.9, DesignTokens.ACCENT_RED, true)
+	DesignTokens.attach_corner_ticks(self, DesignTokens.ACCENT_RED, 11.0, 1.5)
 	_build_ui()
+	get_viewport().size_changed.connect(_fit_to_viewport)
+	_fit_to_viewport()
 	GameBridge.state_updated.connect(_on_state_tick)
 
 
-func _make_style(bg: Color, border: Color, radius: int = 8, px: float = 10.0, py: float = 7.0) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = px
-	sb.content_margin_right = px
-	sb.content_margin_top = py
-	sb.content_margin_bottom = py
-	return sb
+func _fit_to_viewport() -> void:
+	var vp := get_viewport_rect().size
+	if vp.x < 100.0 or vp.y < 100.0:
+		vp = Vector2(1600, 900)
+	var w := minf(960.0, vp.x - 40.0)
+	var h := minf(650.0, vp.y - 56.0)
+	offset_left = -w * 0.5
+	offset_right = w * 0.5
+	offset_top = -h * 0.5
+	offset_bottom = h * 0.5
+
+
+func _make_style(bg: Color, border: Color, radius: int = 1, px: float = 10.0, py: float = 7.0) -> StyleBoxFlat:
+	return DesignTokens.make_flat(bg, border, clampi(radius, 0, 2), 1, int(round(px)), int(round(py)))
 
 
 func _build_ui() -> void:
@@ -66,43 +69,42 @@ func _build_ui() -> void:
 	add_child(root)
 
 	# Header
+	var hdr_plate := PanelContainer.new()
+	hdr_plate.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(10, 6))
+	DesignTokens.attach_chamfer_header(hdr_plate, DesignTokens.BG_RECESSED, DesignTokens.ACCENT_RED, 10.0)
+	root.add_child(hdr_plate)
+
 	var hdr := HBoxContainer.new()
 	hdr.add_theme_constant_override("separation", 8)
-	root.add_child(hdr)
+	hdr_plate.add_child(hdr)
 
 	var hic := TextureRect.new()
 	hic.texture = IconLibrary.get_icon("war_analyzer")
-	hic.custom_minimum_size = Vector2(22, 22)
+	hic.custom_minimum_size = Vector2(20, 20)
 	hic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	hic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	hic.modulate = DesignTokens.ACCENT_RED
 	hdr.add_child(hic)
 
 	var htitle := Label.new()
 	htitle.text = "АНАЛИЗАТОР ВОЙНЫ"
-	htitle.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	htitle.add_theme_font_size_override("font_size", 15)
-	htitle.add_theme_color_override("font_color", Color(0.98, 0.48, 0.44))
+	DesignTokens.apply_display(htitle, 15, true, DesignTokens.ACCENT_RED)
 	hdr.add_child(htitle)
 
-	_title_lbl = Label.new()
+	_title_lbl = DesignTokens.make_ellipsis_label("", 13, DesignTokens.TEXT_PRIMARY, false, "semibold")
 	_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_title_lbl.add_theme_font_size_override("font_size", 13)
-	_title_lbl.add_theme_color_override("font_color", Color(0.94, 0.96, 1.0))
 	hdr.add_child(_title_lbl)
 
 	_meta_lbl = Label.new()
-	_meta_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-	_meta_lbl.add_theme_font_size_override("font_size", 11)
-	_meta_lbl.add_theme_color_override("font_color", Color(0.66, 0.78, 0.92))
+	DesignTokens.apply_mono(_meta_lbl, 11, false, DesignTokens.TEXT_SECONDARY)
 	hdr.add_child(_meta_lbl)
 
 	_btn_peace_sign = Button.new()
-	_btn_peace_sign.text = "Подписать мир / Завершить войну"
+	_btn_peace_sign.text = "ПОДПИСАТЬ МИР"
 	_btn_peace_sign.icon = IconLibrary.get_icon("peace")
 	_btn_peace_sign.visible = false
-	_btn_peace_sign.custom_minimum_size = Vector2(236, 32)
-	_btn_peace_sign.add_theme_stylebox_override("normal", _make_style(Color(0.08, 0.34, 0.22, 0.96), Color(0.28, 0.84, 0.54, 1.0), 8, 10.0, 5.0))
-	_btn_peace_sign.add_theme_stylebox_override("hover", _make_style(Color(0.11, 0.44, 0.29, 1.0), Color(0.36, 0.92, 0.62, 1.0), 8, 10.0, 5.0))
+	_btn_peace_sign.custom_minimum_size = Vector2(180, 32)
+	DesignTokens.style_chamfer_cta(_btn_peace_sign, "sage", 8.0, 12, 4)
 	_btn_peace_sign.pressed.connect(func():
 		if _primary_enemy_id > 0:
 			AudioSynth.play_click()
@@ -112,7 +114,8 @@ func _build_ui() -> void:
 
 	var close_b := Button.new()
 	close_b.icon = IconLibrary.get_icon("close")
-	close_b.custom_minimum_size = Vector2(28, 28)
+	close_b.custom_minimum_size = Vector2(26, 26)
+	DesignTokens.style_button(close_b, "ghost", 3, 2)
 	close_b.pressed.connect(func():
 		visible = false
 		AudioSynth.play_click()
@@ -137,9 +140,9 @@ func _build_ui() -> void:
 	root.add_child(_content_split)
 
 	var left_panel := PanelContainer.new()
-	left_panel.custom_minimum_size = Vector2(210, 0)
+	left_panel.custom_minimum_size = Vector2(204, 0)
 	left_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	left_panel.add_theme_stylebox_override("panel", _make_style(Color(0.062, 0.086, 0.132, 0.94), Color(0.18, 0.26, 0.38, 0.9), 8, 8.0, 8.0))
+	left_panel.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 8))
 	_content_split.add_child(left_panel)
 
 	var lvb := VBoxContainer.new()
@@ -150,9 +153,7 @@ func _build_ui() -> void:
 
 	var lcap := Label.new()
 	lcap.text = "АКТИВНЫЕ КОНФЛИКТЫ"
-	lcap.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	lcap.add_theme_font_size_override("font_size", 10)
-	lcap.add_theme_color_override("font_color", Color(0.56, 0.78, 1.0))
+	DesignTokens.apply_display(lcap, 10, true, DesignTokens.TEXT_SECONDARY)
 	lvb.add_child(lcap)
 
 	var lscroll := ScrollContainer.new()
@@ -186,19 +187,17 @@ func _build_ui() -> void:
 
 	var atk_card := PanelContainer.new()
 	atk_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	atk_card.add_theme_stylebox_override("panel", _make_style(Color(0.11, 0.064, 0.078, 0.92), Color(0.68, 0.24, 0.24, 0.90), 8, 9.0, 7.0))
+	atk_card.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_RECESSED, DesignTokens.ACCENT_RED, 2, 1, 1, 1, 1, 9, 7))
 	sides_row.add_child(atk_card)
 	var avb := VBoxContainer.new()
 	avb.add_theme_constant_override("separation", 5)
 	atk_card.add_child(avb)
 	var ah := Label.new()
 	ah.text = "АГРЕССОРЫ (НАСТУПАЮЩИЕ)"
-	ah.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	ah.add_theme_font_size_override("font_size", 10)
-	ah.add_theme_color_override("font_color", Color(0.98, 0.46, 0.44))
+	DesignTokens.apply_display(ah, 10, true, DesignTokens.ACCENT_RED)
 	avb.add_child(ah)
 	var asc := ScrollContainer.new()
-	asc.custom_minimum_size = Vector2(0, 146)
+	asc.custom_minimum_size = Vector2(0, 140)
 	asc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	avb.add_child(asc)
 	_atk_box = VBoxContainer.new()
@@ -208,19 +207,17 @@ func _build_ui() -> void:
 
 	var def_card := PanelContainer.new()
 	def_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	def_card.add_theme_stylebox_override("panel", _make_style(Color(0.062, 0.094, 0.140, 0.92), Color(0.24, 0.48, 0.78, 0.90), 8, 9.0, 7.0))
+	def_card.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_RECESSED, DesignTokens.ACCENT_BLUE, 2, 1, 1, 1, 1, 9, 7))
 	sides_row.add_child(def_card)
 	var dvb := VBoxContainer.new()
 	dvb.add_theme_constant_override("separation", 5)
 	def_card.add_child(dvb)
 	var dh := Label.new()
 	dh.text = "ОБОРОНЯЮЩИЕСЯ"
-	dh.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	dh.add_theme_font_size_override("font_size", 10)
-	dh.add_theme_color_override("font_color", Color(0.46, 0.80, 1.0))
+	DesignTokens.apply_display(dh, 10, true, DesignTokens.ACCENT_BLUE)
 	dvb.add_child(dh)
 	var dsc := ScrollContainer.new()
-	dsc.custom_minimum_size = Vector2(0, 146)
+	dsc.custom_minimum_size = Vector2(0, 140)
 	dsc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	dvb.add_child(dsc)
 	_def_box = VBoxContainer.new()
@@ -231,16 +228,14 @@ func _build_ui() -> void:
 	# 2. Live Force Balance Bars
 	var bal_card := PanelContainer.new()
 	bal_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bal_card.add_theme_stylebox_override("panel", _make_style(Color(0.064, 0.088, 0.132, 0.94), Color(0.20, 0.29, 0.42, 0.9), 8, 10.0, 8.0))
+	bal_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 8))
 	rvb.add_child(bal_card)
 	var bvb := VBoxContainer.new()
 	bvb.add_theme_constant_override("separation", 6)
 	bal_card.add_child(bvb)
 	var bh := Label.new()
 	bh.text = "СРАВНЕНИЕ СИЛ В РЕАЛЬНОМ ВРЕМЕНИ"
-	bh.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	bh.add_theme_font_size_override("font_size", 10)
-	bh.add_theme_color_override("font_color", Color(0.96, 0.84, 0.36))
+	DesignTokens.apply_display(bh, 10, true, DesignTokens.ACCENT_AMBER)
 	bvb.add_child(bh)
 	_balance_box = VBoxContainer.new()
 	_balance_box.add_theme_constant_override("separation", 5)
@@ -249,16 +244,14 @@ func _build_ui() -> void:
 	# 3. Casualties & Capitulation Progress
 	var cas_card := PanelContainer.new()
 	cas_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cas_card.add_theme_stylebox_override("panel", _make_style(Color(0.064, 0.088, 0.132, 0.94), Color(0.20, 0.29, 0.42, 0.9), 8, 10.0, 8.0))
+	cas_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 8))
 	rvb.add_child(cas_card)
 	var cvb := VBoxContainer.new()
 	cvb.add_theme_constant_override("separation", 6)
 	cas_card.add_child(cvb)
 	var ch := Label.new()
 	ch.text = "ПОТЕРИ, КЛЮЧЕВЫЕ ГОРОДА И ПРОГРЕСС КАПИТУЛЯЦИИ"
-	ch.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	ch.add_theme_font_size_override("font_size", 10)
-	ch.add_theme_color_override("font_color", Color(0.98, 0.64, 0.38))
+	DesignTokens.apply_display(ch, 10, true, DesignTokens.ACCENT_AMBER)
 	cvb.add_child(ch)
 	_casualties_box = VBoxContainer.new()
 	_casualties_box.add_theme_constant_override("separation", 4)
@@ -273,11 +266,12 @@ func _build_ui() -> void:
 	var ca_vb := VBoxContainer.new()
 	ca_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_cap_atk_lbl = Label.new()
-	_cap_atk_lbl.add_theme_font_size_override("font_size", 10)
-	_cap_atk_lbl.add_theme_color_override("font_color", Color(0.96, 0.64, 0.60))
+	DesignTokens.apply_mono(_cap_atk_lbl, 10, false, DesignTokens.ACCENT_RED)
 	_cap_atk_bar = ProgressBar.new()
 	_cap_atk_bar.max_value = 100.0
-	_cap_atk_bar.custom_minimum_size = Vector2(0, 14)
+	_cap_atk_bar.custom_minimum_size = Vector2(0, 12)
+	_cap_atk_bar.add_theme_stylebox_override("background", DesignTokens.make_progress_bg())
+	_cap_atk_bar.add_theme_stylebox_override("fill", DesignTokens.make_progress_fill(DesignTokens.ACCENT_RED))
 	ca_vb.add_child(_cap_atk_lbl)
 	ca_vb.add_child(_cap_atk_bar)
 	cap_grid.add_child(ca_vb)
@@ -285,34 +279,32 @@ func _build_ui() -> void:
 	var cd_vb := VBoxContainer.new()
 	cd_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_cap_def_lbl = Label.new()
-	_cap_def_lbl.add_theme_font_size_override("font_size", 10)
-	_cap_def_lbl.add_theme_color_override("font_color", Color(0.54, 0.84, 1.0))
+	DesignTokens.apply_mono(_cap_def_lbl, 10, false, DesignTokens.ACCENT_BLUE)
 	_cap_def_bar = ProgressBar.new()
 	_cap_def_bar.max_value = 100.0
-	_cap_def_bar.custom_minimum_size = Vector2(0, 14)
+	_cap_def_bar.custom_minimum_size = Vector2(0, 12)
+	_cap_def_bar.add_theme_stylebox_override("background", DesignTokens.make_progress_bg())
+	_cap_def_bar.add_theme_stylebox_override("fill", DesignTokens.make_progress_fill(DesignTokens.ACCENT_BLUE))
 	cd_vb.add_child(_cap_def_lbl)
 	cd_vb.add_child(_cap_def_bar)
 	cap_grid.add_child(cd_vb)
 
 	_cities_lbl = Label.new()
 	_cities_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_cities_lbl.add_theme_font_size_override("font_size", 11)
-	_cities_lbl.add_theme_color_override("font_color", Color(0.84, 0.90, 0.96))
+	DesignTokens.apply_ui(_cities_lbl, 11, "regular", DesignTokens.TEXT_PRIMARY)
 	cvb.add_child(_cities_lbl)
 
 	# 4. Tactical Frontline Problems Analysis
 	var diag_card := PanelContainer.new()
 	diag_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	diag_card.add_theme_stylebox_override("panel", _make_style(Color(0.064, 0.088, 0.132, 0.94), Color(0.20, 0.29, 0.42, 0.9), 8, 10.0, 8.0))
+	diag_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 8))
 	rvb.add_child(diag_card)
 	var dcvb := VBoxContainer.new()
 	dcvb.add_theme_constant_override("separation", 5)
 	diag_card.add_child(dcvb)
 	var dch := Label.new()
 	dch.text = "АНАЛИЗ ПРОБЛЕМ ФРОНТА"
-	dch.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	dch.add_theme_font_size_override("font_size", 10)
-	dch.add_theme_color_override("font_color", Color(0.46, 0.92, 0.72))
+	DesignTokens.apply_display(dch, 10, true, DesignTokens.ACCENT_GREEN)
 	dcvb.add_child(dch)
 	_diag_box = VBoxContainer.new()
 	_diag_box.add_theme_constant_override("separation", 4)
@@ -377,15 +369,9 @@ func _add_balance_row(label: String, atk_val: float, def_val: float, atk_txt: St
 	pb.max_value = 100.0
 	var tot := maxf(0.001, atk_val + def_val)
 	pb.value = clampf((atk_val / tot) * 100.0, 2.0, 98.0) if (atk_val + def_val) > 0.0 else 50.0
-	pb.custom_minimum_size = Vector2(0, 10)
-	var fill_sb := StyleBoxFlat.new()
-	fill_sb.bg_color = Color(0.84, 0.26, 0.24, 0.96)
-	fill_sb.set_corner_radius_all(4)
-	var bg_sb := StyleBoxFlat.new()
-	bg_sb.bg_color = Color(0.20, 0.50, 0.86, 0.96)
-	bg_sb.set_corner_radius_all(4)
-	pb.add_theme_stylebox_override("fill", fill_sb)
-	pb.add_theme_stylebox_override("background", bg_sb)
+	pb.custom_minimum_size = Vector2(0, 9)
+	pb.add_theme_stylebox_override("fill", DesignTokens.make_progress_fill(DesignTokens.ACCENT_RED))
+	pb.add_theme_stylebox_override("background", DesignTokens.make_progress_fill(DesignTokens.ACCENT_BLUE))
 	mid.add_child(pb)
 	hb.add_child(mid)
 
@@ -393,9 +379,7 @@ func _add_balance_row(label: String, atk_val: float, def_val: float, atk_txt: St
 	ld.text = def_txt
 	ld.custom_minimum_size = Vector2(96, 0)
 	ld.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	ld.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	ld.add_theme_font_size_override("font_size", 11)
-	ld.add_theme_color_override("font_color", Color(0.50, 0.82, 1.0))
+	DesignTokens.apply_mono(ld, 11, true, DesignTokens.ACCENT_BLUE)
 	hb.add_child(ld)
 
 	_balance_box.add_child(hb)
@@ -477,10 +461,7 @@ func refresh() -> void:
 		var is_pl := bool(w.get("player_involved", false))
 		wb.text = ("[Ваша] " if is_pl else "") + str(w.get("name", ""))
 		var active_b := (wid == _selected_war_id)
-		wb.add_theme_stylebox_override("normal", _make_style(
-			Color(0.30, 0.12, 0.14, 0.96) if active_b else Color(0.08, 0.11, 0.16, 0.90),
-			Color(0.92, 0.36, 0.32, 1.0) if active_b else Color(0.20, 0.28, 0.40, 0.85), 6, 8.0, 4.0
-		))
+		DesignTokens.style_button(wb, "danger" if active_b else "recessed", 8, 4)
 		var cap_wid := wid
 		wb.pressed.connect(func():
 			_selected_war_id = cap_wid
@@ -557,19 +538,18 @@ func refresh() -> void:
 	if can_p:
 		_btn_peace_sign.tooltip_text = "Открыть окно Мирного договора с государством %s" % str(cur_war.get("primary_enemy_name", ""))
 	else:
-		_btn_peace_sign.tooltip_text = "Доступно при перевесе >= 70% или готовности врага к миру (сейчас: %d%%)" % int(cur_war.get("primary_enemy_cap_pct", 0))
+		_btn_peace_sign.tooltip_text = "Доступно при перевесе >= 70%% или готовности врага к миру (сейчас: %d%%)" % int(cur_war.get("primary_enemy_cap_pct", 0))
 
 	_clear_box(_diag_box)
 	var diags: Array = cur_war.get("front_analysis", [])
 	for dg in diags:
 		var kind := str(dg.get("kind", "warn"))
-		var col := Color(0.32, 0.90, 0.56) if kind == "good" else (Color(0.98, 0.44, 0.38) if kind == "bad" else Color(0.98, 0.78, 0.30))
+		var col := DesignTokens.ACCENT_GREEN if kind == "good" else (DesignTokens.ACCENT_RED if kind == "bad" else DesignTokens.ACCENT_AMBER)
 		var pc := PanelContainer.new()
-		pc.add_theme_stylebox_override("panel", _make_style(Color(col.r * 0.14, col.g * 0.14, col.b * 0.14, 0.92), Color(col.r, col.g, col.b, 0.65), 6, 8.0, 4.0))
+		pc.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_ELEVATED, col, 3, 1, 1, 1, 1, 8, 4))
 		var dl := Label.new()
 		dl.text = str(dg.get("text", ""))
 		dl.autowrap_mode = TextServer.AUTOWRAP_WORD
-		dl.add_theme_font_size_override("font_size", 11)
-		dl.add_theme_color_override("font_color", col.lightened(0.35))
+		DesignTokens.apply_ui(dl, 11, "regular", DesignTokens.TEXT_PRIMARY)
 		pc.add_child(dl)
 		_diag_box.add_child(pc)

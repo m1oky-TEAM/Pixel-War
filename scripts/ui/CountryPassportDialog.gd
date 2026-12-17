@@ -39,13 +39,26 @@ const EMBLEM_NAMES := ["Без герба", "Двуглавый орёл", "Кл
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(720, 560)
+	custom_minimum_size = Vector2(640, 480)
 	set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	offset_left = -360
-	offset_right = 360
-	offset_top = -280
-	offset_bottom = 280
+	add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(16, 14))
+	DesignTokens.attach_glass_blur(self, 0.86, 1.9, DesignTokens.BORDER_GRID, true)
+	DesignTokens.attach_corner_ticks(self, DesignTokens.ACCENT_AMBER, 10.0, 1.5)
 	_build_ui()
+	get_viewport().size_changed.connect(_fit_to_viewport)
+	_fit_to_viewport()
+
+
+func _fit_to_viewport() -> void:
+	var vp := get_viewport_rect().size
+	if vp.x < 100.0 or vp.y < 100.0:
+		vp = Vector2(1600, 900)
+	var w := minf(740.0, vp.x - 40.0)
+	var h := minf(560.0, vp.y - 56.0)
+	offset_left = -w * 0.5
+	offset_right = w * 0.5
+	offset_top = -h * 0.5
+	offset_bottom = h * 0.5
 
 
 func _build_ui() -> void:
@@ -53,26 +66,31 @@ func _build_ui() -> void:
 	root.add_theme_constant_override("separation", 10)
 	add_child(root)
 
+	var hdr_plate := PanelContainer.new()
+	hdr_plate.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(10, 6))
+	DesignTokens.attach_chamfer_header(hdr_plate, DesignTokens.BG_RECESSED, DesignTokens.BORDER_HOVER, 10.0)
+	root.add_child(hdr_plate)
+
 	var header := HBoxContainer.new()
 	header.add_theme_constant_override("separation", 8)
-	root.add_child(header)
+	hdr_plate.add_child(header)
 
 	var pic := TextureRect.new()
 	pic.texture = IconLibrary.get_icon("passport")
-	pic.custom_minimum_size = Vector2(22, 22)
+	pic.custom_minimum_size = Vector2(20, 20)
 	pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	pic.modulate = DesignTokens.ACCENT_AMBER
 	header.add_child(pic)
 
-	_title_lbl = Label.new()
-	_title_lbl.text = "ПАСПОРТ ГОСУДАРСТВА"
-	_title_lbl.add_theme_font_size_override("font_size", 17)
-	_title_lbl.add_theme_color_override("font_color", Color(0.96, 0.85, 0.36))
+	_title_lbl = DesignTokens.make_ellipsis_label("ПАСПОРТ ГОСУДАРСТВА", 16, DesignTokens.ACCENT_AMBER)
+	DesignTokens.apply_display(_title_lbl, 16, true, DesignTokens.ACCENT_AMBER)
 	_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(_title_lbl)
 
 	var close_btn := Button.new()
 	close_btn.text = "Закрыть"
 	close_btn.icon = IconLibrary.get_icon("close")
+	DesignTokens.style_button(close_btn, "recessed", 8, 4)
 	close_btn.pressed.connect(func():
 		visible = false
 		passport_closed.emit()
@@ -119,13 +137,19 @@ func _build_ui() -> void:
 	flag_row.add_child(_stats_rtl)
 
 	var reg_hdr := Label.new()
-	reg_hdr.text = "Республики, области и города (точное население):"
-	reg_hdr.add_theme_color_override("font_color", Color(0.55, 0.80, 1.0))
+	reg_hdr.text = "РЕСПУБЛИКИ, ОБЛАСТИ И ГОРОДА"
+	DesignTokens.apply_display(reg_hdr, 11, true, DesignTokens.TEXT_SECONDARY)
 	left.add_child(reg_hdr)
+
+	var reg_frame := PanelContainer.new()
+	reg_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	reg_frame.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 6))
+	left.add_child(reg_frame)
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	left.add_child(scroll)
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	reg_frame.add_child(scroll)
 	_regions_list = VBoxContainer.new()
 	_regions_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_regions_list.add_theme_constant_override("separation", 3)
@@ -138,8 +162,8 @@ func _build_ui() -> void:
 	hsplit.add_child(_edit_box)
 
 	var eh := Label.new()
-	eh.text = "Редактор паспорта и флага"
-	eh.add_theme_color_override("font_color", Color(0.35, 0.90, 0.58))
+	eh.text = "РЕДАКТОР ПАСПОРТА И ФЛАГА"
+	DesignTokens.apply_display(eh, 11, true, DesignTokens.ACCENT_GREEN)
 	_edit_box.add_child(eh)
 
 	_name_edit = _add_field(_edit_box, "Государство:")
@@ -168,8 +192,10 @@ func _build_ui() -> void:
 	_emblem_opt.item_selected.connect(func(_i): _update_preview_flag())
 
 	var save_btn := Button.new()
-	save_btn.text = "Применить изменения"
+	save_btn.text = "ПРИМЕНИТЬ ИЗМЕНЕНИЯ"
 	save_btn.icon = IconLibrary.get_icon("check")
+	save_btn.custom_minimum_size = Vector2(0, 34)
+	DesignTokens.style_chamfer_cta(save_btn, "amber", 8.0, 12, 5)
 	save_btn.pressed.connect(_apply_passport_edits)
 	_edit_box.add_child(save_btn)
 
@@ -247,14 +273,14 @@ func refresh_content(sync_inputs: bool = false) -> void:
 		"[b]Столица:[/b] %s\n" +
 		"[b]Форма правления:[/b] %s\n" +
 		"[b]Лидер:[/b] %s\n" +
-		"[b]Граждане (точно):[/b] [color=#4ADE80]%s чел.[/color]\n" +
+		"[b]Граждане (точно):[/b] [color=#5E8C61]%s чел.[/color]\n" +
 		"[b]Жилой фонд (дома):[/b] %s мест (%d кв.)\n" +
 		"[b]Призывной резерв:[/b] %s\n" +
 		"[b]Валюта:[/b] %s (%s)\n" +
 		"[b]ВВП:[/b] $%.1f млрд  |  [b]Казна:[/b] %.0f\n" +
 		"[b]Стабильность:[/b] %.0f%%  |  [b]Счастье:[/b] %.0f%%\n" +
 		"[b]Военный блок:[/b] %s\n" +
-		"[b]Нац. бонус:[/b] [color=#FACC15]%s[/color]"
+		"[b]Нац. бонус:[/b] [color=#D99B26]%s[/color]"
 	) % [
 		str(info.get("capital", "")),
 		gov_ru,

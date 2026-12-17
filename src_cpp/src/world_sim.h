@@ -5,6 +5,7 @@
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
+#include <godot_cpp/variant/packed_int64_array.hpp>
 #include <godot_cpp/variant/packed_vector2_array.hpp>
 #include <godot_cpp/variant/rect2i.hpp>
 #include <godot_cpp/variant/string.hpp>
@@ -103,11 +104,77 @@ struct UnitProductionOrder {
     int32_t total_days = 4;
 };
 
+enum class UnitCombatState : uint8_t {
+    IDLE = 0,
+    MOVING = 1,
+    ADVANCING_IN_COMBAT = 2,
+    HOLDING_COMBAT = 3,
+    ROUTING = 4,
+    DISENGAGING = 5
+};
+
+enum class NavClass : uint8_t {
+    INFANTRY = 0,
+    ARMOR = 1
+};
+
+struct SpawnReleaseOrder {
+    uint64_t id = 0;
+    int32_t country_id = 0;
+    int32_t spawn_source_id = 0; // >0 = region_id (city), <0 = -base_id (military base)
+    std::string unit_type;
+    std::string variant_name;
+    bool into_garrison = false;
+};
+
+struct SpawnQueueBadge {
+    int32_t country_id = 0;
+    int32_t source_id = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    int32_t count = 0;
+    bool is_base = false;
+};
+
+struct CombatFireEvent {
+    uint64_t shooter_id = 0;
+    uint64_t target_id = 0;
+    uint8_t weapon_type = 0; // 0=small_arms, 1=autocannon, 2=tank_cannon, 3=artillery, 4=mlrs, 5=air, 6=naval
+    float sx = 0.0f;
+    float sy = 0.0f;
+    float hx = 0.0f;
+    float hy = 0.0f;
+    float dmg = 0.0f;
+};
+
+struct CombatDestroyEvent {
+    uint64_t unit_id = 0;
+    int32_t country_id = 0;
+    std::string type_id;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+struct SpatialUnitEntry {
+    uint64_t id = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    int32_t country_id = 0;
+    float facing_angle = 0.0f;
+    uint8_t domain = 0;
+    uint8_t combat_state = 0;
+};
+
 struct UnitSpatialGrid {
     float inv_cell = 1.0f / 64.0f;
     int32_t cols = 1;
     int32_t rows = 1;
-    std::vector<std::vector<int32_t>> buckets;
+    std::vector<std::vector<uint64_t>> buckets;
+
+    float fast_inv_cell = 1.0f / 16.0f;
+    int32_t fast_cols = 1;
+    int32_t fast_rows = 1;
+    std::vector<std::vector<SpatialUnitEntry>> fast_buckets;
 
     void reset(int32_t gw, int32_t gh, float cell_sz) {
         inv_cell = 1.0f / std::max(8.0f, cell_sz);
@@ -118,27 +185,65 @@ struct UnitSpatialGrid {
         for (auto &b : buckets) b.clear();
     }
 
+    void reset_fast(int32_t gw, int32_t gh, float cell_sz) {
+        fast_inv_cell = 1.0f / std::max(8.0f, cell_sz);
+        fast_cols = std::max(1, static_cast<int32_t>(std::ceil(static_cast<float>(gw) * fast_inv_cell)));
+        fast_rows = std::max(1, static_cast<int32_t>(std::ceil(static_cast<float>(gh) * fast_inv_cell)));
+        size_t need = static_cast<size_t>(fast_cols) * static_cast<size_t>(fast_rows);
+        if (fast_buckets.size() != need) fast_buckets.resize(need);
+        for (auto &b : fast_buckets) b.clear();
+    }
+
     inline int32_t cell_x(float x) const {
         return std::clamp(static_cast<int32_t>(x * inv_cell), 0, cols - 1);
     }
     inline int32_t cell_y(float y) const {
         return std::clamp(static_cast<int32_t>(y * inv_cell), 0, rows - 1);
     }
-    inline void insert(int32_t uid, float x, float y) {
-        buckets[static_cast<size_t>(cell_y(y)) * cols + cell_x(x)].push_back(uid);
+    inline int32_t fast_cell_x(float x) const {
+        return std::clamp(static_cast<int32_t>(x * fast_inv_cell), 0, fast_cols - 1);
+    }
+    inline int32_t fast_cell_y(float y) const {
+        return std::clamp(static_cast<int32_t>(y * fast_inv_cell), 0, fast_rows - 1);
+    }
+    inline void insert(uint64_t uid, float x, float y) {
+        size_t idx = static_cast<size_t>(cell_y(y)) * static_cast<size_t>(cols) + static_cast<size_t>(cell_x(x));
+        if (idx < buckets.size()) buckets[idx].push_back(uid);
+    }
+    inline void insert_fast(const SpatialUnitEntry &e) {
+        size_t idx = static_cast<size_t>(fast_cell_y(e.y)) * static_cast<size_t>(fast_cols) + static_cast<size_t>(fast_cell_x(e.x));
+        if (idx < fast_buckets.size()) fast_buckets[idx].push_back(e);
     }
 
     template <typename Fn>
     void query_3x3(float x, float y, Fn &&fn) const {
+        if (buckets.empty()) return;
         int32_t cx = cell_x(x);
         int32_t cy = cell_y(y);
         int32_t y0 = std::max(0, cy - 1), y1 = std::min(rows - 1, cy + 1);
         int32_t x0 = std::max(0, cx - 1), x1 = std::min(cols - 1, cx + 1);
         for (int32_t by = y0; by <= y1; ++by) {
-            size_t row_off = static_cast<size_t>(by) * cols;
+            size_t row_off = static_cast<size_t>(by) * static_cast<size_t>(cols);
             for (int32_t bx = x0; bx <= x1; ++bx) {
-                for (int32_t uid : buckets[row_off + bx]) {
+                for (uint64_t uid : buckets[row_off + static_cast<size_t>(bx)]) {
                     fn(uid);
+                }
+            }
+        }
+    }
+
+    template <typename Fn>
+    void query_3x3_fast(float x, float y, Fn &&fn) const {
+        if (fast_buckets.empty()) return;
+        int32_t cx = fast_cell_x(x);
+        int32_t cy = fast_cell_y(y);
+        int32_t y0 = std::max(0, cy - 1), y1 = std::min(fast_rows - 1, cy + 1);
+        int32_t x0 = std::max(0, cx - 1), x1 = std::min(fast_cols - 1, cx + 1);
+        for (int32_t by = y0; by <= y1; ++by) {
+            size_t row_off = static_cast<size_t>(by) * static_cast<size_t>(fast_cols);
+            for (int32_t bx = x0; bx <= x1; ++bx) {
+                for (const SpatialUnitEntry &e : fast_buckets[row_off + static_cast<size_t>(bx)]) {
+                    fn(e);
                 }
             }
         }
@@ -288,7 +393,7 @@ struct CountryData {
 };
 
 struct UnitData {
-    int32_t id = 0;
+    uint64_t id = 0; // Globally unique monotonic server-assigned ID (NEVER reused!)
     int32_t country_id = 0;
     std::string type_id;
     std::string model_name;
@@ -306,13 +411,39 @@ struct UnitData {
     float breakthrough = 10.0f;
     float speed = 1.0f;
     float supply = 100.0f;
+
+    // Direct Unit-vs-Unit Combat Stats & State
+    float soft_attack = 14.0f;
+    float hard_attack = 6.0f;
+    float armor = 0.0f;
+    float piercing = 8.0f;
+    float fire_range = 6.5f;   // Base grid units (multiplied by grid_scale_factor())
+    float reload_time = 2.0f;  // Sim ticks between salvos
+    float fire_cooldown = 0.0f;
+    float combat_fatigue = 0.0f; // 0..100 progressive exhaustion during prolonged fights
+    float facing_angle = 0.0f;   // Radians (aims at target_unit_id in combat or move vector)
+    uint64_t target_unit_id = 0; // Current enemy unit targeted directly (0 = none)
+    uint8_t combat_state = 0;    // UnitCombatState
+    uint8_t weapon_type = 0;     // 0=small_arms, 1=autocannon, 2=tank_cannon, 3=artillery, 4=mlrs, 5=air, 6=naval
+    int32_t out_of_combat_ticks = 40; // Must be >=36 (3 days) before ANY HP/Org recovery starts
+    int32_t disengage_ticks = 0;      // >0 when player manually orders RMB withdrawal/reposition
+
     bool in_combat = false;
     bool encircled = false;
     int32_t lasso_order_id = 0;
     int32_t garrison_base_id = 0;   // >0 when stored inside a MilitaryBaseData (hidden from map)
     int32_t heading_to_base_id = 0; // >0 when marching to dock into a MilitaryBaseData
     uint8_t stuck_ticks = 0;
-    std::vector<Vector2> path_waypoints; // Coarse A* navigation path (runtime, rebuilt on move/stuck)
+    uint8_t reroute_cooldown = 0;
+    uint8_t no_progress_ticks = 0;
+    int8_t slide_dir = 0;           // Committed tangential slide side (-1, 0, +1)
+    uint16_t path_wp_idx = 0;       // O(1) active index into path_waypoints
+    bool needs_repath = false;
+    uint32_t path_nav_ver = 0;
+    float last_wp_dist = 0.0f;
+    float group_goal_x = 0.0f;
+    float group_goal_y = 0.0f;
+    std::vector<Vector2> path_waypoints; // Smoothed navigation waypoints (runtime)
 };
 
 struct WarParticipant {
@@ -432,7 +563,8 @@ private:
     int32_t game_year = 2026;
     int32_t game_month = 1;
     int32_t game_day = 1;
-    int32_t next_unit_id = 1;
+    uint64_t next_unit_id = 1;
+    uint64_t next_spawn_release_id = 1;
     int32_t next_lasso_id = 1;
     int32_t next_alliance_id = 1;
     int32_t next_region_id = 1;
@@ -456,7 +588,138 @@ private:
     std::unordered_map<int32_t, BattleData> active_battles;
     std::vector<ConstructionOrder> construction_queue;
     std::vector<UnitProductionOrder> unit_production_queue;
+    std::vector<SpawnReleaseOrder> spawn_release_queue;
+    std::unordered_map<int32_t, int32_t> spawn_source_cooldown;
+    std::vector<SpawnQueueBadge> synced_spawn_badges;
+    std::vector<CombatFireEvent> pending_fire_events;
+    std::vector<CombatFireEvent> net_fire_events;
+    std::vector<CombatDestroyEvent> pending_destroy_events;
+    std::vector<CombatDestroyEvent> net_destroy_events;
     UnitSpatialGrid unit_spatial_grid;
+
+    // Unified flat Passability / Cost Navigation Grid (incremental regional updates)
+    static constexpr uint8_t NAV_ANY_WATER   = 0x01u;
+    static constexpr uint8_t NAV_ALL_WATER   = 0x02u;
+    static constexpr uint8_t NAV_HAS_MTN     = 0x04u;
+    static constexpr uint8_t NAV_HAS_FOREST  = 0x08u;
+    static constexpr uint8_t NAV_HAS_BUNKER  = 0x10u;
+    static constexpr uint8_t NAV_MIXED_OWNER = 0x20u;
+    static constexpr uint8_t NAV_HAS_FALLOUT = 0x40u;
+    static constexpr uint8_t NAV_HAS_BASE    = 0x80u;
+
+    int32_t nav_stride = 4;
+    int32_t nav_w = 0;
+    int32_t nav_h = 0;
+    uint32_t nav_version = 1;
+    bool nav_full_rebuild = true;
+    std::vector<uint8_t> nav_flags;
+    std::vector<uint16_t> nav_primary_owner;
+    std::vector<uint8_t> nav_anchor_xy;
+    std::vector<uint8_t> nav_base_cost_inf;
+    std::vector<uint8_t> nav_base_cost_arm;
+    std::vector<uint8_t> nav_dirty_flag;
+    std::vector<int32_t> nav_dirty_list;
+
+    struct NavHeapNode {
+        float f;
+        int32_t id;
+    };
+    struct NavScratch {
+        int32_t size = 0;
+        uint32_t stamp = 1;
+        std::vector<uint32_t> visit_stamp;
+        std::vector<uint32_t> closed_stamp;
+        std::vector<uint32_t> eval_stamp;
+        std::vector<uint8_t> eval_ok;
+        std::vector<float> eval_cost;
+        std::vector<Vector2> eval_wpt;
+        std::vector<float> g_score;
+        std::vector<int32_t> came_from;
+        std::vector<NavHeapNode> heap;
+        std::vector<int32_t> raw_cells;
+        std::vector<Vector2> tmp_pts;
+        std::vector<Vector2> smooth_pts;
+
+        void ensure_size(int32_t n) {
+            if (n < 0) n = 0;
+            if (size != n) {
+                size = n;
+                visit_stamp.assign(static_cast<size_t>(n), 0u);
+                closed_stamp.assign(static_cast<size_t>(n), 0u);
+                eval_stamp.assign(static_cast<size_t>(n), 0u);
+                eval_ok.assign(static_cast<size_t>(n), 0u);
+                eval_cost.assign(static_cast<size_t>(n), 1.0f);
+                eval_wpt.assign(static_cast<size_t>(n), Vector2());
+                g_score.assign(static_cast<size_t>(n), 0.0f);
+                came_from.assign(static_cast<size_t>(n), -1);
+                stamp = 1;
+            }
+            heap.clear();
+            raw_cells.clear();
+            tmp_pts.clear();
+            smooth_pts.clear();
+        }
+        uint32_t next_stamp() {
+            if (stamp >= 0xFFFFFFFCu) {
+                std::fill(visit_stamp.begin(), visit_stamp.end(), 0u);
+                std::fill(closed_stamp.begin(), closed_stamp.end(), 0u);
+                std::fill(eval_stamp.begin(), eval_stamp.end(), 0u);
+                stamp = 1;
+            }
+            return ++stamp;
+        }
+        inline void heap_push(float f, int32_t id) {
+            heap.push_back({f, id});
+            size_t i = heap.size() - 1;
+            while (i > 0) {
+                size_t p = (i - 1) >> 1;
+                if (heap[p].f <= heap[i].f) break;
+                std::swap(heap[p], heap[i]);
+                i = p;
+            }
+        }
+        inline NavHeapNode heap_pop() {
+            NavHeapNode top = heap[0];
+            NavHeapNode last = heap.back();
+            heap.pop_back();
+            if (!heap.empty()) {
+                size_t n = heap.size();
+                size_t i = 0;
+                heap[0] = last;
+                while (true) {
+                    size_t l = (i << 1) + 1;
+                    if (l >= n) break;
+                    size_t r = l + 1;
+                    size_t s = (r < n && heap[r].f < heap[l].f) ? r : l;
+                    if (heap[i].f <= heap[s].f) break;
+                    std::swap(heap[i], heap[s]);
+                    i = s;
+                }
+            }
+            return top;
+        }
+    };
+    mutable NavScratch nav_scratch;
+
+    // Reusable slot-BFS scratch (zero per-order heap allocations)
+    mutable std::vector<uint32_t> slot_bfs_stamp;
+    mutable uint32_t slot_bfs_gen = 1;
+    mutable std::vector<int32_t> slot_bfs_queue;
+
+    // Reusable hot-loop buffers for step_units_and_combat()
+    std::vector<uint64_t> scratch_active_units;
+    std::vector<uint64_t> scratch_warring_units;
+    std::vector<uint64_t> scratch_repath_units;
+    std::vector<std::pair<uint64_t, Vector2>> scratch_sep_pushes;
+    uint32_t repath_rr_cursor = 0;
+
+    struct LandPathResult {
+        std::vector<Vector2> waypoints;
+        Vector2 resolved_goal;
+        int32_t nodes_expanded = 0;
+        bool reached_goal = false;
+        bool unreachable_clamped = false;
+    };
 
     std::unordered_map<int32_t, std::unordered_set<int32_t>> country_neighbors;
     bool neighbors_dirty = false;
@@ -473,7 +736,7 @@ private:
 
     std::unordered_map<int32_t, CountryData> countries;
     std::unordered_map<int32_t, RegionData> regions;
-    std::unordered_map<int32_t, UnitData> units;
+    std::unordered_map<uint64_t, UnitData> units;
     std::unordered_map<int32_t, LassoOrder> lasso_orders;
     std::unordered_map<int32_t, AllianceData> alliances;
     std::unordered_map<int32_t, WarRecord> active_wars;
@@ -528,10 +791,33 @@ private:
     bool are_allies(int32_t a, int32_t b) const;
     bool has_military_access(int32_t a, int32_t b) const;
     bool are_neighbors(int32_t a, int32_t b) const;
+    static NavClass get_unit_nav_class(const std::string &type_id);
+    void rebuild_nav_grid_full();
+    void update_nav_cell(int32_t nx, int32_t ny);
+    void mark_nav_cell_dirty_pixel(int32_t px, int32_t py);
+    void mark_nav_rect_dirty_pixels(int32_t x0, int32_t y0, int32_t x1, int32_t y1);
+    void flush_nav_grid_updates();
+    void invalidate_nav_diplomacy();
+    bool is_land_cell_steppable(int32_t country_id, int32_t x, int32_t y) const;
+    bool is_land_cell_steppable_ex(int32_t country_id, NavClass cls, int32_t x, int32_t y, int32_t allow_base_id = 0) const;
+    bool has_clear_land_los(int32_t country_id, NavClass cls, float x0, float y0, float x1, float y1,
+                            bool avoid_high_cost = false, int32_t allow_base_id = 0) const;
+    bool nav_cell_eval(int32_t country_id, NavClass cls, int32_t nx, int32_t ny,
+                       float &out_cost, Vector2 &out_anchor, int32_t allow_base_id = 0) const;
+    bool nav_edge_passable(int32_t country_id, NavClass cls, int32_t ax, int32_t ay, const Vector2 &wa,
+                           int32_t bx, int32_t by, const Vector2 &wb, int32_t allow_base_id = 0) const;
+    void smooth_waypoints_los(int32_t country_id, NavClass cls, float sx, float sy,
+                              const std::vector<Vector2> &raw, std::vector<Vector2> &out,
+                              int32_t allow_base_id = 0) const;
     Vector2 clamp_move_to_allowed_border(int32_t country_id, float sx, float sy, float tx, float ty, int32_t *out_blocked_cid = nullptr) const;
     Vector2 find_nearest_allowed_land_cell(int32_t country_id, float tx, float ty, float max_radius) const;
+    LandPathResult compute_land_path_ex(int32_t country_id, NavClass cls, float sx, float sy, float tx, float ty,
+                                        int32_t max_expansions = 24000, int32_t allow_base_id = 0) const;
     std::vector<Vector2> compute_land_path(int32_t country_id, float sx, float sy, float tx, float ty) const;
-    bool is_land_cell_steppable(int32_t country_id, int32_t x, int32_t y) const;
+    std::vector<Vector2> generate_compact_arrival_slots(int32_t country_id, NavClass cls,
+                                                        float anchor_x, float anchor_y, size_t count) const;
+    void assign_unit_nav_path(UnitData &u, const std::vector<Vector2> &wps, float tx, float ty,
+                              float gx, float gy);
     void prune_abandoned_human_lassos(int32_t country_id);
     std::string detect_charter_type(const std::string &name) const;
     int32_t find_or_create_war_record(int32_t attacker_id, int32_t defender_id, const std::string &war_goal,
@@ -547,8 +833,13 @@ private:
     void step_international_orgs_daily();
     void step_military_bases_daily();
     int32_t count_base_garrison(int32_t base_id) const;
-    int32_t spawn_unit_at_point(int32_t country_id, const UnitTypeDef &def, float sx, float sy,
-                                const std::string &variant_name, int32_t into_base_id = 0);
+    void init_unit_combat_stats(UnitData &u) const;
+    Vector2 find_free_spawn_cell_spiral(int32_t country_id, int32_t domain, float gate_x, float gate_y, float min_sep_cells = 2.1f) const;
+    uint64_t enqueue_spawn_release(int32_t country_id, int32_t spawn_source_id, const std::string &unit_type,
+                                   const std::string &variant_name, bool into_garrison = false);
+    void step_spawn_release_queue();
+    uint64_t spawn_unit_at_point(int32_t country_id, const UnitTypeDef &def, float sx, float sy,
+                                 const std::string &variant_name, int32_t into_base_id = 0);
     bool is_great_power(const CountryData &c) const;
     double get_relations_internal(int32_t a, int32_t b) const;
     void adjust_relations_internal(int32_t a, int32_t b, double delta);
@@ -561,7 +852,7 @@ private:
     int32_t compute_country_mil_factories(int32_t country_id) const;
     int32_t compute_country_supply_limit(int32_t country_id) const;
     double compute_country_army_upkeep(int32_t country_id, double *out_oil_need = nullptr) const;
-    int32_t spawn_unit_now(int32_t country_id, const UnitTypeDef &def, const RegionData &spawn_r, const std::string &variant_name);
+    uint64_t spawn_unit_now(int32_t country_id, const UnitTypeDef &def, const RegionData &spawn_r, const std::string &variant_name);
     double compute_country_military_power(int32_t country_id) const;
     bool is_border_cell_adjacent_to(uint32_t idx, int32_t country_id) const;
     void declare_war_internal(int32_t a, int32_t b, bool call_allies, const std::string &war_goal = "conquest",
@@ -582,7 +873,7 @@ private:
 
     void paint_bunker_or_aa_in_region(int32_t region_id, bool is_aa, uint8_t new_level);
     int32_t submit_lasso_internal(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode,
-                                  bool allow_auto_war, const PackedInt32Array &preferred_units = PackedInt32Array());
+                                  bool allow_auto_war, const PackedInt64Array &preferred_units = PackedInt64Array());
     void rebuild_region_cell_counts();
 
 protected:
@@ -627,16 +918,16 @@ public:
     bool cmd_start_research(int32_t country_id, const String &tech_id);
     bool cmd_start_research_by(int32_t country_id, const String &tech_id, const String &by_nick);
     bool cmd_cancel_research(int32_t country_id);
-    int32_t cmd_train_unit(int32_t country_id, const String &unit_type, int32_t region_id, const String &variant_name);
+    int64_t cmd_train_unit(int32_t country_id, const String &unit_type, int32_t region_id, const String &variant_name);
     int32_t cmd_submit_lasso_order(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode);
     int32_t cmd_submit_lasso_for_units(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode,
-                                       const PackedInt32Array &unit_ids);
+                                       const PackedInt64Array &unit_ids);
     Dictionary get_lasso_preview_info(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode) const;
     void cmd_clear_lasso_orders(int32_t country_id);
     bool can_land_unit_enter_country(int32_t unit_cid, int32_t territory_cid) const;
-    bool cmd_move_unit(int32_t country_id, int32_t unit_id, float tx, float ty);
-    int32_t cmd_move_units_group(int32_t country_id, const PackedInt32Array &unit_ids, float tx, float ty);
-    int32_t cmd_stop_units(int32_t country_id, const PackedInt32Array &unit_ids);
+    bool cmd_move_unit(int32_t country_id, int64_t unit_id, float tx, float ty);
+    int32_t cmd_move_units_group(int32_t country_id, const PackedInt64Array &unit_ids, float tx, float ty);
+    int32_t cmd_stop_units(int32_t country_id, const PackedInt64Array &unit_ids);
     bool cmd_launch_nuke(int32_t country_id, float tx, float ty, bool strategic);
 
     // Realistic Diplomacy Evaluation & Execution
@@ -686,6 +977,8 @@ public:
     Array get_active_battles() const;
     Array get_active_lasso_orders() const;
     Array pop_recent_events();
+    Dictionary pop_combat_vfx_events();
+    Array get_spawn_queue_badges(int32_t country_id = 0) const;
 
     // War Analyzer, Peace Treaties, Territory Deals, International Orgs (UN / NATO / CSTO) & Military Bases
     Array get_wars_analyzer_data() const;
@@ -702,8 +995,8 @@ public:
     int32_t cmd_build_military_base(int32_t country_id, float x, float y);
     int32_t cmd_build_military_base_by(int32_t country_id, float x, float y, const String &by_nick);
     bool cmd_upgrade_military_base(int32_t country_id, int32_t base_id);
-    int32_t cmd_garrison_units_to_base(int32_t country_id, const PackedInt32Array &unit_ids, int32_t base_id);
-    int32_t cmd_deploy_units_from_base(int32_t country_id, int32_t base_id, const PackedInt32Array &unit_ids, float deploy_tx, float deploy_ty);
+    int32_t cmd_garrison_units_to_base(int32_t country_id, const PackedInt64Array &unit_ids, int32_t base_id);
+    int32_t cmd_deploy_units_from_base(int32_t country_id, int32_t base_id, const PackedInt64Array &unit_ids, float deploy_tx, float deploy_ty);
     Array get_military_bases_snapshot() const;
     Dictionary get_military_base_info(int32_t base_id) const;
 

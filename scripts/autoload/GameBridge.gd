@@ -1164,7 +1164,7 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 				elif p is Vector2:
 					poly2.append(p)
 			var uids_raw: Array = cmd.get("unit_ids", [])
-			var uids := PackedInt32Array()
+			var uids := PackedInt64Array()
 			for uid in uids_raw:
 				uids.append(int(uid))
 			sim.call("cmd_submit_lasso_for_units", cid, poly2, bool(cmd.get("arrow_mode", false)), uids)
@@ -1172,13 +1172,13 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 			sim.call("cmd_move_unit", cid, int(cmd.get("unit_id", -1)), float(cmd.get("x", 0.0)), float(cmd.get("y", 0.0)))
 		"move_units_group":
 			var guids_raw: Array = cmd.get("unit_ids", [])
-			var guids := PackedInt32Array()
+			var guids := PackedInt64Array()
 			for uid in guids_raw:
 				guids.append(int(uid))
 			sim.call("cmd_move_units_group", cid, guids, float(cmd.get("x", 0.0)), float(cmd.get("y", 0.0)))
 		"stop_units":
 			var suids_raw: Array = cmd.get("unit_ids", [])
-			var suids := PackedInt32Array()
+			var suids := PackedInt64Array()
 			for uid in suids_raw:
 				suids.append(int(uid))
 			sim.call("cmd_stop_units", cid, suids)
@@ -1191,13 +1191,13 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 			sim.call("cmd_upgrade_military_base", cid, int(cmd.get("base_id", 0)))
 		"garrison_to_base":
 			var buids_raw: Array = cmd.get("unit_ids", [])
-			var buids := PackedInt32Array()
+			var buids := PackedInt64Array()
 			for uid in buids_raw:
 				buids.append(int(uid))
 			sim.call("cmd_garrison_units_to_base", cid, buids, int(cmd.get("base_id", 0)))
 		"deploy_from_base":
 			var duids_raw: Array = cmd.get("unit_ids", [])
-			var duids := PackedInt32Array()
+			var duids := PackedInt64Array()
 			for uid in duids_raw:
 				duids.append(int(uid))
 			sim.call("cmd_deploy_units_from_base", cid, int(cmd.get("base_id", 0)), duids,

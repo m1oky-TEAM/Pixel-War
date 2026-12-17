@@ -1,8 +1,8 @@
 class_name PeaceTreatyDialog
-extends PanelContainer
-## War Outcome & Peace Treaty Conference Dialog («Итоги войны и Мирный договор»).
-## Opens automatically upon enemy capitulation (100% / capital + >=85% territory) or manually
-## via «Подписать мир / Завершить войну» from War Analyzer or Country Diplomacy.
+extends DossierPanel
+## War Outcome & Peace Treaty Conference Dossier («Итоги войны и Мирный договор»).
+## Built on reusable DossierPanel archive-paper shell (#E4DEC8 / #1F1E1A / #8E342A wax seal)
+## with 2.5D cursor tilt, seal parallax, and 45-degree chamfered ratification CTA.
 
 signal treaty_signed(target_id: int, treaty_type: String)
 
@@ -11,8 +11,6 @@ var _loser_id: int = 0
 var _selected_treaty: String = "keep_occupied"
 var _preview: Dictionary = {}
 
-var _title_lbl: Label
-var _sub_lbl: Label
 var _w_flag: TextureRect
 var _l_flag: TextureRect
 var _w_name: Label
@@ -26,85 +24,27 @@ var _btn_confirm: Button
 
 
 func _ready() -> void:
-	visible = false
-	custom_minimum_size = Vector2(740, 620)
-	set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	offset_left = -370
-	offset_right = 370
-	offset_top = -310
-	offset_bottom = 310
-	add_theme_stylebox_override("panel", _sb(Color(0.050, 0.068, 0.105, 0.98), Color(0.26, 0.42, 0.62, 1.0), 14, 18.0, 14.0))
-	_build_ui()
-
-
-func _sb(bg: Color, border: Color, rad: int = 10, px: float = 12.0, py: float = 8.0) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(rad)
-	sb.content_margin_left = px
-	sb.content_margin_right = px
-	sb.content_margin_top = py
-	sb.content_margin_bottom = py
-	return sb
-
-
-func _style_btn(btn: Button, bg: Color, hov: Color, border: Color) -> void:
-	btn.add_theme_stylebox_override("normal", _sb(bg, border, 10, 12.0, 9.0))
-	btn.add_theme_stylebox_override("hover", _sb(hov, border.lightened(0.22), 10, 12.0, 9.0))
-	btn.add_theme_stylebox_override("pressed", _sb(bg.darkened(0.18), border, 10, 12.0, 9.0))
-
-
-func _build_ui() -> void:
-	var root := VBoxContainer.new()
-	root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	root.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root.add_theme_constant_override("separation", 10)
-	add_child(root)
-
-	# Header
-	var hdr := HBoxContainer.new()
-	hdr.add_theme_constant_override("separation", 10)
-	root.add_child(hdr)
-
-	var ic := TextureRect.new()
-	ic.texture = IconLibrary.get_icon("peace")
-	ic.custom_minimum_size = Vector2(24, 24)
-	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	hdr.add_child(ic)
-
-	var hvb := VBoxContainer.new()
-	hvb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hvb.add_theme_constant_override("separation", 2)
-	hdr.add_child(hvb)
-
-	_title_lbl = Label.new()
-	_title_lbl.text = "ИТОГИ ВОЙНЫ И МИРНЫЙ ДОГОВОР"
-	_title_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_title_lbl.add_theme_font_size_override("font_size", 16)
-	_title_lbl.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0))
-	hvb.add_child(_title_lbl)
-
-	_sub_lbl = Label.new()
-	_sub_lbl.add_theme_font_size_override("font_size", 12)
-	_sub_lbl.add_theme_color_override("font_color", Color(0.62, 0.78, 0.96))
-	hvb.add_child(_sub_lbl)
-
-	var close_b := Button.new()
-	close_b.icon = IconLibrary.get_icon("close")
-	close_b.tooltip_text = "Отложить подписание"
-	close_b.pressed.connect(func():
-		visible = false
+	super._ready()
+	close_requested.connect(func():
+		close_dossier()
 		AudioSynth.play_click()
 	)
-	hdr.add_child(close_b)
+	configure_dossier(
+		Vector2(780, 680),
+		"ДОСЬЕ № МД-01 // ИТОГИ ВОЙНЫ И МИРНЫЙ ДОГОВОР",
+		"МИРНЫЙ ДОГОВОР",
+		"Условия прекращения боевых действий и территориального урегулирования",
+		"РАТИФИКАЦИЯ",
+		true,
+		""
+	)
+	_build_treaty_body()
 
-	# Belligerents Banner
-	var banner := PanelContainer.new()
-	banner.add_theme_stylebox_override("panel", _sb(Color(0.072, 0.098, 0.148, 0.95), Color(0.18, 0.26, 0.40, 1.0), 10, 12.0, 9.0))
-	root.add_child(banner)
+
+func _build_treaty_body() -> void:
+	# Belligerents Banner (archival inset card #DAD2B7)
+	var banner := make_inset_panel(14, 10)
+	content_vbox.add_child(banner)
 
 	var bvb := VBoxContainer.new()
 	bvb.add_theme_constant_override("separation", 6)
@@ -115,61 +55,52 @@ func _build_ui() -> void:
 	brow.alignment = BoxContainer.ALIGNMENT_CENTER
 	bvb.add_child(brow)
 
+	var wf_wrap := PanelContainer.new()
+	wf_wrap.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.PAPER_BG, DesignTokens.PAPER_INK, 0, 1, 1, 1))
+	brow.add_child(wf_wrap)
 	_w_flag = TextureRect.new()
 	_w_flag.custom_minimum_size = Vector2(54, 34)
 	_w_flag.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_w_flag.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	brow.add_child(_w_flag)
+	wf_wrap.add_child(_w_flag)
 
 	_w_name = Label.new()
-	_w_name.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_w_name.add_theme_font_size_override("font_size", 14)
-	_w_name.add_theme_color_override("font_color", Color(0.42, 0.92, 0.62))
+	_w_name.text = "Победитель"
+	DesignTokens.apply_display(_w_name, 15, true, DesignTokens.PAPER_INK)
 	brow.add_child(_w_name)
 
 	var vs_lbl := Label.new()
 	vs_lbl.text = "—"
-	vs_lbl.add_theme_font_size_override("font_size", 14)
-	vs_lbl.add_theme_color_override("font_color", Color(0.58, 0.66, 0.78))
+	DesignTokens.apply_mono(vs_lbl, 14, true, DesignTokens.PAPER_INK_MUTED)
 	brow.add_child(vs_lbl)
 
 	_l_name = Label.new()
-	_l_name.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	_l_name.add_theme_font_size_override("font_size", 14)
-	_l_name.add_theme_color_override("font_color", Color(0.96, 0.56, 0.52))
+	_l_name.text = "Противник"
+	DesignTokens.apply_display(_l_name, 15, true, DesignTokens.PAPER_SEAL_RED)
 	brow.add_child(_l_name)
 
+	var lf_wrap := PanelContainer.new()
+	lf_wrap.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.PAPER_BG, DesignTokens.PAPER_INK, 0, 1, 1, 1))
+	brow.add_child(lf_wrap)
 	_l_flag = TextureRect.new()
 	_l_flag.custom_minimum_size = Vector2(54, 34)
 	_l_flag.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_l_flag.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	brow.add_child(_l_flag)
+	lf_wrap.add_child(_l_flag)
 
 	_stats_lbl = Label.new()
 	_stats_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_stats_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-	_stats_lbl.add_theme_font_size_override("font_size", 11)
-	_stats_lbl.add_theme_color_override("font_color", Color(0.80, 0.86, 0.94))
+	_stats_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	DesignTokens.apply_mono(_stats_lbl, 11, false, DesignTokens.PAPER_INK)
 	bvb.add_child(_stats_lbl)
 
 	_cities_lbl = Label.new()
 	_cities_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_cities_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_cities_lbl.add_theme_font_size_override("font_size", 11)
-	_cities_lbl.add_theme_color_override("font_color", Color(0.96, 0.80, 0.42))
+	DesignTokens.apply_ui(_cities_lbl, 11, "semibold", DesignTokens.PAPER_SEAL_RED)
 	bvb.add_child(_cities_lbl)
 
-	# 5 Peace Treaty Options
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	root.add_child(scroll)
-
-	var opt_box := VBoxContainer.new()
-	opt_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	opt_box.add_theme_constant_override("separation", 7)
-	scroll.add_child(opt_box)
+	add_section_title("Статьи мирного урегулирования")
 
 	var defs := [
 		["keep_occupied", "Присоединить захваченные территории", "Закрепить все занятые вашими войсками земли и города за собой, завершить войну.", "check"],
@@ -184,49 +115,55 @@ func _build_ui() -> void:
 		var btn := Button.new()
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		btn.custom_minimum_size = Vector2(0, 58)
+		btn.custom_minimum_size = Vector2(0, 46)
 		btn.icon = IconLibrary.get_icon(str(d[3]))
 		btn.text = "%s\n%s" % [str(d[1]), str(d[2])]
-		btn.add_theme_font_size_override("font_size", 12)
+		DesignTokens.style_button(btn, "dossier", 12, 6)
+		DesignTokens.apply_ui(btn, 12, "medium", DesignTokens.PAPER_INK)
 		btn.pressed.connect(func():
 			_selected_treaty = key
 			_update_option_styles()
 			AudioSynth.play_click()
 		)
-		opt_box.add_child(btn)
+		content_vbox.add_child(btn)
 		_option_btns[key] = btn
 		_option_descs[key] = str(d[1])
 
-	# Status + Footer Buttons
+	# Status note above signature footer
 	_status_lbl = Label.new()
 	_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_status_lbl.add_theme_font_size_override("font_size", 11)
-	_status_lbl.add_theme_color_override("font_color", Color(0.76, 0.86, 0.96))
-	root.add_child(_status_lbl)
+	DesignTokens.apply_ui(_status_lbl, 11, "semibold", DesignTokens.PAPER_INK_MUTED)
+	content_vbox.add_child(_status_lbl)
 
-	var ftr := HBoxContainer.new()
-	ftr.add_theme_constant_override("separation", 10)
-	root.add_child(ftr)
+	# Signature / Ratification Footer
+	var sign_note := Label.new()
+	sign_note.text = "Подпись сторон: _______________"
+	DesignTokens.apply_mono(sign_note, 10, false, DesignTokens.PAPER_INK_MUTED)
+	footer_hbox.add_child(sign_note)
+
+	var sp := Control.new()
+	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	footer_hbox.add_child(sp)
 
 	var cancel_b := Button.new()
-	cancel_b.text = "Отмена"
+	cancel_b.text = "Отложить"
 	cancel_b.icon = IconLibrary.get_icon("back")
-	cancel_b.custom_minimum_size = Vector2(130, 42)
+	cancel_b.custom_minimum_size = Vector2(124, 40)
+	DesignTokens.style_button(cancel_b, "dossier", 10, 6)
 	cancel_b.pressed.connect(func():
-		visible = false
+		close_dossier()
 		AudioSynth.play_click()
 	)
-	ftr.add_child(cancel_b)
+	footer_hbox.add_child(cancel_b)
 
 	_btn_confirm = Button.new()
-	_btn_confirm.text = "Подтвердить мир"
+	_btn_confirm.text = "ПОДПИСАТЬ МИРНЫЙ ДОГОВОР"
 	_btn_confirm.icon = IconLibrary.get_icon("peace")
-	_btn_confirm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_btn_confirm.custom_minimum_size = Vector2(0, 42)
-	_btn_confirm.add_theme_font_size_override("font_size", 14)
-	_style_btn(_btn_confirm, Color(0.08, 0.36, 0.22, 0.98), Color(0.11, 0.46, 0.29, 1.0), Color(0.28, 0.84, 0.54, 1.0))
+	_btn_confirm.custom_minimum_size = Vector2(260, 40)
+	DesignTokens.style_chamfer_cta(_btn_confirm, "dossier_stamp", 9.0, 14, 6)
+	_btn_confirm.add_theme_font_size_override("font_size", 13)
 	_btn_confirm.pressed.connect(_on_confirm_pressed)
-	ftr.add_child(_btn_confirm)
+	footer_hbox.add_child(_btn_confirm)
 
 
 func open_for_war(winner_id: int, loser_id: int) -> void:
@@ -243,6 +180,23 @@ func open_for_war(winner_id: int, loser_id: int) -> void:
 	var can_impose := bool(_preview.get("can_impose_terms", false))
 	_selected_treaty = "keep_occupied" if can_impose else "white_peace"
 
+	var ws: Dictionary = GameBridge.sim.call("get_world_summary")
+	var date_s := str(ws.get("date", ""))
+	var sub_txt := (
+		"%s капитулировала — продиктуйте условия мира" % str(_preview.get("loser_name", ""))
+	) if forced else (
+		"Мирные переговоры: %s (капитуляция врага: %d%%)" % [str(_preview.get("war_name", "")), int(_preview.get("loser_cap_pct", 0))]
+	)
+	configure_dossier(
+		Vector2(780, 680),
+		"ДОСЬЕ № МД-01 // %s" % ("АКТ КАПИТУЛЯЦИИ" if forced else "МИРНАЯ КОНФЕРЕНЦИЯ"),
+		"МИРНЫЙ ДОГОВОР",
+		sub_txt,
+		"КАПИТУЛЯЦИЯ" if forced else "РАТИФИКАЦИЯ",
+		true,
+		date_s
+	)
+
 	_w_name.text = str(_preview.get("winner_name", ""))
 	_l_name.text = str(_preview.get("loser_name", ""))
 	_w_flag.texture = FlagGenerator.get_flag_texture(
@@ -256,12 +210,7 @@ func open_for_war(winner_id: int, loser_id: int) -> void:
 		str(_preview.get("loser_flag_emblem", "none")), 54, 34, str(_preview.get("loser_iso", ""))
 	)
 
-	if forced:
-		_sub_lbl.text = "%s капитулировала — продиктуйте условия мира" % str(_preview.get("loser_name", ""))
-	else:
-		_sub_lbl.text = "Мирные переговоры: %s (капитуляция врага: %d%%)" % [str(_preview.get("war_name", "")), int(_preview.get("loser_cap_pct", 0))]
-
-	_stats_lbl.text = "Длительность: %d дн.  |  Потери сторон: %s / %s  |  Занято территории: %.1f%%  |  Капитуляция врага: %d%%" % [
+	_stats_lbl.text = "Длительность: %d дн.  |  Потери: %s / %s  |  Занято: %.1f%%  |  Капитуляция: %d%%" % [
 		int(_preview.get("duration_days", 0)),
 		IconLibrary.format_pop_short(int(_preview.get("winner_mp_lost", 0))),
 		IconLibrary.format_pop_short(int(_preview.get("loser_mp_lost", 0))),
@@ -279,7 +228,6 @@ func open_for_war(winner_id: int, loser_id: int) -> void:
 		var more := (" и ещё %d" % (occ.size() - 8)) if occ.size() > 8 else ""
 		_cities_lbl.text = "Контролируемые города врага: " + ", ".join(shown) + more
 
-	# Dynamic description for reparations option
 	var rep_m := int(_preview.get("reparations_money", 150))
 	var rep_u := int(_preview.get("reparations_units", 0))
 	var rep_t: Array = _preview.get("reparations_techs", [])
@@ -287,7 +235,6 @@ func open_for_war(winner_id: int, loser_id: int) -> void:
 	var reg_btn: Button = _option_btns["regime_reparations"]
 	reg_btn.text = "Смена власти и репарации\nУстановить «%s», +%d казны, +%d див. техники, +%d техн.; вернуть границы." % [gov_ru, rep_m, rep_u, rep_t.size()]
 
-	# Disable imposition options if war advantage < 70% and not capitulated
 	for k: String in _option_btns.keys():
 		var b: Button = _option_btns[k]
 		if k == "white_peace":
@@ -299,29 +246,32 @@ func open_for_war(winner_id: int, loser_id: int) -> void:
 	var can_sign := bool(_preview.get("can_sign_peace", false))
 	_btn_confirm.disabled = not can_sign
 	if forced:
-		_status_lbl.text = "Враг полностью разгромлен и примет любые выбранные вами условия."
-		_status_lbl.add_theme_color_override("font_color", Color(0.42, 0.92, 0.62))
+		_status_lbl.text = "Противник полностью разгромлен и обязан принять выбранные условия."
+		_status_lbl.add_theme_color_override("font_color", Color("#2F5A32"))
 	elif can_impose:
 		_status_lbl.text = "Перевес >= 70%: вы можете продиктовать любой итог войны."
-		_status_lbl.add_theme_color_override("font_color", Color(0.42, 0.92, 0.62))
+		_status_lbl.add_theme_color_override("font_color", Color("#2F5A32"))
 	elif can_sign:
 		_status_lbl.text = "Противник готов к Белому миру. Для аннексии или смены режима добейтесь перевеса >= 70%."
-		_status_lbl.add_theme_color_override("font_color", Color(0.96, 0.80, 0.36))
+		_status_lbl.add_theme_color_override("font_color", DesignTokens.PAPER_INK_MUTED)
 	else:
 		_status_lbl.text = "Противник ещё не сломлен (требуется перевес >= 70% или согласие сторон)."
-		_status_lbl.add_theme_color_override("font_color", Color(0.96, 0.52, 0.48))
+		_status_lbl.add_theme_color_override("font_color", DesignTokens.PAPER_SEAL_RED)
 
 	_update_option_styles()
-	visible = true
+	open_dossier()
 
 
 func _update_option_styles() -> void:
 	for k: String in _option_btns.keys():
 		var b: Button = _option_btns[k]
 		if k == _selected_treaty and not b.disabled:
-			_style_btn(b, Color(0.08, 0.24, 0.18, 0.98), Color(0.11, 0.30, 0.23, 1.0), Color(0.30, 0.86, 0.56, 1.0))
+			b.add_theme_stylebox_override("normal", DesignTokens.make_flat_edges(DesignTokens.PAPER_HOVER, DesignTokens.PAPER_SEAL_RED, 4, 1, 1, 1, 0, 12, 8))
+			b.add_theme_stylebox_override("hover", DesignTokens.make_flat_edges(DesignTokens.PAPER_HOVER, DesignTokens.PAPER_SEAL_RED, 4, 1, 1, 1, 0, 12, 8))
+			b.add_theme_color_override("font_color", DesignTokens.PAPER_INK)
+			b.add_theme_color_override("icon_normal_color", DesignTokens.PAPER_SEAL_RED)
 		else:
-			_style_btn(b, Color(0.075, 0.102, 0.152, 0.94), Color(0.105, 0.145, 0.215, 1.0), Color(0.19, 0.27, 0.39, 1.0))
+			DesignTokens.style_button(b, "dossier", 12, 8)
 
 
 func _on_confirm_pressed() -> void:
@@ -334,5 +284,5 @@ func _on_confirm_pressed() -> void:
 		"treaty_type": _selected_treaty,
 	})
 	AudioSynth.play_alliance()
-	visible = false
+	close_dossier()
 	treaty_signed.emit(_loser_id, _selected_treaty)

@@ -1,137 +1,108 @@
 class_name UNCharterDialog
-extends PanelContainer
-## United Nations Security Council, NPT, and NATO / CSTO Charter Dialog:
-## - Displays player's international status (infamy, UN sanctions, NPT isolation, NATO sanctions, CSTO exercises)
-## - Lists active UN resolutions & lets player propose Sanctions, Peacekeeping Ceasefire, or NPT resolutions
-## - Displays live NATO (Article 5) and CSTO (Article 4 + Joint Command) charters with interactive actions.
+extends DossierPanel
+## United Nations Security Council, NPT, and NATO / CSTO Charters Dossier.
+## Uses the contrasting "Штабное досье" archive-paper visual system (#E4DEC8 / #1F1E1A)
+## with dark official seal (#2A2B27), 2.5D cursor tilt, and seal parallax.
 
 var _status_lbl: Label
 var _reply_lbl: Label
+var _tab_un_btn: Button
+var _tab_blocs_btn: Button
+var _un_section: VBoxContainer
+var _blocs_section: VBoxContainer
 var _res_box: VBoxContainer
 var _blocs_box: VBoxContainer
 var _sanc_target_opt: OptionButton
 var _sanc_target_ids: Array[int] = []
 var _war_target_opt: OptionButton
 var _war_target_ids: Array[int] = []
+var _active_section: int = 0
 
 
 func _ready() -> void:
-	visible = false
-	custom_minimum_size = Vector2(860, 610)
-	anchor_left = 0.5
-	anchor_right = 0.5
-	anchor_top = 0.5
-	anchor_bottom = 0.5
-	offset_left = -440
-	offset_right = 440
-	offset_top = -315
-	offset_bottom = 315
-	mouse_filter = Control.MOUSE_FILTER_STOP
-	add_theme_stylebox_override("panel", _make_style(Color(0.050, 0.072, 0.114, 0.97), Color(0.26, 0.54, 0.88, 0.96), 12, 14.0, 12.0))
-	_build_ui()
+	super._ready()
+	close_requested.connect(func():
+		close_dossier()
+		AudioSynth.play_click()
+	)
+	configure_dossier(
+		Vector2(860, 620),
+		"СВОД МЕЖДУНАРОДНОГО ПРАВА // УСТАВЫ И РЕЗОЛЮЦИИ",
+		"ООН И УСТАВЫ ВОЕННЫХ БЛОКОВ",
+		"Совет Безопасности ООН, ДНЯО, Статья 5 НАТО и Статья 4 ОДКБ",
+		"СБ ООН",
+		false,
+		""
+	)
+	_build_charter_body()
 	GameBridge.state_updated.connect(func():
 		if visible:
 			refresh()
 	)
 
 
-func _make_style(bg: Color, border: Color, radius: int = 8, px: float = 10.0, py: float = 7.0) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = px
-	sb.content_margin_right = px
-	sb.content_margin_top = py
-	sb.content_margin_bottom = py
-	return sb
+func _style_paper_option(opt: OptionButton) -> void:
+	DesignTokens.style_button(opt, "dossier", 8, 5)
+	DesignTokens.apply_ui(opt, 11, "medium", DesignTokens.PAPER_INK)
 
 
-func _style_btn(b: Button, bg: Color, hov: Color, brd: Color) -> void:
-	b.add_theme_stylebox_override("normal", _make_style(bg, brd, 7, 10.0, 5.0))
-	b.add_theme_stylebox_override("hover", _make_style(hov, brd.lightened(0.2), 7, 10.0, 5.0))
-	b.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.15), brd, 7, 10.0, 5.0))
-
-
-func _build_ui() -> void:
-	var root := VBoxContainer.new()
-	root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	root.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root.add_theme_constant_override("separation", 9)
-	add_child(root)
-
-	# Header
-	var hdr := HBoxContainer.new()
-	hdr.add_theme_constant_override("separation", 8)
-	root.add_child(hdr)
-
-	var ic := TextureRect.new()
-	ic.texture = IconLibrary.get_icon("un")
-	ic.custom_minimum_size = Vector2(22, 22)
-	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	hdr.add_child(ic)
-
-	var title := Label.new()
-	title.text = "ООН И УСТАВЫ ВОЕННЫХ БЛОКОВ (НАТО / ОДКБ)"
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	title.add_theme_font_size_override("font_size", 14)
-	title.add_theme_color_override("font_color", Color(0.54, 0.82, 1.0))
-	hdr.add_child(title)
-
-	var close_b := Button.new()
-	close_b.icon = IconLibrary.get_icon("close")
-	close_b.custom_minimum_size = Vector2(28, 28)
-	close_b.pressed.connect(func():
-		visible = false
-		AudioSynth.play_click()
-	)
-	hdr.add_child(close_b)
-
-	# Player International Status bar
-	var st_card := PanelContainer.new()
-	st_card.add_theme_stylebox_override("panel", _make_style(Color(0.068, 0.096, 0.148, 0.94), Color(0.22, 0.34, 0.50, 0.92), 8, 10.0, 7.0))
-	root.add_child(st_card)
+func _build_charter_body() -> void:
+	# Player International Status strip
+	var st_card := make_inset_panel(12, 8)
+	content_vbox.add_child(st_card)
 	_status_lbl = Label.new()
 	_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_status_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-	_status_lbl.add_theme_font_size_override("font_size", 11)
-	_status_lbl.add_theme_color_override("font_color", Color(0.88, 0.94, 1.0))
+	DesignTokens.apply_mono(_status_lbl, 11, true, DesignTokens.PAPER_INK)
 	st_card.add_child(_status_lbl)
 
 	_reply_lbl = Label.new()
 	_reply_lbl.visible = false
 	_reply_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
-	_reply_lbl.add_theme_font_size_override("font_size", 11)
-	_reply_lbl.add_theme_color_override("font_color", Color(0.98, 0.88, 0.42))
-	root.add_child(_reply_lbl)
+	DesignTokens.apply_ui(_reply_lbl, 11, "semibold", DesignTokens.PAPER_SEAL_RED)
+	content_vbox.add_child(_reply_lbl)
 
-	# Tabs: Security Council & Resolutions | NATO / CSTO Charters
-	var tabs := TabContainer.new()
-	tabs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root.add_child(tabs)
+	# Archival folder section switches
+	var tab_row := HBoxContainer.new()
+	tab_row.add_theme_constant_override("separation", 6)
+	content_vbox.add_child(tab_row)
 
-	# TAB 1: UN Security Council & Resolutions
-	var t_un := VBoxContainer.new()
-	t_un.name = "Совет Безопасности ООН"
-	t_un.add_theme_constant_override("separation", 8)
-	tabs.add_child(t_un)
+	_tab_un_btn = Button.new()
+	_tab_un_btn.text = "Совет Безопасности ООН"
+	_tab_un_btn.icon = IconLibrary.get_icon("un")
+	_tab_un_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tab_un_btn.custom_minimum_size = Vector2(0, 32)
+	_tab_un_btn.pressed.connect(func():
+		_set_section(0)
+		AudioSynth.play_click()
+	)
+	tab_row.add_child(_tab_un_btn)
 
-	var prop_card := PanelContainer.new()
-	prop_card.add_theme_stylebox_override("panel", _make_style(Color(0.064, 0.088, 0.134, 0.94), Color(0.20, 0.32, 0.48, 0.90), 8, 10.0, 8.0))
-	t_un.add_child(prop_card)
+	_tab_blocs_btn = Button.new()
+	_tab_blocs_btn.text = "Уставы НАТО и ОДКБ"
+	_tab_blocs_btn.icon = IconLibrary.get_icon("constitution")
+	_tab_blocs_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tab_blocs_btn.custom_minimum_size = Vector2(0, 32)
+	_tab_blocs_btn.pressed.connect(func():
+		_set_section(1)
+		AudioSynth.play_click()
+	)
+	tab_row.add_child(_tab_blocs_btn)
+
+	# SECTION 1: UN Security Council & Resolutions
+	_un_section = VBoxContainer.new()
+	_un_section.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_un_section.add_theme_constant_override("separation", 8)
+	content_vbox.add_child(_un_section)
+
+	var prop_card := make_inset_panel(12, 9)
+	_un_section.add_child(prop_card)
 	var pvb := VBoxContainer.new()
 	pvb.add_theme_constant_override("separation", 7)
 	prop_card.add_child(pvb)
 
 	var ph := Label.new()
 	ph.text = "ВНЕСТИ РЕЗОЛЮЦИЮ В СОВЕТ БЕЗОПАСНОСТИ ООН (40 ПОЛИТ. ВЛАСТИ)"
-	ph.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	ph.add_theme_font_size_override("font_size", 10)
-	ph.add_theme_color_override("font_color", Color(0.96, 0.82, 0.36))
+	DesignTokens.apply_display(ph, 11, true, DesignTokens.PAPER_INK)
 	pvb.add_child(ph)
 
 	# Row 1: Sanctions & NPT
@@ -140,19 +111,21 @@ func _build_ui() -> void:
 	pvb.add_child(r1)
 	_sanc_target_opt = OptionButton.new()
 	_sanc_target_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sanc_target_opt.clip_text = true
+	_style_paper_option(_sanc_target_opt)
 	r1.add_child(_sanc_target_opt)
 
 	var b_sanc := Button.new()
 	b_sanc.text = "Санкции за агрессию"
-	b_sanc.add_theme_font_size_override("font_size", 11)
-	_style_btn(b_sanc, Color(0.40, 0.16, 0.12, 0.96), Color(0.54, 0.22, 0.16, 1.0), Color(0.92, 0.44, 0.30, 1.0))
+	DesignTokens.style_button(b_sanc, "dossier_stamp", 10, 5)
+	DesignTokens.apply_ui(b_sanc, 11, "semibold", DesignTokens.PAPER_BG)
 	b_sanc.pressed.connect(func(): _submit_un("sanctions"))
 	r1.add_child(b_sanc)
 
 	var b_npt := Button.new()
 	b_npt.text = "Резолюция ДНЯО"
-	b_npt.add_theme_font_size_override("font_size", 11)
-	_style_btn(b_npt, Color(0.36, 0.12, 0.26, 0.96), Color(0.48, 0.16, 0.34, 1.0), Color(0.88, 0.34, 0.62, 1.0))
+	DesignTokens.style_button(b_npt, "dossier", 10, 5)
+	DesignTokens.apply_ui(b_npt, 11, "semibold", DesignTokens.PAPER_INK)
 	b_npt.pressed.connect(func(): _submit_un("npt_condemn"))
 	r1.add_child(b_npt)
 
@@ -162,49 +135,88 @@ func _build_ui() -> void:
 	pvb.add_child(r2)
 	_war_target_opt = OptionButton.new()
 	_war_target_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_war_target_opt.clip_text = true
+	_style_paper_option(_war_target_opt)
 	r2.add_child(_war_target_opt)
 
 	var b_pk := Button.new()
-	b_pk.text = "Миротворческая миссия (перемирие)"
-	b_pk.add_theme_font_size_override("font_size", 11)
-	_style_btn(b_pk, Color(0.10, 0.28, 0.42, 0.96), Color(0.14, 0.38, 0.56, 1.0), Color(0.34, 0.72, 0.98, 1.0))
+	b_pk.text = "Миротворческая миссия"
+	DesignTokens.style_button(b_pk, "dossier", 10, 5)
+	DesignTokens.apply_ui(b_pk, 11, "semibold", DesignTokens.PAPER_INK)
 	b_pk.pressed.connect(func(): _submit_un("peacekeeping"))
 	r2.add_child(b_pk)
 
 	var rcap := Label.new()
 	rcap.text = "ДЕЙСТВУЮЩИЕ РЕЗОЛЮЦИИ СБ ООН"
-	rcap.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	rcap.add_theme_font_size_override("font_size", 10)
-	rcap.add_theme_color_override("font_color", Color(0.56, 0.78, 1.0))
-	t_un.add_child(rcap)
+	DesignTokens.apply_display(rcap, 11, true, DesignTokens.PAPER_INK)
+	_un_section.add_child(rcap)
 
-	var rsc := ScrollContainer.new()
-	rsc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	rsc.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	rsc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	t_un.add_child(rsc)
 	_res_box = VBoxContainer.new()
 	_res_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_res_box.add_theme_constant_override("separation", 6)
-	rsc.add_child(_res_box)
+	_un_section.add_child(_res_box)
 
-	# TAB 2: NATO & CSTO Military Charters
-	var t_blocs := ScrollContainer.new()
-	t_blocs.name = "Уставы НАТО и ОДКБ"
-	t_blocs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	t_blocs.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	t_blocs.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	tabs.add_child(t_blocs)
+	# SECTION 2: NATO & CSTO Military Charters
+	_blocs_section = VBoxContainer.new()
+	_blocs_section.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_blocs_section.add_theme_constant_override("separation", 9)
+	_blocs_section.visible = false
+	content_vbox.add_child(_blocs_section)
 
 	_blocs_box = VBoxContainer.new()
 	_blocs_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_blocs_box.add_theme_constant_override("separation", 10)
-	t_blocs.add_child(_blocs_box)
+	_blocs_box.add_theme_constant_override("separation", 9)
+	_blocs_section.add_child(_blocs_box)
+
+	# Footer
+	var fnote := Label.new()
+	fnote.text = "Канцелярия международных договоров // Заверено печатью"
+	DesignTokens.apply_mono(fnote, 10, false, DesignTokens.PAPER_INK_MUTED)
+	fnote.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	footer_hbox.add_child(fnote)
+
+	var ok_b := Button.new()
+	ok_b.text = "Закрыть досье"
+	ok_b.icon = IconLibrary.get_icon("check")
+	ok_b.custom_minimum_size = Vector2(150, 34)
+	DesignTokens.style_button(ok_b, "dossier", 10, 5)
+	ok_b.pressed.connect(func():
+		close_dossier()
+		AudioSynth.play_click()
+	)
+	footer_hbox.add_child(ok_b)
+
+	_set_section(0)
+
+
+func _set_section(idx: int) -> void:
+	_active_section = idx
+	if _un_section != null:
+		_un_section.visible = (idx == 0)
+	if _blocs_section != null:
+		_blocs_section.visible = (idx == 1)
+	if _tab_un_btn != null and _tab_blocs_btn != null:
+		if idx == 0:
+			DesignTokens.style_button(_tab_un_btn, "dossier", 10, 5)
+			_tab_un_btn.add_theme_stylebox_override("normal", DesignTokens.make_flat_edges(DesignTokens.PAPER_HOVER, DesignTokens.PAPER_SEAL_DARK, 1, 1, 1, 3, 0, 10, 5))
+			_tab_un_btn.add_theme_color_override("font_color", DesignTokens.PAPER_INK)
+			_tab_un_btn.add_theme_color_override("icon_normal_color", DesignTokens.PAPER_INK)
+			DesignTokens.style_button(_tab_blocs_btn, "dossier", 10, 5)
+		else:
+			DesignTokens.style_button(_tab_un_btn, "dossier", 10, 5)
+			DesignTokens.style_button(_tab_blocs_btn, "dossier", 10, 5)
+			_tab_blocs_btn.add_theme_stylebox_override("normal", DesignTokens.make_flat_edges(DesignTokens.PAPER_HOVER, DesignTokens.PAPER_SEAL_DARK, 1, 1, 1, 3, 0, 10, 5))
+			_tab_blocs_btn.add_theme_color_override("font_color", DesignTokens.PAPER_INK)
+			_tab_blocs_btn.add_theme_color_override("icon_normal_color", DesignTokens.PAPER_INK)
 
 
 func open_dialog() -> void:
 	_reply_lbl.visible = false
-	visible = true
+	if GameBridge.sim != null and GameBridge.sim.call("is_initialized"):
+		var ws: Dictionary = GameBridge.sim.call("get_world_summary")
+		if doc_date_label != null:
+			doc_date_label.text = str(ws.get("date", ""))
+	open_dossier()
 	refresh()
 
 
@@ -228,7 +240,7 @@ func _submit_un(res_type: String) -> void:
 
 	var res: Dictionary = GameBridge.sim.call("cmd_un_propose_resolution", GameBridge.player_country_id, res_type, target_id, 0)
 	_reply_lbl.text = str(res.get("message", ""))
-	_reply_lbl.add_theme_color_override("font_color", Color(0.38, 0.92, 0.58) if bool(res.get("passed", false)) else Color(0.98, 0.56, 0.44))
+	_reply_lbl.add_theme_color_override("font_color", Color("#2B5930") if bool(res.get("passed", false)) else DesignTokens.PAPER_SEAL_RED)
 	_reply_lbl.visible = true
 	if bool(res.get("passed", false)):
 		AudioSynth.play_confirm()
@@ -246,7 +258,7 @@ func _run_charter_action(act: String) -> void:
 		return
 	var res: Dictionary = GameBridge.sim.call("cmd_alliance_charter_action", GameBridge.player_country_id, act)
 	_reply_lbl.text = str(res.get("message", ""))
-	_reply_lbl.add_theme_color_override("font_color", Color(0.38, 0.92, 0.58) if bool(res.get("ok", false)) else Color(0.98, 0.62, 0.36))
+	_reply_lbl.add_theme_color_override("font_color", Color("#2B5930") if bool(res.get("ok", false)) else DesignTokens.PAPER_SEAL_RED)
 	_reply_lbl.visible = true
 	if bool(res.get("ok", false)):
 		AudioSynth.play_confirm()
@@ -272,7 +284,7 @@ func refresh() -> void:
 		parts.append("Санкции НАТО: %d дн." % nat)
 	if cst > 0:
 		parts.append("Учения ОДКБ: +6%% опыт (%d дн.)" % cst)
-	_status_lbl.text = "Ваш международный статус:  " + "  |  ".join(parts)
+	_status_lbl.text = "Международный статус:  " + "  |  ".join(parts)
 
 	# Populate sanction targets dropdown (preserve selection)
 	var prev_s := _sanc_target_ids[_sanc_target_opt.selected] if (_sanc_target_opt.selected >= 0 and _sanc_target_opt.selected < _sanc_target_ids.size()) else -1
@@ -316,15 +328,14 @@ func refresh() -> void:
 		var nl := Label.new()
 		nl.text = "Активных резолюций Совета Безопасности ООН пока нет. Нарушение мира против нейтралов или применение ЯО без угрозы стране автоматически запускает санкции."
 		nl.autowrap_mode = TextServer.AUTOWRAP_WORD
-		nl.add_theme_font_size_override("font_size", 11)
-		nl.add_theme_color_override("font_color", Color(0.60, 0.72, 0.84))
+		DesignTokens.apply_ui(nl, 11, "regular", DesignTokens.PAPER_INK_MUTED)
 		_res_box.add_child(nl)
 	else:
 		for rd in res_list:
 			var rtype := str(rd.get("type", "sanctions"))
-			var brd := Color(0.92, 0.34, 0.30, 0.85) if rtype == "npt_condemn" else (Color(0.32, 0.78, 0.98, 0.85) if rtype == "peacekeeping" else Color(0.94, 0.66, 0.24, 0.85))
+			var brd := DesignTokens.PAPER_SEAL_RED if rtype == "npt_condemn" else (DesignTokens.ACCENT_BLUE if rtype == "peacekeeping" else DesignTokens.PAPER_SEAL_DARK)
 			var pc := PanelContainer.new()
-			pc.add_theme_stylebox_override("panel", _make_style(Color(0.068, 0.094, 0.142, 0.94), brd, 7, 9.0, 6.0))
+			pc.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.PAPER_INSET, brd, 3, 1, 1, 1, 0, 10, 7))
 			var rvb := VBoxContainer.new()
 			rvb.add_theme_constant_override("separation", 3)
 			pc.add_child(rvb)
@@ -334,15 +345,13 @@ func refresh() -> void:
 				int(rd.get("votes_for", 0)), int(rd.get("votes_against", 0)), int(rd.get("votes_abstain", 0)),
 				int(rd.get("days_remaining", 0))
 			]
-			l1.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-			l1.add_theme_font_size_override("font_size", 11)
-			l1.add_theme_color_override("font_color", brd.lightened(0.35))
+			l1.autowrap_mode = TextServer.AUTOWRAP_WORD
+			DesignTokens.apply_mono(l1, 11, true, brd)
 			rvb.add_child(l1)
 			var l2 := Label.new()
 			l2.text = str(rd.get("desc", ""))
 			l2.autowrap_mode = TextServer.AUTOWRAP_WORD
-			l2.add_theme_font_size_override("font_size", 11)
-			l2.add_theme_color_override("font_color", Color(0.84, 0.90, 0.96))
+			DesignTokens.apply_ui(l2, 11, "regular", DesignTokens.PAPER_INK)
 			rvb.add_child(l2)
 			_res_box.add_child(pc)
 
@@ -354,9 +363,9 @@ func refresh() -> void:
 	for bd in blocs:
 		var ct := str(bd.get("charter_type", "custom"))
 		var is_mem := bool(bd.get("is_member", false))
-		var b_col := Color(0.28, 0.56, 0.94, 0.92) if ct == "nato" else (Color(0.26, 0.78, 0.48, 0.92) if ct == "csto" else Color(0.76, 0.60, 0.28, 0.92))
+		var b_col := DesignTokens.ACCENT_BLUE if ct == "nato" else (Color("#2E5D33") if ct == "csto" else DesignTokens.PAPER_SEAL_DARK)
 		var card := PanelContainer.new()
-		card.add_theme_stylebox_override("panel", _make_style(Color(0.062, 0.086, 0.132, 0.95), b_col, 9, 12.0, 9.0))
+		card.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.PAPER_INSET, b_col, 4, 1, 1, 1, 0, 12, 9))
 		var cvb := VBoxContainer.new()
 		cvb.add_theme_constant_override("separation", 5)
 		card.add_child(cvb)
@@ -364,11 +373,10 @@ func refresh() -> void:
 		var hdr_l := Label.new()
 		hdr_l.text = "%s (%d участников)  |  Лидер: %s%s" % [
 			str(bd.get("name", "")), int(bd.get("member_count", 0)),
-			str(bd.get("leader_name", "")), "  [Ваш блок]" if is_mem else ""
+			str(bd.get("leader_name", "")), "  [ВАШ БЛОК]" if is_mem else ""
 		]
-		hdr_l.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-		hdr_l.add_theme_font_size_override("font_size", 12)
-		hdr_l.add_theme_color_override("font_color", b_col.lightened(0.32))
+		hdr_l.autowrap_mode = TextServer.AUTOWRAP_WORD
+		DesignTokens.apply_display(hdr_l, 12, true, b_col)
 		cvb.add_child(hdr_l)
 
 		var law_txt := ""
@@ -381,8 +389,7 @@ func refresh() -> void:
 		var ll := Label.new()
 		ll.text = law_txt
 		ll.autowrap_mode = TextServer.AUTOWRAP_WORD
-		ll.add_theme_font_size_override("font_size", 11)
-		ll.add_theme_color_override("font_color", Color(0.84, 0.90, 0.96))
+		DesignTokens.apply_ui(ll, 11, "regular", DesignTokens.PAPER_INK)
 		cvb.add_child(ll)
 
 		var mnames: Array[String] = []
@@ -391,8 +398,7 @@ func refresh() -> void:
 		var ml := Label.new()
 		ml.text = "Участники: " + ", ".join(mnames)
 		ml.autowrap_mode = TextServer.AUTOWRAP_WORD
-		ml.add_theme_font_size_override("font_size", 10)
-		ml.add_theme_color_override("font_color", Color(0.60, 0.74, 0.88))
+		DesignTokens.apply_ui(ml, 10, "medium", DesignTokens.PAPER_INK_MUTED)
 		cvb.add_child(ml)
 
 		if is_mem:
@@ -404,8 +410,8 @@ func refresh() -> void:
 			var b_cn := Button.new()
 			b_cn.text = ("Созвать совет альянса (30 власти)" if c_cd <= 0 else "Совет альянса (через %d дн.)" % c_cd)
 			b_cn.disabled = (c_cd > 0)
-			b_cn.add_theme_font_size_override("font_size", 11)
-			_style_btn(b_cn, Color(0.10, 0.24, 0.40, 0.96), Color(0.14, 0.34, 0.56, 1.0), Color(0.32, 0.62, 0.94, 1.0))
+			DesignTokens.style_button(b_cn, "dossier", 10, 5)
+			DesignTokens.apply_ui(b_cn, 11, "semibold", DesignTokens.PAPER_INK)
 			b_cn.pressed.connect(func(): _run_charter_action("summon_council"))
 			abox.add_child(b_cn)
 
@@ -413,8 +419,8 @@ func refresh() -> void:
 			var b_ex := Button.new()
 			b_ex.text = ("Совместные учения (250 казны, +6%% опыт)" if e_cd <= 0 else "Учения блока (через %d дн.)" % e_cd)
 			b_ex.disabled = (e_cd > 0)
-			b_ex.add_theme_font_size_override("font_size", 11)
-			_style_btn(b_ex, Color(0.10, 0.34, 0.22, 0.96), Color(0.14, 0.46, 0.30, 1.0), Color(0.26, 0.78, 0.48, 1.0))
+			DesignTokens.style_button(b_ex, "dossier_stamp", 10, 5)
+			DesignTokens.apply_ui(b_ex, 11, "semibold", DesignTokens.PAPER_BG)
 			b_ex.pressed.connect(func(): _run_charter_action("joint_exercises"))
 			abox.add_child(b_ex)
 
