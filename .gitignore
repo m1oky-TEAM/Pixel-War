@@ -8,6 +8,7 @@
 # ==========================================
 build/
 src_cpp/build/
+src_cpp/build_release/
 cmake-build-*/
 .vs/
 *.obj
@@ -39,12 +40,13 @@ tools/map_data/*.zip
 __pycache__/
 *.pyc
 
+# AI agent rules & scratch artifacts (keep out of Git)
+.agent/
+SKILL*.md
+
 # ==========================================
 # Explicitly Tracked Required Deliverables
 # ==========================================
 !bin/libpixelwar_core.windows.*.dll
 !data/world_map/
 !data/world_map/**
-!.agent/
-!.agent/skills/
-!.agent/skills/**

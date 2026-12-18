@@ -164,6 +164,17 @@ var _ev_filter_btns: Dictionary = {}
 var _ev_history: Array[Dictionary] = []
 var _ev_collapsed: bool = true
 var _ev_unread_count: int = 0
+var _ev_feed_dirty: bool = false
+var _ev_flush_scheduled: bool = false
+var _ev_pill_last_open: int = -1
+var _ev_card_pool: Array[Dictionary] = []
+var _ev_sb_cache: Dictionary = {}
+var _wars_box_last_key: int = -1
+var _wars_sb_cache: Dictionary = {}
+var _last_regions_ver: int = -1
+var _last_bases_ver: int = -1
+var _last_hov_cid: int = -1
+var _last_hov_rid: int = -1
 var _last_flag_sig: String = ""
 
 # Corps Stack / Airbase Wing Inspector popup & Own City / Region Card
@@ -195,6 +206,8 @@ var _sel_bar_panel: PanelContainer
 var _sel_title_lbl: Label
 var _sel_branches_lbl: Label
 var _sel_stats_lbl: Label
+var _sel_hint_lbl: Label
+var _sel_extra_row: HBoxContainer
 var _sel_cur_units: Array = []
 
 # Short top-center tactical toast (e.g. neutral border access blocked)
@@ -1414,9 +1427,9 @@ func _build_ui() -> void:
 	sb_bot.add_theme_constant_override("separation", 5)
 	sb_vb.add_child(sb_bot)
 
-	var sb_hint := DesignTokens.make_ellipsis_label("ПКМ по карте — перебросить весь отряд строем", 10, DesignTokens.TEXT_SECONDARY)
-	sb_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sb_bot.add_child(sb_hint)
+	_sel_hint_lbl = DesignTokens.make_ellipsis_label("ПКМ по карте — перебросить весь отряд строем", 10, DesignTokens.TEXT_SECONDARY)
+	_sel_hint_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sb_bot.add_child(_sel_hint_lbl)
 
 	var sb_stop_btn := Button.new()
 	sb_stop_btn.text = "Стоп / Удерживать"
@@ -1451,6 +1464,11 @@ func _build_ui() -> void:
 		AudioSynth.play_click()
 	)
 	sb_bot.add_child(sb_list_btn)
+
+	_sel_extra_row = HBoxContainer.new()
+	_sel_extra_row.add_theme_constant_override("separation", 5)
+	_sel_extra_row.visible = false
+	sb_vb.add_child(_sel_extra_row)
 
 	var sb_clr := Button.new()
 	sb_clr.icon = IconLibrary.get_icon("close")
@@ -2406,11 +2424,18 @@ func _refresh_city_card() -> void:
 		return
 	var cap_tag := " [Столица]" if bool(r.get("is_capital", false)) else ""
 	var coast_tag := " | Порт" if bool(r.get("is_coastal", false)) else ""
+	var flvl := int(r.get("fallout_level", 0))
+	var rad_tag := (" | РАДИАЦИЯ %d%%" % int(round(float(flvl) / 15.0 * 100.0))) if flvl > 0 else ""
 	_city_card_title_lbl.text = "г. %s%s" % [str(r.get("city", "")), cap_tag]
-	_city_card_sub_lbl.text = "%s%s" % [str(r.get("name", "")), coast_tag]
-	_city_card_pop_lbl.text = "Население: %s / Жильё: %s" % [
+	_city_card_sub_lbl.text = "%s%s%s" % [str(r.get("name", "")), coast_tag, rad_tag]
+	var c_info_cc: Dictionary = GameBridge.sim.call("get_hud_fast_snapshot", GameBridge.player_country_id)
+	var mt_inc := float(c_info_cc.get("maritime_trade_income", 0.0))
+	var mt_cnt := int(c_info_cc.get("active_trade_routes", 0))
+	var trade_str := (" | Мор. торг.: +%.1f/д (%d)" % [mt_inc, mt_cnt]) if (bool(r.get("is_coastal", false)) and (mt_cnt > 0 or mt_inc > 0.05)) else ""
+	_city_card_pop_lbl.text = "Население: %s / Жильё: %s%s" % [
 		IconLibrary.format_int(int(r.get("population", 0))),
-		IconLibrary.format_int(int(r.get("housing_capacity", 0)))
+		IconLibrary.format_int(int(r.get("housing_capacity", 0))),
+		trade_str
 	]
 
 	for ch in _city_card_slots_grid.get_children():
@@ -2513,7 +2538,24 @@ func _on_unit_stack_clicked(units_list: Array, is_airbase: bool, _screen_pos: Ve
 		rh.add_child(ul)
 
 		var ust := Label.new()
-		ust.text = "HP %d%% | Орг %d%%" % [hp_pct, org_pct]
+		var udom := int(u.get("domain", 0))
+		if udom == 1:
+			var ammo_p := int(round(clampf(float(u.get("air_ammo", 100.0)), 0.0, 100.0)))
+			var fuel_p := int(round(clampf(float(u.get("air_fuel", 100.0)), 0.0, 100.0)))
+			var am_code := int(u.get("air_mission", 0))
+			var am_tag := "База"
+			if am_code == 1: am_tag = "Госп."
+			elif am_code == 2: am_tag = "Штурм"
+			elif am_code == 3: am_tag = "Прикр."
+			elif am_code == 4: am_tag = "RTB"
+			ust.text = "HP %d%% | БК %d%% | Т %d%% [%s]" % [hp_pct, ammo_p, fuel_p, am_tag]
+		elif utype == "transport_ship":
+			ust.text = "HP %d%% | Десант %d/5" % [hp_pct, int(u.get("cargo_count", 0))]
+		elif utype == "trade_ship":
+			var has_tr := int(u.get("trade_route_id", 0)) > 0
+			ust.text = "HP %d%% | %s" % [hp_pct, "Маршрут" if has_tr else "Порт"]
+		else:
+			ust.text = "HP %d%% | Орг %d%%" % [hp_pct, org_pct]
 		DesignTokens.apply_mono(ust, 10, false, DesignTokens.ACCENT_GREEN if hp_pct >= 60 else DesignTokens.ACCENT_RED)
 		ust.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		rh.add_child(ust)
@@ -2680,11 +2722,314 @@ func _on_selection_changed(selected_units: Array) -> void:
 	if _ctx_sel_hint_lbl != null:
 		_ctx_sel_hint_lbl.text = "[%d див.]" % cnt
 
+	_rebuild_selection_extra_actions(selected_units)
+
 	# Automatically open contextual Army sub-bar when units are selected
 	if _ctx_mode != "army":
 		_set_contextual_mode("army")
 	if _lasso_panel == null or not _lasso_panel.visible:
 		_sel_bar_panel.visible = true
+
+
+func _air_mission_name_ru(m: int) -> String:
+	match m:
+		1: return "Господство"
+		2: return "Штурмовка"
+		3: return "Прикрытие"
+		4: return "Возврат (RTB)"
+		_: return "Резерв"
+
+
+func _rebuild_selection_extra_actions(selected_units: Array) -> void:
+	if _sel_extra_row == null:
+		return
+	for ch in _sel_extra_row.get_children():
+		_sel_extra_row.remove_child(ch)
+		ch.queue_free()
+
+	var air_ids: Array[int] = []
+	var land_ids: Array[int] = []
+	var warship_ids: Array[int] = []
+	var lead_transport: Dictionary = {}
+	var lead_trade: Dictionary = {}
+	var ammo_sum := 0.0
+	var fuel_sum := 0.0
+	var lead_air_m := 0
+
+	for u in selected_units:
+		var uid := int(u.get("id", 0))
+		var dom := int(u.get("domain", 0))
+		var ut := str(u.get("type", ""))
+		if dom == 1:
+			if air_ids.is_empty():
+				lead_air_m = int(u.get("air_mission", 0))
+			air_ids.append(uid)
+			ammo_sum += float(u.get("air_ammo", 100.0))
+			fuel_sum += float(u.get("air_fuel", 100.0))
+		elif dom == 2:
+			if ut == "transport_ship":
+				if lead_transport.is_empty():
+					lead_transport = u
+			elif ut == "trade_ship":
+				if lead_trade.is_empty():
+					lead_trade = u
+			else:
+				warship_ids.append(uid)
+		else:
+			land_ids.append(uid)
+
+	var show_extra := false
+	if not air_ids.is_empty():
+		show_extra = true
+		var avg_ammo := int(round(clampf(ammo_sum / float(air_ids.size()), 0.0, 100.0)))
+		var avg_fuel := int(round(clampf(fuel_sum / float(air_ids.size()), 0.0, 100.0)))
+		var st_lbl := DesignTokens.make_ellipsis_label("БК %d%% | Топл. %d%% | %s" % [avg_ammo, avg_fuel, _air_mission_name_ru(lead_air_m)], 10, DesignTokens.TEXT_PRIMARY)
+		st_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		DesignTokens.apply_mono(st_lbl, 10, false, DesignTokens.TEXT_PRIMARY)
+		_sel_extra_row.add_child(st_lbl)
+		if _sel_hint_lbl != null:
+			_sel_hint_lbl.text = "ПКМ по зоне — вылет авиации | Кнопки ниже задают задачу"
+
+		var air_specs := [
+			["Господство", 1, "jet", "steel", "Перехват вражеской авиации и прикрытие неба в секторе"],
+			["Штурмовка", 2, "jet", "amber", "Удары по наземным войскам, артиллерии и подавление обороны"],
+			["Прикрытие", 3, "shield", "normal", "Воздушный зонтик над дружественными войсками и флотом"],
+		]
+		for sp in air_specs:
+			var b := Button.new()
+			b.text = str(sp[0])
+			b.icon = IconLibrary.get_icon(str(sp[2]))
+			b.tooltip_text = str(sp[4])
+			b.custom_minimum_size = Vector2(0, 23)
+			DesignTokens.style_button(b, str(sp[3]), 6, 2)
+			DesignTokens.apply_ui(b, 10, "semibold", DesignTokens.TEXT_BRIGHT)
+			var cap_m := int(sp[1])
+			var cap_ids := air_ids.duplicate()
+			b.pressed.connect(func():
+				if map_ctrl != null:
+					map_ctrl.start_air_mission_target_mode(cap_ids, cap_m)
+					_show_toast("Кликните ЛКМ по сектору для задачи авиации: %s" % _air_mission_name_ru(cap_m), false)
+					AudioSynth.play_click()
+			)
+			_sel_extra_row.add_child(b)
+	elif not lead_transport.is_empty():
+		show_extra = true
+		var sid := int(lead_transport.get("id", 0))
+		var ccnt := int(lead_transport.get("cargo_count", 0))
+		var st_lbl := DesignTokens.make_ellipsis_label("Десант на борту: %d / 5 див." % ccnt, 10, DesignTokens.ACCENT_AMBER if ccnt > 0 else DesignTokens.TEXT_PRIMARY)
+		st_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		DesignTokens.apply_mono(st_lbl, 10, true, DesignTokens.ACCENT_AMBER if ccnt > 0 else DesignTokens.TEXT_PRIMARY)
+		_sel_extra_row.add_child(st_lbl)
+		if _sel_hint_lbl != null:
+			_sel_hint_lbl.text = "ПКМ по воде — плыть | ПКМ по берегу — высадить десант"
+
+		var b_load := Button.new()
+		b_load.text = "Погрузить рядом"
+		b_load.icon = IconLibrary.get_icon("ship_cargo")
+		b_load.tooltip_text = "Погрузить ближайшие ваши наземные дивизии у побережья на этот БДК"
+		b_load.custom_minimum_size = Vector2(0, 23)
+		DesignTokens.style_button(b_load, "steel", 6, 2)
+		DesignTokens.apply_ui(b_load, 10, "semibold", Color("#D7E6EC"))
+		b_load.pressed.connect(func():
+			_on_load_nearby_onto_transport(sid, float(lead_transport.get("x", 0.0)), float(lead_transport.get("y", 0.0)))
+		)
+		_sel_extra_row.add_child(b_load)
+
+		var b_dis := Button.new()
+		b_dis.text = "Высадить десант"
+		b_dis.icon = IconLibrary.get_icon("anchor")
+		b_dis.tooltip_text = "Указать точку на побережье для высадки морского десанта"
+		b_dis.disabled = (ccnt <= 0)
+		b_dis.custom_minimum_size = Vector2(0, 23)
+		DesignTokens.style_button(b_dis, "amber", 6, 2)
+		DesignTokens.apply_ui(b_dis, 10, "semibold", DesignTokens.TEXT_BRIGHT)
+		b_dis.pressed.connect(func():
+			if map_ctrl != null:
+				map_ctrl.start_disembark_target_mode(sid)
+				_show_toast("Кликните ЛКМ по побережью для высадки десанта", false)
+				AudioSynth.play_click()
+		)
+		_sel_extra_row.add_child(b_dis)
+	elif not lead_trade.is_empty():
+		show_extra = true
+		var sid := int(lead_trade.get("id", 0))
+		var tr_id := int(lead_trade.get("trade_route_id", 0))
+		var st_lbl := DesignTokens.make_ellipsis_label("Торговый конвой: %s" % ("Активный маршрут" if tr_id > 0 else "Ожидает маршрут"), 10, DesignTokens.ACCENT_BLUE if tr_id > 0 else DesignTokens.TEXT_PRIMARY)
+		st_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		DesignTokens.apply_mono(st_lbl, 10, false, DesignTokens.ACCENT_BLUE if tr_id > 0 else DesignTokens.TEXT_PRIMARY)
+		_sel_extra_row.add_child(st_lbl)
+		if _sel_hint_lbl != null:
+			_sel_hint_lbl.text = "Назначьте порт назначения для регулярного дохода в казну"
+
+		var b_tr := Button.new()
+		b_tr.text = "Торговый маршрут"
+		b_tr.icon = IconLibrary.get_icon("trade_route")
+		b_tr.custom_minimum_size = Vector2(0, 23)
+		DesignTokens.style_button(b_tr, "steel", 6, 2)
+		DesignTokens.apply_ui(b_tr, 10, "semibold", Color("#D7E6EC"))
+		b_tr.pressed.connect(func():
+			if map_ctrl != null:
+				map_ctrl.start_trade_port_target_mode(sid)
+				_show_toast("Кликните ЛКМ по прибрежному порту назначения для запуска торгового маршрута", false)
+				AudioSynth.play_click()
+		)
+		_sel_extra_row.add_child(b_tr)
+
+		if tr_id > 0:
+			var b_can := Button.new()
+			b_can.text = "Отменить"
+			b_can.custom_minimum_size = Vector2(0, 23)
+			DesignTokens.style_button(b_can, "danger", 6, 2)
+			DesignTokens.apply_ui(b_can, 10, "semibold", DesignTokens.TEXT_BRIGHT)
+			b_can.pressed.connect(func():
+				GameBridge.submit_command({"action": "cancel_trade_route", "route_id": tr_id})
+				AudioSynth.play_click()
+			)
+			_sel_extra_row.add_child(b_can)
+	elif not warship_ids.is_empty():
+		show_extra = true
+		var st_lbl := DesignTokens.make_ellipsis_label("Боевой флот (%d кор.) — обстрел берега, эскорт, блокада" % warship_ids.size(), 10, DesignTokens.TEXT_SECONDARY)
+		st_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_sel_extra_row.add_child(st_lbl)
+		if _sel_hint_lbl != null:
+			_sel_hint_lbl.text = "ПКМ по воде — переход флота (автообход берегов)"
+
+		var b_esc := Button.new()
+		b_esc.text = "Эскорт"
+		b_esc.icon = IconLibrary.get_icon("shield")
+		b_esc.custom_minimum_size = Vector2(0, 23)
+		DesignTokens.style_button(b_esc, "steel", 6, 2)
+		DesignTokens.apply_ui(b_esc, 10, "semibold", Color("#D7E6EC"))
+		var cap_w1 := warship_ids.duplicate()
+		b_esc.pressed.connect(func():
+			if map_ctrl != null:
+				map_ctrl.start_naval_escort_target_mode(cap_w1)
+				_show_toast("Кликните ЛКМ по вашему транспортному или торговому кораблю для эскорта", false)
+				AudioSynth.play_click()
+		)
+		_sel_extra_row.add_child(b_esc)
+
+		var b_blk := Button.new()
+		b_blk.text = "Блокада"
+		b_blk.icon = IconLibrary.get_icon("anchor")
+		b_blk.custom_minimum_size = Vector2(0, 23)
+		DesignTokens.style_button(b_blk, "amber", 6, 2)
+		DesignTokens.apply_ui(b_blk, 10, "semibold", DesignTokens.TEXT_BRIGHT)
+		var cap_w2 := warship_ids.duplicate()
+		b_blk.pressed.connect(func():
+			if map_ctrl != null:
+				map_ctrl.start_naval_blockade_target_mode(cap_w2)
+				_show_toast("Кликните ЛКМ по вражескому порту или проливу для морской блокады", false)
+				AudioSynth.play_click()
+		)
+		_sel_extra_row.add_child(b_blk)
+	elif not land_ids.is_empty():
+		if _sel_hint_lbl != null:
+			_sel_hint_lbl.text = "ПКМ по карте — марш | ПКМ по БДК — погрузка в десант"
+		# Show compact Embark button if player owns at least one transport ship
+		var has_trans := false
+		if GameBridge.sim != null:
+			var my_u: Array = GameBridge.sim.call("get_units_snapshot")
+			for mu in my_u:
+				if int(mu.get("country_id", 0)) != GameBridge.player_country_id:
+					continue
+				if str(mu.get("type", "")) == "transport_ship" and int(mu.get("cargo_count", 0)) < 5:
+					has_trans = true
+					break
+		if has_trans:
+			show_extra = true
+			var st_lbl := DesignTokens.make_ellipsis_label("Морской десант: доступны свободные БДК", 10, DesignTokens.TEXT_SECONDARY)
+			st_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			_sel_extra_row.add_child(st_lbl)
+			var b_emb := Button.new()
+			b_emb.text = "На транспорт (БДК)"
+			b_emb.icon = IconLibrary.get_icon("ship_cargo")
+			b_emb.custom_minimum_size = Vector2(0, 23)
+			DesignTokens.style_button(b_emb, "steel", 6, 2)
+			DesignTokens.apply_ui(b_emb, 10, "semibold", Color("#D7E6EC"))
+			var cap_l := land_ids.duplicate()
+			b_emb.pressed.connect(func():
+				_on_embark_selected_onto_nearest_transport(cap_l)
+			)
+			_sel_extra_row.add_child(b_emb)
+
+	_sel_extra_row.visible = show_extra
+	_update_sel_bar_height()
+
+
+func _update_sel_bar_height() -> void:
+	if _sel_bar_panel == null:
+		return
+	var h := 94.0 if (_sel_extra_row != null and _sel_extra_row.visible) else 64.0
+	_sel_bar_panel.offset_bottom = -92.0
+	_sel_bar_panel.offset_top = -92.0 - h
+
+
+func _on_embark_selected_onto_nearest_transport(land_ids: Array[int]) -> void:
+	if GameBridge.sim == null or land_ids.is_empty():
+		return
+	var my_u: Array = GameBridge.sim.call("get_units_snapshot")
+	var ref_x := 0.0
+	var ref_y := 0.0
+	var ref_n := 0
+	for u in _sel_cur_units:
+		if int(u.get("domain", 0)) == 0:
+			ref_x += float(u.get("x", 0.0))
+			ref_y += float(u.get("y", 0.0))
+			ref_n += 1
+	if ref_n > 0:
+		ref_x /= float(ref_n)
+		ref_y /= float(ref_n)
+	var best_sid := -1
+	var best_d := 1e18
+	for mu in my_u:
+		if int(mu.get("country_id", 0)) != GameBridge.player_country_id:
+			continue
+		if str(mu.get("type", "")) != "transport_ship" or int(mu.get("cargo_count", 0)) >= 5:
+			continue
+		var dx := float(mu.get("x", 0.0)) - ref_x
+		var dy := float(mu.get("y", 0.0)) - ref_y
+		var d2 := dx * dx + dy * dy
+		if d2 < best_d:
+			best_d = d2
+			best_sid = int(mu.get("id", -1))
+	if best_sid <= 0:
+		_show_toast("Нет свободных десантных кораблей (БДК). Постройте БДК в верфи.", true)
+		return
+	GameBridge.submit_command({
+		"action": "embark_units",
+		"unit_ids": land_ids.duplicate(),
+		"ship_id": best_sid,
+	})
+	AudioSynth.play_confirm()
+
+
+func _on_load_nearby_onto_transport(ship_id: int, sx: float, sy: float) -> void:
+	if GameBridge.sim == null or ship_id <= 0:
+		return
+	var my_u: Array = GameBridge.sim.call("get_units_snapshot")
+	var candidates: Array = []
+	for mu in my_u:
+		if int(mu.get("country_id", 0)) != GameBridge.player_country_id:
+			continue
+		if int(mu.get("domain", 0)) != 0 or int(mu.get("garrison_base_id", 0)) > 0 or int(mu.get("embarked_ship_id", 0)) > 0:
+			continue
+		var dx := float(mu.get("x", 0.0)) - sx
+		var dy := float(mu.get("y", 0.0)) - sy
+		candidates.append([dx * dx + dy * dy, int(mu.get("id", 0))])
+	candidates.sort_custom(func(a: Array, b: Array) -> bool: return float(a[0]) < float(b[0]))
+	var pick_ids: Array[int] = []
+	for i in range(mini(5, candidates.size())):
+		pick_ids.append(int(candidates[i][1]))
+	if pick_ids.is_empty():
+		_show_toast("Рядом с побережьем нет свободных наземных дивизий для погрузки.", true)
+		return
+	GameBridge.submit_command({
+		"action": "embark_units",
+		"unit_ids": pick_ids,
+		"ship_id": ship_id,
+	})
+	AudioSynth.play_confirm()
 
 
 func _on_stop_selected_units_pressed() -> void:
@@ -2772,15 +3117,21 @@ func _show_toast(msg: String, is_warning: bool = true) -> void:
 
 
 func _on_map_cell_hovered(cid: int, rid: int, _cell: Vector2i) -> void:
+	if cid == _last_hov_cid and rid == _last_hov_rid:
+		return
+	_last_hov_cid = cid
+	_last_hov_rid = rid
 	if GameBridge.sim == null or cid <= 0:
 		_hover_lbl.text = "Океан / Международные воды"
 		return
-	var cinfo: Dictionary = GameBridge.sim.call("get_country_info", cid)
-	var rinfo: Dictionary = GameBridge.sim.call("get_region_info", rid)
+	var hinfo: Dictionary = GameBridge.sim.get_country_hover_info(cid, rid)
+	if hinfo.is_empty():
+		_hover_lbl.text = "Океан / Международные воды"
+		return
 	_hover_lbl.text = "%s  |  %s (г. %s)  |  Нас.: %s  |  Бункеры: %d  ПВО: %d" % [
-		str(cinfo.get("name", "")), str(rinfo.get("name", "")), str(rinfo.get("city", "")),
-		IconLibrary.format_int(int(rinfo.get("population", 0))),
-		int(rinfo.get("bunkers", 0)), int(rinfo.get("aa_batteries", 0))
+		str(hinfo.get("country_name", "")), str(hinfo.get("region_name", "")), str(hinfo.get("city", "")),
+		IconLibrary.format_int(int(hinfo.get("population", 0))),
+		int(hinfo.get("bunkers", 0)), int(hinfo.get("aa_batteries", 0))
 	]
 
 
@@ -2807,6 +3158,11 @@ func _on_tool_changed(t: String) -> void:
 		"nuke_strat":
 			_tool_lbl.text = "Страт. МБР"
 			if _ctx_mode != "army": _set_contextual_mode("army")
+		"disembark_target": _tool_lbl.text = "Высадка десанта"
+		"trade_port_target": _tool_lbl.text = "Порт маршрута"
+		"naval_escort_target": _tool_lbl.text = "Эскорт судна"
+		"naval_blockade_target": _tool_lbl.text = "Морская блокада"
+		"air_mission_target": _tool_lbl.text = "Зона авиации"
 	_update_bottom_mode_styles()
 	if _mil_pick_btn != null:
 		DesignTokens.style_button(_mil_pick_btn, "amber" if t == "pick_spawn" else "normal", 7, 3)
@@ -2825,11 +3181,19 @@ func _get_selected_spawn_region_id() -> int:
 
 
 func _sync_country_regions(force: bool = false) -> void:
-	if GameBridge.sim == null:
+	var s := GameBridge.sim
+	if s == null or not s.is_initialized():
 		return
 	var cur_cid := GameBridge.player_country_id
-	var regs: Array = GameBridge.sim.call("get_country_regions", cur_cid)
-	var bases: Array = GameBridge.sim.call("get_military_bases_snapshot")
+	var vers: PackedInt64Array = s.get_regions_and_bases_version()
+	var rver: int = int(vers[0]) if vers.size() >= 2 else -1
+	var bver: int = int(vers[1]) if vers.size() >= 2 else -1
+	if not force and _last_regions_cid == cur_cid and rver == _last_regions_ver and bver == _last_bases_ver and _eco_region_ids.size() > 0:
+		return
+	_last_regions_ver = rver
+	_last_bases_ver = bver
+	var regs: Array = s.get_country_regions(cur_cid)
+	var bases: Array = s.get_military_bases_snapshot()
 	var my_bases: Array = []
 	var bparts: PackedStringArray = PackedStringArray()
 	for mb in bases:
@@ -2913,11 +3277,11 @@ func _force_refresh_active_tab() -> void:
 
 
 func refresh_hud() -> void:
-	if not visible or GameBridge.sim == null or not GameBridge.sim.call("is_initialized"):
+	var s := GameBridge.sim
+	if not visible or s == null or not s.is_initialized():
 		return
 	var cid := GameBridge.player_country_id
-	var c: Dictionary = GameBridge.sim.call("get_country_info", cid)
-	var ws: Dictionary = GameBridge.sim.call("get_world_summary")
+	var c: Dictionary = s.get_hud_fast_snapshot(cid)
 	if c.is_empty():
 		return
 
@@ -3019,20 +3383,25 @@ func refresh_hud() -> void:
 
 	# 7. Активные войны
 	var my_wars: Array = c.get("war_details", [])
+	var at_war_now := my_wars.size() > 0
 	_wars_lbl.text = str(my_wars.size())
-	_wars_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED if my_wars.size() > 0 else DesignTokens.TEXT_SECONDARY)
+	_wars_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED if at_war_now else DesignTokens.TEXT_SECONDARY)
 	if _wars_box is PanelContainer:
-		(_wars_box as PanelContainer).add_theme_stylebox_override("panel",
-			DesignTokens.make_recessed_cell(6 if _layout_tier <= 1 else 4, 2, DesignTokens.ACCENT_RED if my_wars.size() > 0 else DesignTokens.BORDER_GRID))
+		var wkey: int = (_layout_tier << 1) | (1 if at_war_now else 0)
+		if wkey != _wars_box_last_key:
+			_wars_box_last_key = wkey
+			if not _wars_sb_cache.has(wkey):
+				_wars_sb_cache[wkey] = DesignTokens.make_recessed_cell(6 if _layout_tier <= 1 else 4, 2, DesignTokens.ACCENT_RED if at_war_now else DesignTokens.BORDER_GRID)
+			(_wars_box as PanelContainer).add_theme_stylebox_override("panel", _wars_sb_cache[wkey])
 	if my_wars.is_empty():
-		_wars_box.tooltip_text = "Ваша страна находится в состоянии мира.\nВсего войн в мире: %d" % int(ws.get("active_wars", 0))
+		_wars_box.tooltip_text = "Ваша страна находится в состоянии мира.\nВсего войн в мире: %d" % int(c.get("active_wars", 0))
 	else:
 		var wlines: Array[String] = []
 		for w in my_wars:
 			wlines.append("%s (%s)" % [str(w.get("name", "")), str(w.get("goal_ru", ""))])
 		_wars_box.tooltip_text = "Активные войны вашей страны:\n- " + "\n- ".join(wlines)
 
-	_date_lbl.text = str(ws.get("date", "01.01.2026"))
+	_date_lbl.text = str(c.get("date", "01.01.2026"))
 
 	_ping_box.visible = GameBridge.is_multiplayer and GameBridge.net != null
 	if _ping_box.visible:
@@ -3048,7 +3417,7 @@ func refresh_hud() -> void:
 			_refresh_tech_tab()
 		elif tab_idx == 2:
 			_sync_country_regions(false)
-			_refresh_military_tab()
+			_refresh_military_tab(c)
 		elif tab_idx == 3:
 			_refresh_diplomacy_tab()
 		elif tab_idx == 4:
@@ -3088,17 +3457,24 @@ func _refresh_region_stats() -> void:
 	if rid <= 0 or GameBridge.sim == null: return
 	var r: Dictionary = GameBridge.sim.call("get_region_info", rid)
 	if r.is_empty(): return
+	var c_fast: Dictionary = GameBridge.sim.call("get_hud_fast_snapshot", GameBridge.player_country_id)
+	var flvl := int(r.get("fallout_level", 0))
+	var rad_line := ("\nРадиационное заражение: %d%% (снижает выпуск и рост населения)" % int(round(float(flvl) / 15.0 * 100.0))) if flvl > 0 else ""
+	var mt_inc := float(c_fast.get("maritime_trade_income", 0.0))
+	var mt_cnt := int(c_fast.get("active_trade_routes", 0))
+	var trade_line := ("\nМорская торговля страны: +%.1f/д (%d активн. марш.)" % [mt_inc, mt_cnt]) if (mt_cnt > 0 or mt_inc > 0.05) else ""
 	_eco_region_stats.text = (
 		"Население: %s / Жилой фонд: %s (%d кв. домов)\n" +
 		"Заводы: %d гражд. / %d воен. / %d верфей | Электро: %d\n" +
-		"Оборона: Бункеры %d/5 | ПВО %d/5 | Убежища %d/10 | Шахты: %d"
+		"Оборона: Бункеры %d/5 | ПВО %d/5 | Убежища %d/10 | Шахты: %d%s%s"
 	) % [
 		IconLibrary.format_int(int(r.get("population", 0))),
 		IconLibrary.format_int(int(r.get("housing_capacity", 0))),
 		int(r.get("housing_districts", 0)),
 		int(r.get("civ_factories", 0)), int(r.get("mil_factories", 0)), int(r.get("dockyards", 0)),
 		int(r.get("power_plants", 0)),
-		int(r.get("bunkers", 0)), int(r.get("aa_batteries", 0)), int(r.get("shelters", 0)), int(r.get("nuclear_silos", 0))
+		int(r.get("bunkers", 0)), int(r.get("aa_batteries", 0)), int(r.get("shelters", 0)), int(r.get("nuclear_silos", 0)),
+		rad_line, trade_line
 	]
 
 
@@ -3246,9 +3622,12 @@ func _refresh_tech_tab() -> void:
 		_tech_list_box.add_child(card)
 
 
-func _refresh_military_tab() -> void:
+func _refresh_military_tab(hud_snap: Dictionary = {}) -> void:
+	var s := GameBridge.sim
+	if s == null:
+		return
 	var cid := GameBridge.player_country_id
-	var cinfo: Dictionary = GameBridge.sim.call("get_country_info", cid)
+	var cinfo: Dictionary = hud_snap if not hud_snap.is_empty() else s.get_hud_fast_snapshot(cid)
 	if not cinfo.is_empty():
 		var tot := maxi(100, int(cinfo.get("population", 100)))
 		var civ := int(cinfo.get("civilian_population", tot))
@@ -3281,7 +3660,7 @@ func _refresh_military_tab() -> void:
 
 	# Refresh Unit Assembly Queue (armor, aviation, navy)
 	if _mil_prod_box != null:
-		var uq: Array = GameBridge.sim.call("get_unit_production_queue", cid)
+		var uq: Array = s.get_unit_production_queue(cid)
 		var qparts: Array[String] = []
 		for qi in uq:
 			qparts.append("%d:%d" % [int(qi.get("id", 0)), int(qi.get("days_left", 0))])
@@ -3316,17 +3695,17 @@ func _refresh_military_tab() -> void:
 					ml.add_theme_color_override("font_color", Color(0.58, 0.70, 0.84))
 					_mil_prod_box.add_child(ml)
 
-	var cat: Array = GameBridge.sim.call("get_unit_catalog_for_country", cid)
-	var custom_vars: Array = cinfo.get("custom_variants", [])
-
-	var unl_cnt := 0
+	# Quick signature check BEFORE fetching full catalog & custom_variants!
 	var mil_have := int(cinfo.get("mil_factories_total", 0))
-	for u in cat:
-		if bool(u.get("unlocked", true)): unl_cnt += 1
-	var sig := "%s|%d|%d|%d" % [_mil_filter, unl_cnt, custom_vars.size(), mil_have]
-	if sig == _mil_dirty_sig:
+	var cvar_cnt := int(cinfo.get("custom_variants_count", 0))
+	var quick_sig := "%d|%s|%d|%d|%s" % [cid, _mil_filter, cvar_cnt, mil_have, str(cinfo.get("active_research", ""))]
+	if quick_sig == _mil_dirty_sig:
 		return
-	_mil_dirty_sig = sig
+	var cat: Array = s.get_unit_catalog_for_country(cid)
+	var custom_vars: Array = []
+	if cvar_cnt > 0:
+		custom_vars = s.get_country_info(cid).get("custom_variants", [])
+	_mil_dirty_sig = quick_sig
 
 	for ch in _mil_list_box.get_children():
 		_mil_list_box.remove_child(ch)
@@ -3652,7 +4031,10 @@ func _update_collapsed_pill_visual() -> void:
 	if _ev_dock_count_lbl != null:
 		_ev_dock_count_lbl.text = str(_ev_unread_count) if has_unread else str(_ev_history.size())
 		_ev_dock_count_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_AMBER if has_unread else DesignTokens.TEXT_SECONDARY)
-	DesignTokens.style_button(_ev_dock_btn, "amber" if (not _ev_collapsed) else "recessed", 7, 2)
+	var open_flag: int = 0 if _ev_collapsed else 1
+	if open_flag != _ev_pill_last_open:
+		_ev_pill_last_open = open_flag
+		DesignTokens.style_button(_ev_dock_btn, "amber" if (not _ev_collapsed) else "recessed", 7, 2)
 
 
 func _event_matches_filter(ev: Dictionary) -> bool:
@@ -3736,10 +4118,20 @@ func _on_structured_event(ev: Dictionary) -> void:
 		_ev_history.pop_back()
 	if _ev_collapsed:
 		_ev_unread_count += 1
-		_update_collapsed_pill_visual()
 	else:
+		_ev_feed_dirty = true
+	# Batch bursts of events into ONE single deferred UI update per frame (609 ms -> < 1 ms!)
+	if not _ev_flush_scheduled:
+		_ev_flush_scheduled = true
+		call_deferred("_flush_event_feed")
+
+
+func _flush_event_feed() -> void:
+	_ev_flush_scheduled = false
+	_update_collapsed_pill_visual()
+	if not _ev_collapsed and _ev_feed_dirty:
+		_ev_feed_dirty = false
 		_rebuild_event_feed()
-		_update_collapsed_pill_visual()
 
 
 func _on_event_card_clicked(ev: Dictionary) -> void:
@@ -3811,32 +4203,24 @@ func _event_group_label(cat: String, n: int) -> String:
 	return _ru_plural(n, "служебное сообщение", "служебных сообщения", "служебных сообщений")
 
 
-func _rebuild_event_feed() -> void:
-	if _ev_list_box == null:
-		return
-	for ch in _ev_list_box.get_children():
-		if ch != _ev_empty_lbl:
-			_ev_list_box.remove_child(ch)
-			ch.queue_free()
+func _get_ev_styleboxes(b_col: Color) -> Array:
+	var k := b_col.to_html(false)
+	if not _ev_sb_cache.has(k):
+		_ev_sb_cache[k] = [
+			DesignTokens.make_flat_edges(DesignTokens.BG_RECESSED, b_col, 2, 1, 1, 1, 1, 8, 5),
+			DesignTokens.make_flat_edges(DesignTokens.BG_HOVER, b_col, 3, 1, 1, 1, 1, 8, 5),
+		]
+	return _ev_sb_cache[k]
 
-	var grouped := _group_filtered_events()
-	for grp in grouped:
-		var ev: Dictionary = grp["latest"]
-		var cnt: int = int(grp["count"])
-		var cat := str(grp["category"])
-		var msg := str(ev.get("message", ""))
-		var dstr := str(ev.get("date", ""))
-		var meta := _event_tag_meta(cat)
-		var b_col: Color = meta["border"]
-		var norm_sb := DesignTokens.make_flat_edges(DesignTokens.BG_RECESSED, b_col, 2, 1, 1, 1, 1, 8, 5)
-		var hov_sb := DesignTokens.make_flat_edges(DesignTokens.BG_HOVER, b_col, 3, 1, 1, 1, 1, 8, 5)
 
+func _ensure_ev_card_pool(need: int) -> void:
+	while _ev_card_pool.size() < need:
+		var slot_idx := _ev_card_pool.size()
 		var card := PanelContainer.new()
 		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		card.mouse_filter = Control.MOUSE_FILTER_STOP
 		card.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		card.tooltip_text = "Клик — перейти камерой к месту события"
-		card.add_theme_stylebox_override("panel", norm_sb)
 
 		var rtl := RichTextLabel.new()
 		rtl.bbcode_enabled = true
@@ -3846,29 +4230,73 @@ func _rebuild_event_feed() -> void:
 		rtl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		rtl.add_theme_font_size_override("normal_font_size", 11)
 		rtl.add_theme_font_size_override("bold_font_size", 11)
-		var safe_msg := msg.replace("[", "[lb]")
-		if cnt > 1:
-			var summary_line := _event_group_label(cat, cnt)
-			rtl.text = "[color=%s][b][%s x%d][/b][/color] [color=#8A897E]%s[/color] — [color=#E6E2D8][b]%s[/b][/color]\n[color=#8A897E]Последнее: %s[/color]" % [
-				str(meta["hex"]), str(meta["tag"]), cnt, dstr, summary_line, safe_msg
-			]
-		else:
-			rtl.text = "[color=%s][b][%s][/b][/color] [color=#8A897E]%s[/color] — [color=#E6E2D8]%s[/color]" % [
-				str(meta["hex"]), str(meta["tag"]), dstr, safe_msg
-			]
 		card.add_child(rtl)
 
-		var ev_copy: Dictionary = ev
-		card.mouse_entered.connect(func(): card.add_theme_stylebox_override("panel", hov_sb))
-		card.mouse_exited.connect(func(): card.add_theme_stylebox_override("panel", norm_sb))
+		var entry := {"card": card, "rtl": rtl, "ev": {}, "norm_sb": null, "hov_sb": null}
+		card.mouse_entered.connect(func():
+			var e: Dictionary = _ev_card_pool[slot_idx]
+			if e["hov_sb"] != null:
+				(e["card"] as PanelContainer).add_theme_stylebox_override("panel", e["hov_sb"])
+		)
+		card.mouse_exited.connect(func():
+			var e: Dictionary = _ev_card_pool[slot_idx]
+			if e["norm_sb"] != null:
+				(e["card"] as PanelContainer).add_theme_stylebox_override("panel", e["norm_sb"])
+		)
 		card.gui_input.connect(func(inp: InputEvent):
 			if inp is InputEventMouseButton:
 				var mb := inp as InputEventMouseButton
 				if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
-					_on_event_card_clicked(ev_copy)
-					card.accept_event()
+					var e: Dictionary = _ev_card_pool[slot_idx]
+					_on_event_card_clicked(e["ev"])
+					(e["card"] as PanelContainer).accept_event()
 		)
 		_ev_list_box.add_child(card)
+		_ev_card_pool.append(entry)
+
+
+func _rebuild_event_feed() -> void:
+	if _ev_list_box == null:
+		return
+	_ev_feed_dirty = false
+	var grouped := _group_filtered_events()
+	var n := grouped.size()
+	_ensure_ev_card_pool(n)
+
+	for i in range(_ev_card_pool.size()):
+		var entry: Dictionary = _ev_card_pool[i]
+		var card: PanelContainer = entry["card"]
+		if i >= n:
+			card.visible = false
+			continue
+		var grp: Dictionary = grouped[i]
+		var ev: Dictionary = grp["latest"]
+		var cnt: int = int(grp["count"])
+		var cat := str(grp["category"])
+		var msg := str(ev.get("message", ""))
+		var dstr := str(ev.get("date", ""))
+		var meta := _event_tag_meta(cat)
+		var sbs: Array = _get_ev_styleboxes(meta["border"] as Color)
+		entry["ev"] = ev
+		entry["norm_sb"] = sbs[0]
+		entry["hov_sb"] = sbs[1]
+		card.add_theme_stylebox_override("panel", sbs[0])
+		card.visible = true
+
+		var rtl: RichTextLabel = entry["rtl"]
+		var safe_msg := msg.replace("[", "[lb]")
+		var new_txt: String
+		if cnt > 1:
+			var summary_line := _event_group_label(cat, cnt)
+			new_txt = "[color=%s][b][%s x%d][/b][/color] [color=#8A897E]%s[/color] — [color=#E6E2D8][b]%s[/b][/color]\n[color=#8A897E]Последнее: %s[/color]" % [
+				str(meta["hex"]), str(meta["tag"]), cnt, dstr, summary_line, safe_msg
+			]
+		else:
+			new_txt = "[color=%s][b][%s][/b][/color] [color=#8A897E]%s[/color] — [color=#E6E2D8]%s[/color]" % [
+				str(meta["hex"]), str(meta["tag"]), dstr, safe_msg
+			]
+		if rtl.text != new_txt:
+			rtl.text = new_txt
 
 	if _ev_empty_lbl != null:
 		_ev_empty_lbl.visible = grouped.is_empty()
@@ -4267,11 +4695,10 @@ func _apply_responsive_layout() -> void:
 		_ev_panel.offset_top = -48.0 - ev_h
 
 	if _sel_bar_panel != null:
-		var sel_w := clampf(540.0, 420.0, vp_w - 140.0)
+		var sel_w := clampf(560.0, 440.0, vp_w - 140.0)
 		_sel_bar_panel.offset_left = -sel_w * 0.5
 		_sel_bar_panel.offset_right = sel_w * 0.5
-		_sel_bar_panel.offset_bottom = -92.0
-		_sel_bar_panel.offset_top = -156.0
+		_update_sel_bar_height()
 
 	if _stack_panel != null:
 		var st_w := 290.0 if vp_w < 1380.0 else 320.0

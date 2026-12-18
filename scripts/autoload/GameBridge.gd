@@ -35,7 +35,7 @@ signal territory_deal_resolved(ok: bool, message: String)
 const GAME_VERSION := "1.0"
 const PROFILE_CFG_PATH := "user://player_profile.cfg"
 
-var sim: Node = null
+var sim: PixelWarSim = null
 var net: Node = null
 var radmin: Node = null
 var native_loaded: bool = false
@@ -122,7 +122,7 @@ func set_player_nickname(nick: String) -> void:
 
 func _init_native_modules() -> void:
 	if ClassDB.class_exists("PixelWarSim"):
-		sim = ClassDB.instantiate("PixelWarSim")
+		sim = ClassDB.instantiate("PixelWarSim") as PixelWarSim
 		sim.name = "PixelWarSim"
 		add_child(sim)
 		native_loaded = true
@@ -155,7 +155,8 @@ func reset_multiplayer_session() -> void:
 			radmin.call("upnp_remove_port_mapping", 26777)
 
 
-func _physics_process(delta: float) -> void:
+func _process(delta: float) -> void:
+	var dt: float = minf(delta, 0.05) # Hard clamp against OS hitches / 5x spiral of death!
 	if net != null and net.has_method("poll_network"):
 		net.call("poll_network")
 		_process_network_messages()
@@ -164,7 +165,7 @@ func _physics_process(delta: float) -> void:
 
 	# Periodic ping refresh in lobby/match on host
 	if is_multiplayer and is_host and net != null and net.call("is_server_running"):
-		_ping_sync_timer += delta
+		_ping_sync_timer += dt
 		if _ping_sync_timer >= 2.0:
 			_ping_sync_timer = 0.0
 			var changed := false
@@ -178,32 +179,39 @@ func _physics_process(delta: float) -> void:
 			if changed and not mp_in_match:
 				host_broadcast_roster()
 
-	if sim == null or not sim.call("is_initialized"):
+	if sim == null or not sim.is_initialized():
 		return
 
 	if game_speed > 0 and (not is_multiplayer or is_host):
 		var speeds: Array[float] = [0.0, 1.0, 1.8, 3.0, 5.0, 8.0]
 		var speed_mult: float = speeds[clampi(game_speed, 0, 5)]
-		sim_tick_accumulator += delta * sim_tick_rate * speed_mult
-		var steps := mini(int(sim_tick_accumulator), 2)
-		if steps > 0:
-			sim_tick_accumulator = minf(sim_tick_accumulator - float(steps), 2.0)
-			for _i in range(steps):
-				sim.call("step_tick")
+		sim_tick_accumulator = minf(sim_tick_accumulator + dt * sim_tick_rate * speed_mult, 6.0)
+		var target_steps: int = mini(int(sim_tick_accumulator), 4)
+		if target_steps > 0:
+			var t0_us: int = Time.get_ticks_usec()
+			var ran: int = 0
+			for _i in range(target_steps):
+				sim.step_tick()
+				ran += 1
+				# Per-frame simulation CPU budget (6.5 ms) guarantees smooth FPS on 5x with ZERO spiral of death
+				if ran < target_steps and (Time.get_ticks_usec() - t0_us) >= 6500:
+					break
+			sim_tick_accumulator = maxf(0.0, sim_tick_accumulator - float(ran))
 			if is_multiplayer and is_host and net != null and net.call("is_server_running"):
-				var delta_bytes: PackedByteArray = sim.call("pop_network_delta")
+				var delta_bytes: PackedByteArray = sim.pop_network_delta()
 				if delta_bytes.size() > 0:
 					net.call("broadcast_state_delta", delta_bytes)
 				_delta_push_pending = false
 	if _delta_push_pending and is_multiplayer and is_host and net != null and net.call("is_server_running"):
 		# Always push authoritative deltas immediately right after any player command (even between sim steps or while paused!)
-		var p_delta: PackedByteArray = sim.call("pop_network_delta")
+		var p_delta: PackedByteArray = sim.pop_network_delta()
 		if p_delta.size() > 0:
 			net.call("broadcast_state_delta", p_delta)
 		_delta_push_pending = false
 
-	_hud_timer += delta
-	if _hud_timer >= 0.16:
+	_hud_timer += dt
+	var hud_interval: float = 0.20 if game_speed >= 4 else 0.16
+	if _hud_timer >= hud_interval:
 		_hud_timer = 0.0
 		_prune_stale_coop_cursors()
 		state_updated.emit()
@@ -1210,10 +1218,37 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 		"nuke_strike":
 			var tx := float(cmd.get("x", 0.0))
 			var ty := float(cmd.get("y", 0.0))
-			var ok: bool = sim.call("cmd_launch_nuke", cid, tx, ty, bool(cmd.get("strategic", true)))
-			if ok:
-				var c_info: Dictionary = sim.call("get_country_info", cid)
-				nuke_launched.emit(Vector2(float(c_info.get("cap_x", tx)), float(c_info.get("cap_y", ty))), Vector2(tx, ty), cid, int(cmd.get("target_country", 0)))
+			sim.call("cmd_launch_nuke", cid, tx, ty, bool(cmd.get("strategic", true)))
+		"air_mission":
+			var auids_raw: Array = cmd.get("unit_ids", [])
+			var auids := PackedInt64Array()
+			for uid in auids_raw:
+				auids.append(int(uid))
+			sim.call("cmd_set_air_mission", cid, auids, int(cmd.get("mission", 1)), float(cmd.get("x", -1.0)), float(cmd.get("y", -1.0)))
+		"embark_units":
+			var euids_raw: Array = cmd.get("unit_ids", [])
+			var euids := PackedInt64Array()
+			for uid in euids_raw:
+				euids.append(int(uid))
+			sim.call("cmd_embark_units", cid, euids, int(cmd.get("ship_id", 0)))
+		"disembark_ship":
+			sim.call("cmd_disembark_ship", cid, int(cmd.get("ship_id", 0)), float(cmd.get("x", 0.0)), float(cmd.get("y", 0.0)))
+		"naval_escort":
+			var nuids_raw: Array = cmd.get("unit_ids", [])
+			var nuids := PackedInt64Array()
+			for uid in nuids_raw:
+				nuids.append(int(uid))
+			sim.call("cmd_naval_escort", cid, nuids, int(cmd.get("target_ship_id", 0)))
+		"naval_blockade":
+			var bluids_raw: Array = cmd.get("unit_ids", [])
+			var bluids := PackedInt64Array()
+			for uid in bluids_raw:
+				bluids.append(int(uid))
+			sim.call("cmd_naval_blockade", cid, bluids, float(cmd.get("x", 0.0)), float(cmd.get("y", 0.0)))
+		"create_trade_route":
+			sim.call("cmd_create_trade_route", cid, int(cmd.get("ship_id", 0)), int(cmd.get("port_a", 0)), int(cmd.get("port_b", 0)))
+		"cancel_trade_route":
+			sim.call("cmd_cancel_trade_route", cid, int(cmd.get("route_id", 0)))
 		"diplomacy":
 			sim.call("cmd_diplomacy_action", cid, int(cmd.get("target_id", 0)), str(cmd.get("diplo_type", "")), str(cmd.get("extra", "")))
 		"law_change":

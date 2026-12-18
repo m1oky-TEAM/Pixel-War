@@ -2,7 +2,7 @@ extends Node
 ## Tactical AudioManager with Soft LowPass Bus, Atmospheric Terrain Echo Bus,
 ## and Strict Camera Viewport/Zoom Spatial Attenuation (zero global combat noise!).
 
-const POOL_SIZE: int = 16
+const POOL_SIZE: int = 24
 const AUDIO_DIR: String = "res://assets/audio/"
 
 const BUS_UI := "SFX_UI"
@@ -33,14 +33,28 @@ var _pool_cursor: int = 0
 
 var _camera_ref: Camera2D = null
 var _map_scale: float = 1.0
+var _is_headless: bool = false
+var _bus_ui_name: StringName = &"Master"
+var _bus_dry_name: StringName = &"Master"
+var _has_echo_bus: bool = false
+var _sp_audible: bool = false
+var _sp_dry: float = 0.0
+var _sp_echo: float = 0.0
+var _sp_dist_norm: float = 1.0
+var _combat_frame_id: int = -1
+var _combat_voices_this_frame: int = 0
 
 
 func _ready() -> void:
+	_is_headless = (DisplayServer.get_name() == "headless")
 	_setup_audio_buses()
+	_bus_ui_name = StringName(BUS_UI) if AudioServer.get_bus_index(BUS_UI) != -1 else &"Master"
+	_bus_dry_name = StringName(BUS_COMBAT_DRY) if AudioServer.get_bus_index(BUS_COMBAT_DRY) != -1 else &"Master"
+	_has_echo_bus = AudioServer.get_bus_index(BUS_COMBAT_ECHO) != -1
 	for i in range(POOL_SIZE):
 		var p := AudioStreamPlayer.new()
 		p.name = "SfxPlayer_%d" % i
-		p.bus = BUS_UI
+		p.bus = _bus_ui_name
 		add_child(p)
 		_pool.append(p)
 	_load_all_wavs()
@@ -174,43 +188,60 @@ func get_loaded_sound_count() -> int:
 
 
 # ==================== SPATIAL ATTENUATION & TERRAIN ECHO MATH ====================
-func compute_spatial_attenuation(cell_x: float, cell_y: float, min_zoom: float = 1.15) -> Dictionary:
-	# Returns {"audible": bool, "dry_linear": float, "echo_linear": float, "dist_norm": float}
+func _compute_spatial_fast(cell_x: float, cell_y: float, min_zoom: float = 1.15) -> bool:
+	_sp_audible = false
+	_sp_dry = 0.0
+	_sp_echo = 0.0
+	_sp_dist_norm = 1.0
 	if _camera_ref == null or not is_instance_valid(_camera_ref):
-		return {"audible": false, "dry_linear": 0.0, "echo_linear": 0.0, "dist_norm": 1.0}
+		return false
 	var z := maxf(0.1, _camera_ref.zoom.x)
 	if z < min_zoom:
-		return {"audible": false, "dry_linear": 0.0, "echo_linear": 0.0, "dist_norm": 1.0}
+		return false
 	var vp := _camera_ref.get_viewport()
 	if vp == null:
-		return {"audible": false, "dry_linear": 0.0, "echo_linear": 0.0, "dist_norm": 1.0}
+		return false
 	var vp_size := vp.get_visible_rect().size
 	var half_ext := (vp_size * 0.5) / z
 	var cam_pos := _camera_ref.position
-	var vis_rect := Rect2(cam_pos - half_ext, half_ext * 2.0)
-	var wpos := Vector2(cell_x * _map_scale, cell_y * _map_scale)
-
-	# Hard silence outside visible camera viewport!
-	if not vis_rect.has_point(wpos):
-		return {"audible": false, "dry_linear": 0.0, "echo_linear": 0.0, "dist_norm": 1.0}
-
+	var wx := cell_x * _map_scale
+	var wy := cell_y * _map_scale
+	if wx < cam_pos.x - half_ext.x or wx > cam_pos.x + half_ext.x or wy < cam_pos.y - half_ext.y or wy > cam_pos.y + half_ext.y:
+		return false
 	var max_rad := maxf(1.0, half_ext.length())
-	var dist_norm := clampf(wpos.distance_to(cam_pos) / max_rad, 0.0, 1.0)
+	var dist_norm := clampf(Vector2(wx - cam_pos.x, wy - cam_pos.y).length() / max_rad, 0.0, 1.0)
 	var z_factor := clampf((z - min_zoom) / 2.2, 0.18, 1.0)
-	# Closer to screen center -> stronger direct dry hit; toward edges -> softer dry + more noticeable muffled echo!
-	var dry_lin := clampf((1.0 - dist_norm * 0.78) * z_factor, 0.0, 1.0)
-	var echo_lin := clampf((0.24 + dist_norm * 0.56) * z_factor, 0.0, 1.0)
-	return {"audible": dry_lin > 0.02 or echo_lin > 0.02, "dry_linear": dry_lin, "echo_linear": echo_lin, "dist_norm": dist_norm}
+	_sp_dry = clampf((1.0 - dist_norm * 0.78) * z_factor, 0.0, 1.0)
+	_sp_echo = clampf((0.24 + dist_norm * 0.56) * z_factor, 0.0, 1.0)
+	_sp_dist_norm = dist_norm
+	_sp_audible = (_sp_dry > 0.02 or _sp_echo > 0.02)
+	return _sp_audible
+
+
+func compute_spatial_attenuation(cell_x: float, cell_y: float, min_zoom: float = 1.15) -> Dictionary:
+	# Public API kept for diagnostics & tests; hot combat path uses zero-alloc _compute_spatial_fast()
+	_compute_spatial_fast(cell_x, cell_y, min_zoom)
+	return {"audible": _sp_audible, "dry_linear": _sp_dry, "echo_linear": _sp_echo, "dist_norm": _sp_dist_norm}
+
+
+func _can_spawn_combat_voice() -> bool:
+	var fid := Engine.get_process_frames()
+	if fid != _combat_frame_id:
+		_combat_frame_id = fid
+		_combat_voices_this_frame = 0
+	if _combat_voices_this_frame >= 3:
+		return false
+	_combat_voices_this_frame += 1
+	return true
 
 
 func play_world_sound(key: String, cell_x: float, cell_y: float, base_db: float = -12.0,
 		cooldown_ms: int = 450, min_zoom: float = 1.15) -> bool:
-	if _muted or _volume_percent <= 0.5 or DisplayServer.get_name() == "headless":
+	if _muted or _volume_percent <= 0.5 or _is_headless:
 		return false
 	if not _streams.has(key):
 		return false
-	var sp := compute_spatial_attenuation(cell_x, cell_y, min_zoom)
-	if not bool(sp["audible"]):
+	if not _compute_spatial_fast(cell_x, cell_y, min_zoom):
 		return false
 
 	var now_ms: int = Time.get_ticks_msec()
@@ -221,24 +252,22 @@ func play_world_sound(key: String, cell_x: float, cell_y: float, base_db: float 
 
 	var master_db: float = linear_to_db(clampf(_volume_percent / 100.0, 0.001, 1.0))
 	var pitch_v: float = randf_range(0.96, 1.04)
-	var dry_lin: float = float(sp["dry_linear"])
-	var echo_lin: float = float(sp["echo_linear"])
 
-	if dry_lin > 0.03:
-		var p_dry := _acquire_player()
+	if _sp_dry > 0.03:
+		var p_dry := _acquire_player(false)
 		if p_dry != null:
-			p_dry.bus = BUS_COMBAT_DRY if AudioServer.get_bus_index(BUS_COMBAT_DRY) != -1 else "Master"
+			p_dry.bus = _bus_dry_name
 			p_dry.stream = _streams[key] as AudioStream
-			p_dry.volume_db = clampf(master_db + base_db + linear_to_db(dry_lin), -52.0, -4.0)
+			p_dry.volume_db = clampf(master_db + base_db + linear_to_db(_sp_dry), -52.0, -4.0)
 			p_dry.pitch_scale = pitch_v
 			p_dry.play()
 
-	if echo_lin > 0.04 and AudioServer.get_bus_index(BUS_COMBAT_ECHO) != -1:
-		var p_echo := _acquire_player()
+	if _sp_echo > 0.04 and _has_echo_bus:
+		var p_echo := _acquire_player(false)
 		if p_echo != null:
 			p_echo.bus = BUS_COMBAT_ECHO
 			p_echo.stream = _streams[key] as AudioStream
-			p_echo.volume_db = clampf(master_db + base_db - 2.5 + linear_to_db(echo_lin), -52.0, -6.0)
+			p_echo.volume_db = clampf(master_db + base_db - 2.5 + linear_to_db(_sp_echo), -52.0, -6.0)
 			p_echo.pitch_scale = pitch_v * 0.98
 			p_echo.play()
 	return true
@@ -273,13 +302,12 @@ func play_battle_gunfire(cell_x: float = -1.0, cell_y: float = -1.0) -> void:
 
 
 func play_weapon_fire(weapon_type: int, cell_x: float, cell_y: float) -> void:
-	# Spatial per-weapon-class combat audio with strict cooldowns (100% silent at world zoom!)
-	if _muted or _volume_percent <= 0.5 or DisplayServer.get_name() == "headless":
+	# Spatial per-weapon-class combat audio with strict cooldowns & voice cap (100% silent at world zoom!)
+	if _muted or _volume_percent <= 0.5 or _is_headless:
 		return
 	if not _streams.has("battle_gunfire"):
 		return
-	var sp := compute_spatial_attenuation(cell_x, cell_y, 1.25)
-	if not bool(sp["audible"]):
+	if not _compute_spatial_fast(cell_x, cell_y, 1.25):
 		return
 	var cd_key := "wf_small"
 	var cd_ms := 260
@@ -291,70 +319,73 @@ func play_weapon_fire(weapon_type: int, cell_x: float, cell_y: float) -> void:
 		cd_key = "wf_tank"; cd_ms = 380; pitch_base = 0.72; base_db = -11.5
 	elif weapon_type == 3 or weapon_type == 4:
 		cd_key = "wf_arty"; cd_ms = 520; pitch_base = 0.58; base_db = -10.5
-	elif weapon_type >= 5:
-		cd_key = "wf_air"; cd_ms = 420; pitch_base = 0.84; base_db = -12.5
+	elif weapon_type == 5:
+		cd_key = "wf_aam"; cd_ms = 360; pitch_base = 1.24; base_db = -12.5
+	elif weapon_type == 6:
+		cd_key = "wf_naval"; cd_ms = 480; pitch_base = 0.54; base_db = -10.5
+	elif weapon_type >= 7:
+		cd_key = "wf_cas"; cd_ms = 280; pitch_base = 0.92; base_db = -12.0
 
 	var now_ms: int = Time.get_ticks_msec()
 	var prev_ms: int = int(_last_played_ms.get(cd_key, -99999))
 	if now_ms - prev_ms < cd_ms:
 		return
+	if not _can_spawn_combat_voice():
+		return
 	_last_played_ms[cd_key] = now_ms
 
 	var master_db: float = linear_to_db(clampf(_volume_percent / 100.0, 0.001, 1.0))
 	var pitch_v: float = pitch_base * randf_range(0.95, 1.05)
-	var dry_lin: float = float(sp["dry_linear"])
-	var echo_lin: float = float(sp["echo_linear"])
 
-	if dry_lin > 0.03:
-		var p_dry := _acquire_player()
+	if _sp_dry > 0.03:
+		var p_dry := _acquire_player(false)
 		if p_dry != null:
-			p_dry.bus = BUS_COMBAT_DRY if AudioServer.get_bus_index(BUS_COMBAT_DRY) != -1 else "Master"
+			p_dry.bus = _bus_dry_name
 			p_dry.stream = _streams["battle_gunfire"] as AudioStream
-			p_dry.volume_db = clampf(master_db + base_db + linear_to_db(dry_lin), -52.0, -5.0)
+			p_dry.volume_db = clampf(master_db + base_db + linear_to_db(_sp_dry), -52.0, -5.0)
 			p_dry.pitch_scale = pitch_v
 			p_dry.play()
-	if echo_lin > 0.05 and AudioServer.get_bus_index(BUS_COMBAT_ECHO) != -1:
-		var p_echo := _acquire_player()
+	if _sp_echo > 0.05 and _has_echo_bus:
+		var p_echo := _acquire_player(false)
 		if p_echo != null:
 			p_echo.bus = BUS_COMBAT_ECHO
 			p_echo.stream = _streams["battle_gunfire"] as AudioStream
-			p_echo.volume_db = clampf(master_db + base_db - 2.5 + linear_to_db(echo_lin), -52.0, -7.0)
+			p_echo.volume_db = clampf(master_db + base_db - 2.5 + linear_to_db(_sp_echo), -52.0, -7.0)
 			p_echo.pitch_scale = pitch_v * 0.94
 			p_echo.play()
 
 
 func play_unit_explosion(cell_x: float, cell_y: float) -> void:
-	if _muted or _volume_percent <= 0.5 or DisplayServer.get_name() == "headless":
+	if _muted or _volume_percent <= 0.5 or _is_headless:
 		return
 	var skey := "nuke_explosion" if _streams.has("nuke_explosion") else "battle_gunfire"
 	if not _streams.has(skey):
 		return
-	var sp := compute_spatial_attenuation(cell_x, cell_y, 1.20)
-	if not bool(sp["audible"]):
+	if not _compute_spatial_fast(cell_x, cell_y, 1.20):
 		return
 	var now_ms: int = Time.get_ticks_msec()
 	var prev_ms: int = int(_last_played_ms.get("unit_boom", -99999))
 	if now_ms - prev_ms < 420:
 		return
+	if not _can_spawn_combat_voice():
+		return
 	_last_played_ms["unit_boom"] = now_ms
 
 	var master_db: float = linear_to_db(clampf(_volume_percent / 100.0, 0.001, 1.0))
-	var dry_lin: float = float(sp["dry_linear"])
-	var echo_lin: float = float(sp["echo_linear"])
-	if dry_lin > 0.03:
-		var p_dry := _acquire_player()
+	if _sp_dry > 0.03:
+		var p_dry := _acquire_player(false)
 		if p_dry != null:
-			p_dry.bus = BUS_COMBAT_DRY if AudioServer.get_bus_index(BUS_COMBAT_DRY) != -1 else "Master"
+			p_dry.bus = _bus_dry_name
 			p_dry.stream = _streams[skey] as AudioStream
-			p_dry.volume_db = clampf(master_db - 12.0 + linear_to_db(dry_lin), -52.0, -5.0)
+			p_dry.volume_db = clampf(master_db - 12.0 + linear_to_db(_sp_dry), -52.0, -5.0)
 			p_dry.pitch_scale = randf_range(1.25, 1.42) if skey == "nuke_explosion" else randf_range(0.50, 0.62)
 			p_dry.play()
-	if echo_lin > 0.05 and AudioServer.get_bus_index(BUS_COMBAT_ECHO) != -1:
-		var p_echo := _acquire_player()
+	if _sp_echo > 0.05 and _has_echo_bus:
+		var p_echo := _acquire_player(false)
 		if p_echo != null:
 			p_echo.bus = BUS_COMBAT_ECHO
 			p_echo.stream = _streams[skey] as AudioStream
-			p_echo.volume_db = clampf(master_db - 14.5 + linear_to_db(echo_lin), -52.0, -7.0)
+			p_echo.volume_db = clampf(master_db - 14.5 + linear_to_db(_sp_echo), -52.0, -7.0)
 			p_echo.pitch_scale = 1.15 if skey == "nuke_explosion" else 0.52
 			p_echo.play()
 
@@ -389,6 +420,11 @@ func play_nuke_explosion(cell_x: float = -1.0, cell_y: float = -1.0) -> void:
 		_play_ui_sound("nuke_explosion", -10.5, 800)
 
 
+func play_abm_intercept(cell_x: float, cell_y: float) -> void:
+	if cell_x >= 0.0 and cell_y >= 0.0:
+		play_world_sound("sector_capture", cell_x, cell_y, -11.5, 450, 0.70)
+
+
 func play_alliance() -> void:
 	_play_ui_sound("diplo_alliance", -12.5, 350)
 
@@ -398,7 +434,7 @@ func play_diplo_reject() -> void:
 
 
 func _play_ui_sound(key: String, gain_db: float, cooldown_ms: int) -> void:
-	if _muted or _volume_percent <= 0.5 or DisplayServer.get_name() == "headless":
+	if _muted or _volume_percent <= 0.5 or _is_headless:
 		return
 	if not _streams.has(key):
 		return
@@ -408,22 +444,25 @@ func _play_ui_sound(key: String, gain_db: float, cooldown_ms: int) -> void:
 		return
 	_last_played_ms[key] = now_ms
 
-	var player: AudioStreamPlayer = _acquire_player()
+	var player: AudioStreamPlayer = _acquire_player(true)
 	if player == null:
 		return
 	var master_db: float = linear_to_db(clampf(_volume_percent / 100.0, 0.001, 1.0))
-	player.bus = BUS_UI if AudioServer.get_bus_index(BUS_UI) != -1 else "Master"
+	player.bus = _bus_ui_name
 	player.stream = _streams[key] as AudioStream
 	player.volume_db = clampf(master_db + gain_db, -52.0, -4.0)
 	player.pitch_scale = 1.0
 	player.play()
 
 
-func _acquire_player() -> AudioStreamPlayer:
-	for p in _pool:
+func _acquire_player(allow_steal: bool = true) -> AudioStreamPlayer:
+	# Reserve last 4 slots for UI sounds so heavy combat never starves clicks/confirmations!
+	var limit := _pool.size() if allow_steal else maxi(1, _pool.size() - 4)
+	for i in range(limit):
+		var p := _pool[i]
 		if not p.playing:
 			return p
-	if _pool.is_empty():
+	if not allow_steal or _pool.is_empty():
 		return null
 	_pool_cursor = (_pool_cursor + 1) % _pool.size()
 	return _pool[_pool_cursor]

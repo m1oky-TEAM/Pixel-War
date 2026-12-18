@@ -51,6 +51,10 @@ void fragment() {
 	bool has_aa = (flags & 2) != 0;
 	bool has_fallout = (flags & 4) != 0;
 	bool is_encircled = (flags & 8) != 0;
+	float fallout_i = float((flags >> 4) & 15) / 15.0;
+	if (has_fallout && fallout_i < 0.05) {
+		fallout_i = 0.55;
+	}
 
 	int cid_l = decode_id(texture(ownership_tex, uv_c - vec2(step_uv.x, 0.0)));
 	int cid_r = decode_id(texture(ownership_tex, uv_c + vec2(step_uv.x, 0.0)));
@@ -71,6 +75,12 @@ void fragment() {
 		float gx = step(0.992, fract(global_px.x / grid_step));
 		float gy = step(0.992, fract(global_px.y / grid_step));
 		water += vec3(0.035, 0.07, 0.11) * max(gx, gy);
+		if (has_fallout) {
+			float f_grain = fract(sin(dot(floor(global_px * 0.5), vec2(12.9898, 78.233))) * 43758.5453);
+			float f_hatch = step(0.68, fract((global_px.x - global_px.y) * 0.18));
+			vec3 f_col = mix(vec3(0.32, 0.35, 0.22), vec3(0.46, 0.42, 0.22), fallout_i);
+			water = mix(water, f_col, clamp(fallout_i * (0.34 + 0.14 * f_hatch + 0.08 * f_grain), 0.08, 0.52));
+		}
 		COLOR = vec4(water, 1.0);
 	} else {
 		vec4 pal = lookup_country_color(cid);
@@ -116,14 +126,14 @@ void fragment() {
 
 		// Real-time Lasso active capture animated diagonal stripes
 		if (cap_prog > 0.02) {
-			float stripe = step(0.5, fract((global_px.x + global_px.y - time_sec * 18.0) * 0.14));
+			float stripe = step(0.5, fract((global_px.x + global_px.y - TIME * 18.0) * 0.14));
 			vec3 cap_col = mix(vec3(0.95, 0.32, 0.18), vec3(1.0, 0.85, 0.25), cap_prog);
 			base_col = mix(base_col, cap_col, 0.35 + stripe * 0.42 * cap_prog);
 		}
 
 		// Encircled pocket warning hatch
 		if (is_encircled) {
-			float pulse = 0.5 + 0.5 * sin(time_sec * 6.0);
+			float pulse = 0.5 + 0.5 * sin(TIME * 6.0);
 			float hatch = step(0.5, fract((global_px.x - global_px.y) * 0.20));
 			base_col = mix(base_col, vec3(0.95, 0.18, 0.14), (0.16 + 0.18 * pulse) * hatch);
 		}
@@ -133,16 +143,23 @@ void fragment() {
 			base_col = mix(base_col, vec3(0.75, 0.85, 0.95), 0.52);
 		}
 
-		// Nuclear fallout radiation glow
+		// Nuclear fallout contamination zone: restrained ashen-ochre / dusty olive-hazard haze with tactical hatch & grain (NO acid neon!)
 		if (has_fallout) {
-			float rad_pulse = 0.55 + 0.45 * sin(time_sec * 5.0 + global_px.x * 0.2 + global_px.y * 0.15);
-			base_col = mix(base_col, vec3(0.58, 0.92, 0.12), 0.56 * rad_pulse);
+			float f_grain = fract(sin(dot(floor(global_px), vec2(12.9898, 78.233))) * 43758.5453);
+			float f_hatch = step(0.66, fract((global_px.x - global_px.y) * 0.16));
+			float f_breathe = 0.92 + 0.08 * sin(TIME * 1.8 + global_px.x * 0.05 + global_px.y * 0.04);
+			vec3 outer_plume = vec3(0.36, 0.38, 0.23); // Dusty swamp-olive plume
+			vec3 hot_core = vec3(0.56, 0.44, 0.20);    // Scorched ashen-ochre epicenter
+			vec3 rad_col = mix(outer_plume, hot_core, smoothstep(0.45, 0.95, fallout_i));
+			rad_col = mix(rad_col, vec3(0.22, 0.21, 0.18), (1.0 - f_grain) * 0.18 * fallout_i);
+			float blend = clamp((0.20 + 0.44 * fallout_i + 0.12 * f_hatch * fallout_i) * f_breathe, 0.14, 0.68);
+			base_col = mix(base_col, rad_col, blend);
 		}
 
 		if (is_nat_border) {
 			if (rel_code == 128 && !is_coast) {
 				// Animated crimson war frontline border (clean global war visibility without arrow clutter)
-				float pulse = 0.65 + 0.35 * sin(time_sec * 7.0);
+				float pulse = 0.65 + 0.35 * sin(TIME * 7.0);
 				base_col = mix(vec3(0.10, 0.04, 0.06), vec3(0.98, 0.22, 0.22), pulse);
 			} else if (cid == selected_country || cid == hovered_country) {
 				base_col = mix(vec3(0.05, 0.07, 0.10), vec3(0.98, 0.86, 0.38), 0.72);
