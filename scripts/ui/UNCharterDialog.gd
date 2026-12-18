@@ -146,6 +146,29 @@ func _build_charter_body() -> void:
 	b_pk.pressed.connect(func(): _submit_un("peacekeeping"))
 	r2.add_child(b_pk)
 
+	# Row 3: UN Recovery Fund & Asset Unfreeze Resolution
+	var r3 := HBoxContainer.new()
+	r3.add_theme_constant_override("separation", 6)
+	pvb.add_child(r3)
+
+	var b_rec := Button.new()
+	b_rec.text = "Транш Фонда восстановления ООН"
+	b_rec.icon = IconLibrary.get_icon("fund")
+	b_rec.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.style_button(b_rec, "dossier", 10, 5)
+	DesignTokens.apply_ui(b_rec, 11, "semibold", DesignTokens.PAPER_INK)
+	b_rec.pressed.connect(func(): _submit_un("un_recovery_fund"))
+	r3.add_child(b_rec)
+
+	var b_unf := Button.new()
+	b_unf.text = "Резолюция о разморозке активов"
+	b_unf.icon = IconLibrary.get_icon("freeze")
+	b_unf.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.style_button(b_unf, "dossier", 10, 5)
+	DesignTokens.apply_ui(b_unf, 11, "semibold", DesignTokens.PAPER_INK)
+	b_unf.pressed.connect(func(): _submit_un("un_unfreeze_assets"))
+	r3.add_child(b_unf)
+
 	var rcap := Label.new()
 	rcap.text = "ДЕЙСТВУЮЩИЕ РЕЗОЛЮЦИИ СБ ООН"
 	DesignTokens.apply_display(rcap, 11, true, DesignTokens.PAPER_INK)
@@ -286,22 +309,36 @@ func refresh() -> void:
 		parts.append("Учения ОДКБ: +6%% опыт (%d дн.)" % cst)
 	_status_lbl.text = "Международный статус:  " + "  |  ".join(parts)
 
-	# Populate sanction targets dropdown (preserve selection)
+	# Populate targets dropdown (violators first, then remaining alive countries for Recovery Fund / Unfreeze)
 	var prev_s := _sanc_target_ids[_sanc_target_opt.selected] if (_sanc_target_opt.selected >= 0 and _sanc_target_opt.selected < _sanc_target_ids.size()) else -1
 	_sanc_target_opt.clear()
 	_sanc_target_ids.clear()
+	var seen_t: Dictionary = {}
 	var tlist: Array = info.get("sanction_targets", [])
-	if tlist.is_empty():
-		_sanc_target_opt.add_item("Нет стран-нарушителей для санкций")
-	else:
-		for idx_t in range(tlist.size()):
-			var td: Dictionary = tlist[idx_t]
-			var tid := int(td.get("id", 0))
-			_sanc_target_ids.append(tid)
-			var stag := " [под санкциями]" if bool(td.get("sanctioned", false)) else ""
-			_sanc_target_opt.add_item("%s (агрессия: %d)%s" % [str(td.get("name", "")), int(td.get("infamy", 0)), stag])
-			if tid == prev_s:
-				_sanc_target_opt.selected = idx_t
+	for td in tlist:
+		var tid := int(td.get("id", 0))
+		if tid <= 0:
+			continue
+		seen_t[tid] = true
+		_sanc_target_ids.append(tid)
+		var stag := " [под санкциями]" if bool(td.get("sanctioned", false)) else ""
+		_sanc_target_opt.add_item("%s (агрессия: %d)%s" % [str(td.get("name", "")), int(td.get("infamy", 0)), stag])
+		if tid == prev_s:
+			_sanc_target_opt.selected = _sanc_target_ids.size() - 1
+	var all_c: Array = GameBridge.sim.call("get_all_countries_summary")
+	for c in all_c:
+		if not (c is Dictionary) or not bool(c.get("alive", true)):
+			continue
+		var tid := int(c.get("id", 0))
+		if tid <= 0 or seen_t.has(tid):
+			continue
+		seen_t[tid] = true
+		_sanc_target_ids.append(tid)
+		_sanc_target_opt.add_item(str(c.get("name", "")))
+		if tid == prev_s:
+			_sanc_target_opt.selected = _sanc_target_ids.size() - 1
+	if _sanc_target_ids.is_empty():
+		_sanc_target_opt.add_item("Нет доступных стран")
 
 	# Populate active wars dropdown for peacekeeping
 	var prev_w := _war_target_ids[_war_target_opt.selected] if (_war_target_opt.selected >= 0 and _war_target_opt.selected < _war_target_ids.size()) else -1

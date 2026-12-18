@@ -14,6 +14,7 @@ var un_charter_dlg: UNCharterDialog
 var military_base_dlg: MilitaryBaseDialog
 var peace_treaty_dlg: PeaceTreatyDialog
 var territory_deal_dlg: TerritoryDealDialog
+var economy_trade_dlg: EconomyTradeDialog
 
 
 func _ready() -> void:
@@ -90,7 +91,11 @@ func _ready() -> void:
 	territory_deal_dlg.name = "TerritoryDealDialog"
 	ui_layer.add_child(territory_deal_dlg)
 
-	hud.bind_controllers(map_ctrl, passport_dlg, country_action_dlg, war_analyzer_dlg, un_charter_dlg, military_base_dlg, peace_treaty_dlg, territory_deal_dlg)
+	economy_trade_dlg = EconomyTradeDialog.new()
+	economy_trade_dlg.name = "EconomyTradeDialog"
+	ui_layer.add_child(economy_trade_dlg)
+
+	hud.bind_controllers(map_ctrl, passport_dlg, country_action_dlg, war_analyzer_dlg, un_charter_dlg, military_base_dlg, peace_treaty_dlg, territory_deal_dlg, economy_trade_dlg)
 
 	menu_lobby.start_modern_world.connect(_on_start_modern_world)
 	menu_lobby.start_custom_editor.connect(_on_start_custom_editor)
@@ -201,6 +206,8 @@ func _on_return_to_menu() -> void:
 		peace_treaty_dlg.visible = false
 	if territory_deal_dlg != null:
 		territory_deal_dlg.close_dialog()
+	if economy_trade_dlg != null:
+		economy_trade_dlg.close_dialog()
 	city_overlay.visible = false
 	map_ctrl.visible = false
 	menu_lobby.visible = true

@@ -1,0 +1,1579 @@
+#include "world_sim.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace godot {
+
+namespace {
+
+constexpr size_t MAX_DIPLO_LEDGER = 4096;
+constexpr size_t MAX_RELATION_MODS = 8192;
+
+struct GeoBinW {
+    std::vector<uint8_t> &buf;
+    template <typename T>
+    void pod(const T &v) {
+        size_t p = buf.size();
+        buf.resize(p + sizeof(T));
+        std::memcpy(buf.data() + p, &v, sizeof(T));
+    }
+    void bytes(const void *ptr, size_t n) {
+        if (n == 0) return;
+        size_t p = buf.size();
+        buf.resize(p + n);
+        std::memcpy(buf.data() + p, ptr, n);
+    }
+    void str(const std::string &s) {
+        uint32_t l = static_cast<uint32_t>(s.size());
+        pod(l);
+        bytes(s.data(), l);
+    }
+    void i32_vec(const std::vector<int32_t> &v) {
+        uint32_t n = static_cast<uint32_t>(v.size());
+        pod(n);
+        if (n > 0) bytes(v.data(), n * sizeof(int32_t));
+    }
+};
+
+struct GeoBinR {
+    const uint8_t *data = nullptr;
+    size_t size = 0;
+    size_t &pos;
+    bool ok = true;
+
+    template <typename T>
+    T pod() {
+        T v{};
+        if (pos + sizeof(T) > size) { ok = false; return v; }
+        std::memcpy(&v, data + pos, sizeof(T));
+        pos += sizeof(T);
+        return v;
+    }
+    void bytes(void *dst, size_t n) {
+        if (pos + n > size) { ok = false; return; }
+        if (n > 0) std::memcpy(dst, data + pos, n);
+        pos += n;
+    }
+    std::string str() {
+        uint32_t l = pod<uint32_t>();
+        if (!ok || l > (1u << 20) || pos + l > size) { ok = false; return {}; }
+        std::string s(reinterpret_cast<const char *>(data + pos), l);
+        pos += l;
+        return s;
+    }
+    std::vector<int32_t> i32_vec() {
+        uint32_t n = pod<uint32_t>();
+        std::vector<int32_t> out;
+        if (!ok || n > 100000 || pos + n * sizeof(int32_t) > size) { ok = false; return out; }
+        out.resize(n);
+        if (n > 0) bytes(out.data(), n * sizeof(int32_t));
+        return out;
+    }
+};
+
+struct ActionSpec {
+    int32_t base_tenths;      // Direct effect on target in tenths (+150 = +15.0)
+    int32_t ally_pct;         // Secondary effect % on target's allies
+    int32_t enemy_pct;        // Secondary effect % on target's enemies (usually negative of direct)
+    int32_t duration_days;    // Decay horizon
+    int32_t category_cap;     // Hard cap in tenths for this action_type per pair (anti-spam!)
+    int32_t global_trust_d;   // Global trust delta on actor
+};
+
+ActionSpec get_action_spec(DiploActionType t) {
+    switch (t) {
+        case DiploActionType::WAR_DECLARED_AGGR:     return {-450,  55, -35, 1095, -600, -75};
+        case DiploActionType::WAR_DECLARED_DEF:      return {-240,  25, -20,  540, -350,   0};
+        case DiploActionType::CITY_CAPTURED_STRIKE:  return {-140,  35, -25,  540, -350, -15};
+        case DiploActionType::NUKE_STRIKE:           return {-750,  70,  40, 1825, -900, -240};
+        case DiploActionType::EXPEDITIONARY_SENT:    return { 240,  45, -55,  540,  420,  20};
+        case DiploActionType::CITY_LIBERATED:        return { 180,  40, -45,  540,  360,  15};
+        case DiploActionType::CONVOY_SUNK:           return {-160,  35, -20,  365, -300, -20};
+        case DiploActionType::NAVAL_BLOCKADE:        return {-130,  30, -15,  365, -260, -10};
+        case DiploActionType::TRADE_DEAL_FAVORABLE:  return {  95,  25, -20,  240,  220,   5};
+        case DiploActionType::TRADE_CONTRACT_BROKEN: return {-150,  30, -10,  365, -300, -30};
+        case DiploActionType::TARIFF_HIKE:           return { -85,  20, -10,  240, -200,  -5};
+        case DiploActionType::EMBARGO_IMPOSED:       return {-175,  35, -30,  540, -320,  -5};
+        case DiploActionType::SECONDARY_SANCTION:    return {-190,  35, -20,  540, -340, -25};
+        case DiploActionType::ASSETS_FROZEN:         return {-230,  40, -30,  730, -400, -15};
+        case DiploActionType::YIELD_REDIRECTED:      return {-260,  40, -35,  900, -450, -35};
+        case DiploActionType::ASSETS_CONFISCATED:    return {-420,  55, -25, 1460, -650, -160};
+        case DiploActionType::ASSETS_UNFROZEN:       return { 140,  25, -15,  365,  220,  30};
+        case DiploActionType::LOAN_GRANTED:          return { 130,  30, -25,  365,  260,  10};
+        case DiploActionType::DEBT_FORGIVEN:         return { 220,  35, -20,  540,  360,  25};
+        case DiploActionType::LOAN_DEFAULTED:        return {-280,  40, -10,  900, -450, -85};
+        case DiploActionType::TRANSIT_CLOSED:        return {-145,  30, -20,  365, -260, -10};
+        case DiploActionType::HUMANITARIAN_AID:      return { 145,  35, -15,  240,  240,  15};
+        case DiploActionType::RESOURCE_SUPPLY_GIFT:  return { 135,  30, -30,  270,  250,   8};
+        case DiploActionType::DIPLOMATIC_VISIT:      return {  80,  20, -10,  150,  160,   4};
+        case DiploActionType::SECURITY_GUARANTEE:    return { 190,  40, -40,  540,  240,  15};
+        case DiploActionType::UN_VOTE_SUPPORT:       return { 120,  30, -25,  365,  220,  10};
+        case DiploActionType::PACT_BROKEN:           return {-360,  50, -15, 1095, -550, -110};
+        case DiploActionType::AID_ACCEPTED_FULL:     return { 260,  50, -60,  730,  450,  25};
+        case DiploActionType::AID_ACCEPTED_PARTIAL:  return { 155,  35, -35,  450,  300,  12};
+        case DiploActionType::AID_REFUSED_EXPIRED:   return {-240,  40, -15,  730, -420, -45};
+        case DiploActionType::PEACE_SIGNED:          return { 180,  25, -10,  365,  250,  20};
+        case DiploActionType::ALLIANCE_FORMED:       return { 200,  35, -35,  730,  280,  10};
+    }
+    return {50, 20, -10, 180, 150, 0};
+}
+
+inline int32_t diminish_pct(int32_t recent_same_count) {
+    if (recent_same_count <= 0) return 100;
+    if (recent_same_count == 1) return 55;
+    if (recent_same_count == 2) return 25;
+    return 10;
+}
+
+inline uint64_t fnv1a_mix(uint64_t h, uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ULL;
+    return h;
+}
+
+} // namespace
+
+// ============================================================================
+// DETERMINISTIC RELATION ANALYZER & ACTION LEDGER
+// ============================================================================
+
+void PixelWarSim::record_diplomatic_action(int32_t actor_id, int32_t target_id, DiploActionType atype,
+                                           int32_t magnitude, uint32_t context_flags) {
+    if (!geo_economy_initialized || actor_id <= 0 || target_id <= 0 || actor_id == target_id) return;
+    const CountryData *ca = get_country_ptr(actor_id);
+    const CountryData *ct = get_country_ptr(target_id);
+    if (!ca || !ct) return;
+
+    // Count recent identical actions (within 90 days) for anti-spam diminishing returns!
+    int32_t recent_same = 0;
+    for (auto it = diplo_action_ledger.rbegin(); it != diplo_action_ledger.rend(); ++it) {
+        if (total_sim_days - it->day > 90) break;
+        if (it->actor_id == actor_id && it->target_id == target_id && it->action_type == atype) {
+            recent_same++;
+        }
+    }
+
+    // Record into bounded dense ring ledger
+    DiplomacyActionRecord rec;
+    rec.seq_id = next_action_seq_id++;
+    rec.actor_id = actor_id;
+    rec.target_id = target_id;
+    rec.action_type = atype;
+    rec.magnitude = std::clamp(magnitude, 10, 500);
+    rec.day = total_sim_days;
+    rec.context_flags = context_flags;
+    if (diplo_action_ledger.size() >= MAX_DIPLO_LEDGER) {
+        diplo_action_ledger.erase(diplo_action_ledger.begin(), diplo_action_ledger.begin() + 512);
+    }
+    diplo_action_ledger.push_back(rec);
+
+    const ActionSpec spec = get_action_spec(atype);
+    const int32_t dim = diminish_pct(recent_same);
+    int32_t direct_t = static_cast<int32_t>(
+        (static_cast<int64_t>(spec.base_tenths) * static_cast<int64_t>(rec.magnitude) * static_cast<int64_t>(dim)) / 10000LL);
+    if ((context_flags & DCTX_PACT_VIOLATION) != 0u && direct_t < 0) direct_t = (direct_t * 135) / 100;
+    if ((context_flags & DCTX_DEFAULT_LEGAL) != 0u && direct_t < 0) direct_t = (direct_t * 45) / 100;
+    if (direct_t == 0 && spec.base_tenths != 0) direct_t = (spec.base_tenths > 0) ? 5 : -5;
+
+    auto upsert_mod = [&](int32_t subj_id, int32_t val_t, bool is_sec) {
+        if (subj_id <= 0 || subj_id == actor_id || val_t == 0) return;
+        int32_t cap = is_sec ? (spec.category_cap / 2) : spec.category_cap;
+        // Merge with existing modifier of same (actor, subject, action_type, is_sec) respecting strict cap!
+        for (auto &m : relation_modifiers) {
+            if (m.actor_id == actor_id && m.subject_id == subj_id &&
+                m.action_type == atype && m.is_secondary == is_sec &&
+                (!is_sec || m.source_target_id == target_id)) {
+                int32_t combined = m.current_tenths + val_t;
+                if (cap > 0) combined = std::min(combined, cap);
+                else if (cap < 0) combined = std::max(combined, cap);
+                m.current_tenths = combined;
+                m.initial_tenths = combined;
+                m.days_left = spec.duration_days;
+                m.total_days = spec.duration_days;
+                m.created_day = total_sim_days;
+                return;
+            }
+        }
+        if (cap > 0) val_t = std::min(val_t, cap);
+        else if (cap < 0) val_t = std::max(val_t, cap);
+        if (relation_modifiers.size() >= MAX_RELATION_MODS) {
+            // Evict oldest small decaying modifier
+            auto min_it = std::min_element(relation_modifiers.begin(), relation_modifiers.end(),
+                [](const RelationModifier &a, const RelationModifier &b) {
+                    return std::abs(a.current_tenths) * a.days_left < std::abs(b.current_tenths) * b.days_left;
+                });
+            if (min_it != relation_modifiers.end()) *min_it = relation_modifiers.back();
+            relation_modifiers.pop_back();
+        }
+        RelationModifier nm;
+        nm.actor_id = actor_id;
+        nm.subject_id = subj_id;
+        nm.action_type = atype;
+        nm.current_tenths = val_t;
+        nm.initial_tenths = val_t;
+        nm.days_left = spec.duration_days;
+        nm.total_days = spec.duration_days;
+        nm.is_secondary = is_sec;
+        nm.source_target_id = target_id;
+        nm.created_day = total_sim_days;
+        relation_modifiers.push_back(nm);
+    };
+
+    // 1. Direct reaction on target
+    upsert_mod(target_id, direct_t, false);
+
+    // 2. Event-driven secondary reaction on target's allies (O(k), NEVER O(N^2)!)
+    int32_t ally_t = (direct_t * spec.ally_pct) / 100;
+    if (ally_t != 0 && ct->alliance_id > 0 && alliances.count(ct->alliance_id)) {
+        const auto &mems = alliances.at(ct->alliance_id).members;
+        for (int32_t mid : mems) {
+            if (mid != target_id && mid != actor_id) upsert_mod(mid, ally_t, true);
+        }
+    }
+
+    // 3. Event-driven secondary reaction on target's enemies (helping B upsets enemies of B!)
+    int32_t enemy_t = (direct_t * spec.enemy_pct) / 100;
+    if (enemy_t != 0 && !ct->wars_with.empty()) {
+        for (int32_t eid : ct->wars_with) {
+            if (eid != actor_id && eid != target_id) upsert_mod(eid, enemy_t, true);
+        }
+    }
+
+    // 4. Global trust impact (O(1), read by all nations in get_relations_internal!)
+    if (spec.global_trust_d != 0) {
+        if (CountryEcoProfile *ea = get_eco_ptr(actor_id)) {
+            int32_t gd = (spec.global_trust_d * dim) / 100;
+            if ((context_flags & DCTX_DEFAULT_LEGAL) != 0u && gd < 0) gd /= 3;
+            ea->global_trust = std::clamp(ea->global_trust + gd, 50, 1000);
+        }
+    }
+
+    geo_net_version++;
+    geo_net_dirty = true;
+}
+
+int32_t PixelWarSim::compute_analyzer_relation_bonus_tenths(int32_t a, int32_t b) const {
+    if (!geo_economy_initialized || a <= 0 || b <= 0 || a == b) return 0;
+    int32_t sum_t = 0;
+    for (const auto &m : relation_modifiers) {
+        if ((m.actor_id == a && m.subject_id == b) || (m.actor_id == b && m.subject_id == a)) {
+            sum_t += m.current_tenths;
+        }
+    }
+    // Global trust reputation factor (deviations from neutral 700 gently shift world opinion!)
+    if (const CountryEcoProfile *ea = get_eco_ptr(a)) {
+        if (ea->global_trust < 650) sum_t += ((ea->global_trust - 650) * 10) / 30;
+        else if (ea->global_trust > 780) sum_t += ((ea->global_trust - 780) * 10) / 40;
+    }
+    if (const CountryEcoProfile *eb = get_eco_ptr(b)) {
+        if (eb->global_trust < 650) sum_t += ((eb->global_trust - 650) * 10) / 30;
+    }
+    return std::clamp(sum_t, -1000, 1000);
+}
+
+Dictionary PixelWarSim::preview_diplomatic_action(int32_t actor_id, int32_t target_id,
+                                                  int32_t action_type, int32_t magnitude) const {
+    Dictionary out;
+    if (actor_id <= 0 || target_id <= 0 || actor_id == target_id) return out;
+    DiploActionType atype = static_cast<DiploActionType>(std::clamp(action_type, 0, 31));
+    int32_t mag = std::clamp(magnitude, 10, 500);
+
+    int32_t recent_same = 0;
+    for (auto it = diplo_action_ledger.rbegin(); it != diplo_action_ledger.rend(); ++it) {
+        if (total_sim_days - it->day > 90) break;
+        if (it->actor_id == actor_id && it->target_id == target_id && it->action_type == atype) {
+            recent_same++;
+        }
+    }
+
+    const ActionSpec spec = get_action_spec(atype);
+    const int32_t dim = diminish_pct(recent_same);
+    int32_t direct_t = static_cast<int32_t>(
+        (static_cast<int64_t>(spec.base_tenths) * static_cast<int64_t>(mag) * static_cast<int64_t>(dim)) / 10000LL);
+    if (direct_t == 0 && spec.base_tenths != 0) direct_t = (spec.base_tenths > 0) ? 5 : -5;
+
+    // Respect per-category cap in preview too so preview == actual 100%!
+    int32_t existing_t = 0;
+    for (const auto &m : relation_modifiers) {
+        if (m.actor_id == actor_id && m.subject_id == target_id && m.action_type == atype && !m.is_secondary) {
+            existing_t = m.current_tenths;
+            break;
+        }
+    }
+    int32_t capped_after = existing_t + direct_t;
+    if (spec.category_cap > 0) capped_after = std::min(capped_after, spec.category_cap);
+    else if (spec.category_cap < 0) capped_after = std::max(capped_after, spec.category_cap);
+    int32_t effective_direct_t = capped_after - existing_t;
+
+    int32_t ally_t = (direct_t * spec.ally_pct) / 100;
+    int32_t enemy_t = (direct_t * spec.enemy_pct) / 100;
+
+    const CountryData *ct = get_country_ptr(target_id);
+    int32_t ally_cnt = 0;
+    int32_t enemy_cnt = 0;
+    std::string enemy_names;
+    if (ct) {
+        if (ct->alliance_id > 0 && alliances.count(ct->alliance_id)) {
+            for (int32_t mid : alliances.at(ct->alliance_id).members) {
+                if (mid != target_id && mid != actor_id) ally_cnt++;
+            }
+        }
+        for (int32_t eid : ct->wars_with) {
+            if (eid != actor_id && eid != target_id) {
+                enemy_cnt++;
+                if (enemy_cnt <= 2) {
+                    if (!enemy_names.empty()) enemy_names += ", ";
+                    if (const CountryData *ce = get_country_ptr(eid)) enemy_names += ce->name;
+                }
+            }
+        }
+    }
+
+    double direct_d = static_cast<double>(effective_direct_t) / 10.0;
+    double ally_d = static_cast<double>(ally_t) / 10.0;
+    double enemy_d = static_cast<double>(enemy_t) / 10.0;
+
+    char buf[256];
+    std::string tname = ct ? ct->name : "?";
+    if (ally_cnt > 0 && enemy_cnt > 0) {
+        std::snprintf(buf, sizeof(buf), "%+.1f к %s, %+.1f к союзникам (%d), %+.1f к врагам (%s)",
+                      direct_d, tname.c_str(), ally_d, ally_cnt, enemy_d, enemy_names.c_str());
+    } else if (ally_cnt > 0) {
+        std::snprintf(buf, sizeof(buf), "%+.1f к %s, %+.1f к союзникам (%d)",
+                      direct_d, tname.c_str(), ally_d, ally_cnt);
+    } else if (enemy_cnt > 0) {
+        std::snprintf(buf, sizeof(buf), "%+.1f к %s, %+.1f к врагам (%s)",
+                      direct_d, tname.c_str(), enemy_d, enemy_names.c_str());
+    } else {
+        std::snprintf(buf, sizeof(buf), "%+.1f к %s (эффективность: %d%%, срок: %d дн.)",
+                      direct_d, tname.c_str(), dim, spec.duration_days);
+    }
+
+    out["direct_delta"] = direct_d;
+    out["ally_delta"] = ally_d;
+    out["ally_count"] = ally_cnt;
+    out["enemy_delta"] = enemy_d;
+    out["enemy_count"] = enemy_cnt;
+    out["diminishing_pct"] = dim;
+    out["duration_days"] = spec.duration_days;
+    out["global_trust_delta"] = (spec.global_trust_d * dim) / 100;
+    out["summary"] = String::utf8(buf);
+    return out;
+}
+
+Dictionary PixelWarSim::get_relation_dossier(int32_t viewer_cid, int32_t target_cid) const {
+    Dictionary out;
+    if (viewer_cid <= 0 || target_cid <= 0) return out;
+    double total_rel = get_relations_internal(viewer_cid, target_cid);
+    int32_t analyzer_t = compute_analyzer_relation_bonus_tenths(viewer_cid, target_cid);
+
+    int32_t trend_sum = 0;
+    Array mods_arr;
+    for (const auto &m : relation_modifiers) {
+        if (!((m.actor_id == viewer_cid && m.subject_id == target_cid) ||
+              (m.actor_id == target_cid && m.subject_id == viewer_cid))) continue;
+        Dictionary md;
+        md["actor_id"] = m.actor_id;
+        md["subject_id"] = m.subject_id;
+        md["action_type"] = static_cast<int32_t>(m.action_type);
+        md["label_ru"] = String::utf8(diplo_action_type_to_ru(m.action_type));
+        md["value"] = static_cast<double>(m.current_tenths) / 10.0;
+        md["days_left"] = m.days_left;
+        md["total_days"] = m.total_days;
+        md["is_secondary"] = m.is_secondary;
+        if (m.is_secondary && m.source_target_id > 0) {
+            const CountryData *sc = get_country_ptr(m.source_target_id);
+            md["source_name"] = String::utf8(sc ? sc->name.c_str() : "?");
+        }
+        mods_arr.append(md);
+        // Recent modifiers created in last 60 days indicate direction of trend
+        if (total_sim_days - m.created_day <= 60) trend_sum += m.current_tenths;
+    }
+
+    Array ledger_arr;
+    int32_t shown = 0;
+    for (auto it = diplo_action_ledger.rbegin(); it != diplo_action_ledger.rend() && shown < 18; ++it) {
+        if (it->actor_id != viewer_cid && it->target_id != viewer_cid &&
+            it->actor_id != target_cid && it->target_id != target_cid) continue;
+        bool involves_pair = (it->actor_id == viewer_cid && it->target_id == target_cid) ||
+                             (it->actor_id == target_cid && it->target_id == viewer_cid) ||
+                             (it->actor_id == target_cid || it->target_id == target_cid);
+        if (!involves_pair) continue;
+        Dictionary ld;
+        ld["seq_id"] = static_cast<int64_t>(it->seq_id);
+        ld["actor_id"] = it->actor_id;
+        ld["target_id"] = it->target_id;
+        const CountryData *ca = get_country_ptr(it->actor_id);
+        const CountryData *ct = get_country_ptr(it->target_id);
+        ld["actor_name"] = String::utf8(ca ? ca->name.c_str() : "?");
+        ld["target_name"] = String::utf8(ct ? ct->name.c_str() : "?");
+        ld["label_ru"] = String::utf8(diplo_action_type_to_ru(it->action_type));
+        ld["day"] = it->day;
+        ld["magnitude"] = it->magnitude;
+        ledger_arr.append(ld);
+        shown++;
+    }
+
+    bool has_guarantee = false;
+    for (const auto &g : security_guarantees) {
+        if (g.guarantor_id == viewer_cid && g.beneficiary_id == target_cid && g.days_remaining > 0) {
+            has_guarantee = true;
+            break;
+        }
+    }
+
+    out["score"] = total_rel;
+    out["analyzer_delta"] = static_cast<double>(analyzer_t) / 10.0;
+    out["trend"] = (trend_sum > 15) ? String::utf8("растёт") : ((trend_sum < -15) ? String::utf8("падает") : String::utf8("стабильно"));
+    out["trend_val"] = trend_sum;
+    out["has_guarantee"] = has_guarantee;
+    const CountryEcoProfile *et = get_eco_ptr(target_cid);
+    out["target_global_trust"] = et ? et->global_trust : 700;
+    out["target_financial_trust"] = et ? et->financial_trust : 650;
+    out["modifiers"] = mods_arr;
+    out["ledger"] = ledger_arr;
+    return out;
+}
+
+Dictionary PixelWarSim::cmd_substantive_diplomacy(int32_t actor_id, int32_t target_id,
+                                                  const String &action_kind, const Dictionary &params) {
+    Dictionary res;
+    res["ok"] = false;
+    if (actor_id <= 0 || target_id <= 0 || actor_id == target_id) return res;
+    CountryData *ca = get_country_ptr(actor_id);
+    CountryData *ct = get_country_ptr(target_id);
+    CountryEcoProfile *ea = get_eco_ptr(actor_id);
+    CountryEcoProfile *et = get_eco_ptr(target_id);
+    if (!ca || !ct || !ea || !et || !ca->alive || !ct->alive) return res;
+
+    std::string kind = action_kind.utf8().get_data();
+
+    if (kind == "visit") {
+        if (are_at_war(actor_id, target_id)) { res["message"] = String::utf8("Визит невозможен во время войны."); return res; }
+        if (ca->political_power < 20.0 || ea->treasury_cents < 4000LL) {
+            res["message"] = String::utf8("Требуется 20 полит. власти и 40.00 казны на госвизит.");
+            return res;
+        }
+        ca->political_power -= 20.0;
+        ledger_consume_money(actor_id, 4000LL);
+        record_diplomatic_action(actor_id, target_id, DiploActionType::DIPLOMATIC_VISIT, 100, 0);
+        push_event("diplomacy", "Государственный визит: " + ca->name + " — " + ct->name, ct->cap_x, ct->cap_y, actor_id, target_id);
+        res["ok"] = true;
+        res["message"] = String::utf8("Государственный визит проведён.");
+        return res;
+    } else if (kind == "humanitarian_aid") {
+        int64_t money_c = std::clamp<int64_t>(static_cast<int64_t>(params.get("money_cents", 8000LL)), 2000LL, 250000LL);
+        int64_t food_q = std::clamp<int64_t>(static_cast<int64_t>(params.get("food_qty", QTY_SCALE * 25LL)), 0LL, QTY_SCALE * 500LL);
+        uint16_t kf = static_cast<uint16_t>(CommodityId::FOOD);
+        if (ea->treasury_cents < money_c || ea->stock[kf] < food_q) {
+            res["message"] = String::utf8("Недостаточно казны или продовольствия для гуманитарной помощи.");
+            return res;
+        }
+        ledger_transfer_money(actor_id, target_id, money_c);
+        if (food_q > 0) ledger_transfer_commodity(actor_id, target_id, kf, food_q);
+        ct->stability = std::min(100.0, ct->stability + 2.5);
+        int32_t mag = static_cast<int32_t>(std::clamp<int64_t>(60 + money_c / 200LL + food_q / QTY_SCALE, 70LL, 220LL));
+        record_diplomatic_action(actor_id, target_id, DiploActionType::HUMANITARIAN_AID, mag, 0);
+        push_event("diplomacy", "Гуманитарная помощь доставлена: " + ca->name + " -> " + ct->name, ct->cap_x, ct->cap_y, actor_id, target_id);
+        res["ok"] = true;
+        res["message"] = String::utf8("Гуманитарная помощь отправлена.");
+        return res;
+    } else if (kind == "resource_gift") {
+        uint16_t cid_k = static_cast<uint16_t>(std::clamp(static_cast<int32_t>(params.get("commodity_id", static_cast<int32_t>(CommodityId::FUEL))), 1, static_cast<int32_t>(COMMODITY_COUNT) - 1));
+        int64_t qty = std::clamp<int64_t>(static_cast<int64_t>(params.get("qty", QTY_SCALE * 25LL)), QTY_SCALE, QTY_SCALE * 1000LL);
+        if (ea->stock[cid_k] < qty) {
+            res["message"] = String::utf8("Недостаточно выбранного ресурса на складе.");
+            return res;
+        }
+        ledger_transfer_commodity(actor_id, target_id, cid_k, qty);
+        int64_t val = safe_mul_div_i64(qty, world_market.spot_price_cents[cid_k], QTY_SCALE);
+        int32_t mag = static_cast<int32_t>(std::clamp<int64_t>(50 + val / 180LL, 40LL, 220LL));
+        record_diplomatic_action(actor_id, target_id, DiploActionType::RESOURCE_SUPPLY_GIFT, mag, 0);
+        push_event("diplomacy", "Безвозмездная поставка (" + std::string(get_commodity_catalog()[cid_k].name_ru) + "): " + ca->name + " -> " + ct->name,
+                   ct->cap_x, ct->cap_y, actor_id, target_id);
+        res["ok"] = true;
+        res["message"] = String::utf8("Партия ресурсов передана партнёру.");
+        return res;
+    } else if (kind == "security_guarantee") {
+        if (are_at_war(actor_id, target_id)) { res["message"] = String::utf8("Недоступно во время войны."); return res; }
+        if (ca->political_power < 35.0) { res["message"] = String::utf8("Требуется 35 ед. политической власти."); return res; }
+        for (const auto &g : security_guarantees) {
+            if (g.guarantor_id == actor_id && g.beneficiary_id == target_id && g.days_remaining > 0) {
+                res["message"] = String::utf8("Гарантия безопасности уже действует.");
+                return res;
+            }
+        }
+        ca->political_power -= 35.0;
+        security_guarantees.push_back({actor_id, target_id, 365});
+        record_diplomatic_action(actor_id, target_id, DiploActionType::SECURITY_GUARANTEE, 100, 0);
+        push_event("diplomacy", ca->name + " предоставила гарантию безопасности государству " + ct->name, ct->cap_x, ct->cap_y, actor_id, target_id);
+        res["ok"] = true;
+        res["message"] = String::utf8("Гарантия безопасности оформлена на 365 дней.");
+        return res;
+    } else if (kind == "debt_forgive") {
+        int32_t forgave = 0;
+        for (auto &ln : loan_contracts) {
+            if (!ln.is_domestic && ln.lender_id == actor_id && ln.borrower_id == target_id &&
+                (ln.status == LoanStatus::ACTIVE || ln.status == LoanStatus::ARREARS || ln.status == LoanStatus::RESTRUCTURED)) {
+                ln.remaining_principal_cents = 0;
+                ln.accrued_interest_cents = 0;
+                ln.status = LoanStatus::PAID_OFF;
+                forgave++;
+            }
+        }
+        if (forgave == 0) {
+            res["message"] = String::utf8("У выбранного государства нет активных долгов перед вами.");
+            return res;
+        }
+        record_diplomatic_action(actor_id, target_id, DiploActionType::DEBT_FORGIVEN, 150, 0);
+        push_event("diplomacy", ca->name + " списала внешний долг государству " + ct->name, ct->cap_x, ct->cap_y, actor_id, target_id);
+        res["ok"] = true;
+        res["message"] = String::utf8("Внешний долг полностью списан.");
+        return res;
+    }
+    res["message"] = String::utf8("Неизвестное дипломатическое действие.");
+    return res;
+}
+
+// ============================================================================
+// DYNAMIC AID REQUESTS & NON-TELEPORTING EXPEDITIONARY CORPS
+// ============================================================================
+
+int32_t PixelWarSim::cmd_create_aid_request(int32_t requester_id, int32_t recipient_id, int32_t wanted_flags,
+                                            int32_t comm_id, int64_t comm_qty, int64_t money_cents, int32_t divisions) {
+    if (requester_id <= 0 || recipient_id <= 0 || requester_id == recipient_id) return -1;
+    const CountryData *cr = get_country_ptr(requester_id);
+    const CountryData *cp = get_country_ptr(recipient_id);
+    if (!cr || !cp || !cr->alive || !cp->alive || are_at_war(requester_id, recipient_id)) return -1;
+    if (wanted_flags == 0) return -1;
+
+    // Anti-spam: prevent duplicate open requests between the exact same pair
+    for (const auto &ar : aid_requests) {
+        if (ar.status == AidStatus::OPEN && ar.requester_id == requester_id && ar.recipient_id == recipient_id) {
+            return ar.id;
+        }
+    }
+
+    AidRequest req;
+    req.id = next_aid_req_id++;
+    req.requester_id = requester_id;
+    req.recipient_id = recipient_id;
+    req.aggressor_id = !cr->wars_with.empty() ? cr->wars_with[0] : 0;
+
+    double cap_pct = compute_country_capitulation_pct(requester_id);
+    if (cr->cached_capital_core_lost || cap_pct >= 55.0) req.urgency = AidUrgency::CAPITAL_THREAT;
+    else if (cap_pct >= 22.0 || !cr->wars_with.empty()) req.urgency = AidUrgency::URGENT;
+    else req.urgency = AidUrgency::WARNING;
+
+    req.wanted_flags = static_cast<uint32_t>(wanted_flags);
+    req.wanted_commodity_id = static_cast<uint16_t>(std::clamp(comm_id, 1, static_cast<int32_t>(COMMODITY_COUNT) - 1));
+    req.wanted_commodity_qty = std::max<int64_t>(0, comm_qty);
+    req.wanted_money_cents = std::max<int64_t>(0, money_cents);
+    req.wanted_divisions = std::clamp(divisions, 0, 12);
+    req.created_day = total_sim_days;
+    req.expires_day = total_sim_days + ((req.urgency == AidUrgency::CAPITAL_THREAT) ? 14 : 24);
+    req.status = AidStatus::OPEN;
+    if (req.urgency == AidUrgency::CAPITAL_THREAT) req.reason_ru = "Столица под угрозой, фронт прорван";
+    else if (req.aggressor_id > 0) {
+        const CountryData *ag = get_country_ptr(req.aggressor_id);
+        req.reason_ru = "Тяжёлые бои против " + (ag ? ag->name : std::string("агрессора"));
+    } else {
+        req.reason_ru = "Кризис снабжения и экономики";
+    }
+
+    int32_t rid = req.id;
+    aid_requests.push_back(std::move(req));
+    geo_net_version++;
+    geo_net_dirty = true;
+
+    if (recipient_id == human_country_id || requester_id == human_country_id) {
+        push_event("diplomacy",
+                   "Срочный запрос о помощи от " + cr->name + ": " + aid_requests.back().reason_ru,
+                   cr->cap_x, cr->cap_y, requester_id, recipient_id);
+    }
+    return rid;
+}
+
+Dictionary PixelWarSim::cmd_respond_aid_request(int32_t responder_id, int32_t req_id, const Dictionary &resp) {
+    Dictionary out;
+    out["ok"] = false;
+    AidRequest *req_ptr = nullptr;
+    for (auto &ar : aid_requests) {
+        if (ar.id == req_id && ar.status == AidStatus::OPEN && ar.recipient_id == responder_id) {
+            req_ptr = &ar;
+            break;
+        }
+    }
+    if (!req_ptr) {
+        out["message"] = String::utf8("Открытый запрос о помощи не найден.");
+        return out;
+    }
+
+    AidRequest &req = *req_ptr;
+    const int32_t requester_id = req.requester_id;
+    const int32_t aggressor_id = req.aggressor_id;
+    CountryData *cr = get_country_ptr(requester_id);
+    CountryData *cs = get_country_ptr(responder_id);
+    CountryEcoProfile *er = get_eco_ptr(requester_id);
+    CountryEcoProfile *es = get_eco_ptr(responder_id);
+    if (!cr || !cs || !er || !es) return out;
+
+    bool accept = static_cast<bool>(resp.get("accept", true));
+    if (!accept) {
+        req.status = AidStatus::REJECTED;
+        bool is_ally = are_allies(responder_id, requester_id);
+        int32_t pen_mag = is_ally ? (req.urgency == AidUrgency::CAPITAL_THREAT ? 180 : 120) : 25;
+        record_diplomatic_action(responder_id, requester_id, DiploActionType::AID_REFUSED_EXPIRED, pen_mag,
+                                 is_ally ? DCTX_PACT_VIOLATION : 0);
+        // Refusing a desperate ally under capital threat can break the alliance!
+        if (is_ally && req.urgency == AidUrgency::CAPITAL_THREAT && get_relations_internal(responder_id, requester_id) < 10.0) {
+            cmd_diplomacy_action(requester_id, responder_id, "leave_alliance", "");
+            push_event("diplomacy", cr->name + " разорвала союз с " + cs->name + " после отказа в экстренной помощи",
+                       cr->cap_x, cr->cap_y, responder_id, requester_id);
+        }
+        geo_net_version++;
+        geo_net_dirty = true;
+        out["ok"] = true;
+        out["message"] = String::utf8("Запрос о помощи отклонён.");
+        return out;
+    }
+
+    int32_t fulfilled_parts = 0;
+    int32_t troops_sent = 0;
+    std::string troops_note;
+
+    // 1. REAL EXPEDITIONARY TROOPS (STRICTLY NO TELEPORTATION ACROSS FOREIGN SEA!)
+    int32_t want_divs = static_cast<int32_t>(resp.get("divisions", 0));
+    uint8_t ctrl_mode = static_cast<uint8_t>(std::clamp(static_cast<int32_t>(resp.get("control_mode", 1)), 1, 2));
+    PackedInt64Array explicit_uids;
+    if (resp.has("unit_ids")) explicit_uids = resp["unit_ids"];
+
+    if (want_divs > 0 || !explicit_uids.is_empty()) {
+        // Grant mutual military access so expeditionary divisions can physically march onto ally soil!
+        if (!has_military_access(responder_id, requester_id)) {
+            if (std::find(cs->mil_access_with.begin(), cs->mil_access_with.end(), requester_id) == cs->mil_access_with.end()) {
+                cs->mil_access_with.push_back(requester_id);
+                cr->mil_access_with.push_back(responder_id);
+                invalidate_nav_diplomacy();
+            }
+        }
+        std::vector<uint64_t> candidates;
+        if (!explicit_uids.is_empty()) {
+            for (int i = 0; i < explicit_uids.size(); ++i) {
+                uint64_t uid = static_cast<uint64_t>(explicit_uids[i]);
+                if (UnitData *u = units.find_ptr(uid)) {
+                    if (u->country_id == responder_id && u->domain == 0 && u->hp > 25.0f && u->embarked_ship_id == 0 && u->garrison_base_id == 0) {
+                        candidates.push_back(uid);
+                    }
+                }
+            }
+        } else {
+            for (const UnitData &u : units.dense()) {
+                if (static_cast<int32_t>(candidates.size()) >= want_divs) break;
+                if (u.country_id == responder_id && u.domain == 0 && u.hp > 40.0f &&
+                    !u.in_combat && u.embarked_ship_id == 0 && u.garrison_base_id == 0 && u.expeditionary_host_id == 0) {
+                    candidates.push_back(u.id);
+                }
+            }
+        }
+
+        // Find coastal landing fallback if overland path doesn't exist
+        UnitData *free_transport = nullptr;
+        for (UnitData &su : units.dense()) {
+            if (su.country_id == responder_id && su.domain == 2 && su.cached_is_transport &&
+                su.hp > 20.0f && su.cached_cargo_count < 5 && su.naval_mission != static_cast<uint8_t>(NavalMission::LANDING)) {
+                free_transport = &su;
+                break;
+            }
+        }
+        Vector2 coast_dst = find_nearest_coastal_land_cell(requester_id, cr->cap_x, cr->cap_y, 120.0f, false);
+
+        PackedInt64Array naval_embark_ids;
+        for (uint64_t uid : candidates) {
+            UnitData *u = units.find_ptr(uid);
+            if (!u) continue;
+            // Check REAL overland NavGrid path first (strictly no teleport!)
+            LandPathResult lp = compute_land_path_ex(responder_id, u->cached_nav_class, u->x, u->y, cr->cap_x, cr->cap_y, 18000, 0);
+            if (lp.reached_goal && !lp.waypoints.empty()) {
+                u->expeditionary_owner_id = responder_id;
+                u->expeditionary_host_id = requester_id;
+                u->expeditionary_mode = ctrl_mode;
+                if (ctrl_mode == 2) {
+                    // Temporarily placed under defender's operational command (recalled on peace!)
+                    u->country_id = requester_id;
+                }
+                assign_unit_nav_path(*u, lp.waypoints, cr->cap_x, cr->cap_y, cr->cap_x, cr->cap_y);
+                u->combat_state = static_cast<uint8_t>(UnitCombatState::MOVING);
+                u->hold_position = false;
+                troops_sent++;
+            } else if (free_transport && coast_dst.x > 1.0f && naval_embark_ids.size() < 5) {
+                // Physical amphibious sealift via Stage 2 transport_ship (NO teleport!)
+                u->expeditionary_owner_id = responder_id;
+                u->expeditionary_host_id = requester_id;
+                u->expeditionary_mode = ctrl_mode;
+                naval_embark_ids.append(static_cast<int64_t>(uid));
+                troops_sent++;
+            } else {
+                troops_note = "Нет сухопутного маршрута и свободного БДК для переброски части дивизий.";
+            }
+        }
+        if (!naval_embark_ids.is_empty() && free_transport) {
+            cmd_embark_units(responder_id, naval_embark_ids, static_cast<int64_t>(free_transport->id));
+            cmd_disembark_ship(responder_id, static_cast<int64_t>(free_transport->id), coast_dst.x, coast_dst.y);
+        }
+        if (troops_sent > 0) {
+            fulfilled_parts++;
+            record_diplomatic_action(responder_id, requester_id, DiploActionType::EXPEDITIONARY_SENT, 100 + troops_sent * 25, DCTX_DEFENSIVE);
+        }
+    }
+
+    // 2. ARMS / RESOURCES TRANSFER (STRICT CONSERVATION!)
+    int32_t send_comm_id = static_cast<int32_t>(resp.get("commodity_id", static_cast<int32_t>(req.wanted_commodity_id)));
+    int64_t send_comm_qty = static_cast<int64_t>(resp.get("commodity_qty", 0));
+    if (send_comm_qty > 0 && send_comm_id > 0 && send_comm_id < static_cast<int32_t>(COMMODITY_COUNT)) {
+        uint16_t k = static_cast<uint16_t>(send_comm_id);
+        int64_t actual = std::min(send_comm_qty, es->stock[k]);
+        if (actual > 0) {
+            ledger_transfer_commodity(responder_id, requester_id, k, actual);
+            fulfilled_parts++;
+            record_diplomatic_action(responder_id, requester_id, DiploActionType::RESOURCE_SUPPLY_GIFT, 110, DCTX_DEFENSIVE);
+        }
+    }
+    int64_t send_arms_qty = static_cast<int64_t>(resp.get("arms_qty", 0));
+    if (send_arms_qty > 0) {
+        uint16_t ka = static_cast<uint16_t>(CommodityId::ARMS_CRATE);
+        int64_t actual = std::min(send_arms_qty, es->stock[ka]);
+        if (actual > 0) {
+            ledger_transfer_commodity(responder_id, requester_id, ka, actual);
+            fulfilled_parts++;
+        }
+    }
+
+    // 3. MONEY GRANT OR EMERGENCY LEND-LEASE LOAN (STRICT CONSERVATION!)
+    int64_t send_money = static_cast<int64_t>(resp.get("money_cents", 0));
+    bool as_loan = static_cast<bool>(resp.get("as_loan", false));
+    if (send_money > 0 && es->treasury_cents >= send_money) {
+        if (as_loan) {
+            Dictionary ld;
+            ld["lender_id"] = responder_id;
+            ld["borrower_id"] = requester_id;
+            ld["principal_cents"] = send_money;
+            ld["rate_bps"] = 250;
+            ld["term_days"] = 365;
+            ld["is_lend_lease"] = true;
+            ld["defer_ai_reply"] = true;
+            int32_t lid = cmd_propose_external_loan(responder_id, ld);
+            if (lid > 0) {
+                Dictionary lres = cmd_respond_external_loan(requester_id, lid, true);
+                if (static_cast<bool>(lres.get("ok", false))) fulfilled_parts++;
+            }
+        } else {
+            if (ledger_transfer_money(responder_id, requester_id, send_money)) fulfilled_parts++;
+        }
+    }
+
+    // 4. SANCTIONS OR MILITARY INTERVENTION AGAINST AGGRESSOR
+    bool impose_sanc = static_cast<bool>(resp.get("impose_sanctions", false));
+    bool join_war = static_cast<bool>(resp.get("join_war", false));
+    if (impose_sanc && aggressor_id > 0 && aggressor_id != responder_id) {
+        cmd_impose_sanctions(responder_id, aggressor_id, SANC_FREEZE_ASSETS | SANC_EMBARGO_TECH | SANC_EMBARGO_STRATEGIC, false, false);
+        fulfilled_parts++;
+    }
+    if (join_war && aggressor_id > 0 && aggressor_id != responder_id && !are_at_war(responder_id, aggressor_id)) {
+        declare_war_internal(responder_id, aggressor_id, false, "conquest", "Вмешательство по запросу о помощи", "Оборона");
+        fulfilled_parts++;
+    }
+
+    if (fulfilled_parts <= 0) {
+        out["message"] = String::utf8(troops_note.empty() ? "Не удалось выполнить ни один пункт пакета помощи (проверьте ресурсы/маршрут)." : troops_note.c_str());
+        return out;
+    }
+
+    bool full = (fulfilled_parts >= 2) || (troops_sent >= req.wanted_divisions && send_money >= req.wanted_money_cents);
+    req.status = full ? AidStatus::ACCEPTED_FULL : AidStatus::ACCEPTED_PARTIAL;
+    record_diplomatic_action(responder_id, requester_id,
+                             full ? DiploActionType::AID_ACCEPTED_FULL : DiploActionType::AID_ACCEPTED_PARTIAL,
+                             full ? 120 : 90, DCTX_DEFENSIVE);
+
+    push_event("diplomacy",
+               cs->name + " направила помощь государству " + cr->name +
+               (troops_sent > 0 ? (" (экспедиц. див.: " + std::to_string(troops_sent) + ")") : ""),
+               cr->cap_x, cr->cap_y, responder_id, requester_id);
+    geo_net_version++;
+    geo_net_dirty = true;
+    out["ok"] = true;
+    out["troops_sent"] = troops_sent;
+    out["troops_note"] = String::utf8(troops_note.c_str());
+    out["fulfilled_parts"] = fulfilled_parts;
+    out["message"] = String::utf8("Пакет помощи отправлен.");
+    return out;
+}
+
+int32_t PixelWarSim::cmd_recall_expeditionary(int32_t owner_id, int32_t host_id) {
+    int32_t recalled = 0;
+    const CountryData *co = get_country_ptr(owner_id);
+    if (!co) return 0;
+    for (UnitData &u : units.dense()) {
+        if (u.hp <= 0.0f) continue;
+        if (u.expeditionary_owner_id == owner_id && (host_id <= 0 || u.expeditionary_host_id == host_id)) {
+            u.country_id = owner_id;
+            u.expeditionary_owner_id = 0;
+            u.expeditionary_host_id = 0;
+            u.expeditionary_mode = 0;
+            u.lasso_order_id = 0;
+            // March home cleanly via NavGrid (NO teleport!)
+            LandPathResult lp = compute_land_path_ex(owner_id, u.cached_nav_class, u.x, u.y, co->cap_x, co->cap_y, 12000, 0);
+            if (!lp.waypoints.empty()) {
+                assign_unit_nav_path(u, lp.waypoints, co->cap_x, co->cap_y, co->cap_x, co->cap_y);
+            }
+            recalled++;
+        }
+    }
+    if (recalled > 0) {
+        geo_net_version++;
+        geo_net_dirty = true;
+    }
+    return recalled;
+}
+
+void PixelWarSim::recall_expeditionary_for_war_end(int32_t a, int32_t b) {
+    for (UnitData &u : units.dense()) {
+        if (u.hp <= 0.0f || u.expeditionary_owner_id <= 0) continue;
+        if (u.expeditionary_host_id == a || u.expeditionary_host_id == b) {
+            int32_t home_cid = u.expeditionary_owner_id;
+            u.country_id = home_cid;
+            u.expeditionary_owner_id = 0;
+            u.expeditionary_host_id = 0;
+            u.expeditionary_mode = 0;
+            u.lasso_order_id = 0;
+        }
+    }
+}
+
+void PixelWarSim::evaluate_ai_aid_requests_and_offers(int32_t cid) {
+    CountryData *cp = get_country_ptr(cid);
+    CountryEcoProfile *ep = get_eco_ptr(cid);
+    if (!cp || !ep || !cp->alive) return;
+
+    // 1. Outgoing crisis AidRequest generation when AI is losing war or suffering acute crisis
+    if (!cp->wars_with.empty() && total_sim_days - ep->ai_last_aid_req_day >= 22) {
+        double cap_pct = compute_country_capitulation_pct(cid);
+        bool acute_crisis = (cap_pct >= 16.0) || cp->cached_capital_core_lost ||
+                            (ep->treasury_cents < 8000LL) ||
+                            (ep->stock[static_cast<size_t>(CommodityId::FUEL)] < QTY_SCALE * 10LL);
+        if (acute_crisis) {
+            // Find best ally or friendly power (including human player!) to ask for help
+            int32_t best_friend = 0;
+            double best_score = 18.0;
+            for (const CountryData *oc : countries_dense) {
+                if (!oc || !oc->alive || oc->id == cid || are_at_war(cid, oc->id)) continue;
+                double sc = get_relations_internal(cid, oc->id);
+                if (are_allies(cid, oc->id)) sc += 60.0;
+                if (oc->id == human_country_id && sc >= 20.0) sc += 25.0;
+                if (sc > best_score && oc->gdp_billions >= cp->gdp_billions * 0.35) {
+                    best_score = sc;
+                    best_friend = oc->id;
+                }
+            }
+            if (best_friend > 0) {
+                int32_t flags = AID_FLAG_MONEY | AID_FLAG_RESOURCES | AID_FLAG_ARMS;
+                if (cap_pct >= 25.0 || cp->cached_capital_core_lost) flags |= AID_FLAG_TROOPS | AID_FLAG_SANCTIONS;
+                cmd_create_aid_request(cid, best_friend, flags,
+                                       static_cast<int32_t>(CommodityId::FUEL), QTY_SCALE * 35LL, 15000LL, 2);
+                ep->ai_last_aid_req_day = total_sim_days;
+            }
+        }
+    }
+
+    // 2. Evaluate incoming open AidRequests addressed to this AI country
+    for (size_t i = 0; i < aid_requests.size(); ++i) {
+        if (aid_requests[i].status != AidStatus::OPEN || aid_requests[i].recipient_id != cid) continue;
+        if (total_sim_days - aid_requests[i].created_day < 1) continue;
+        const AidRequest ar = aid_requests[i];
+        double rel = get_relations_internal(cid, ar.requester_id);
+        bool ally = are_allies(cid, ar.requester_id);
+        Dictionary resp;
+        if (rel >= (ally ? -10.0 : 25.0) && ep->treasury_cents >= 15000LL) {
+            resp["accept"] = true;
+            if ((ar.wanted_flags & AID_FLAG_MONEY) && ep->treasury_cents >= ar.wanted_money_cents * 2LL) {
+                resp["money_cents"] = std::min<int64_t>(ar.wanted_money_cents, ep->treasury_cents / 5LL);
+                resp["as_loan"] = !ally;
+            }
+            if ((ar.wanted_flags & AID_FLAG_RESOURCES) && ar.wanted_commodity_qty > 0 &&
+                ep->stock[ar.wanted_commodity_id] >= ar.wanted_commodity_qty * 2LL) {
+                resp["commodity_id"] = static_cast<int32_t>(ar.wanted_commodity_id);
+                resp["commodity_qty"] = ar.wanted_commodity_qty / 2LL;
+            }
+            if ((ar.wanted_flags & AID_FLAG_TROOPS) && ally && cp->wars_with.empty() && cp->cached_unit_count >= 5) {
+                resp["divisions"] = std::min(2, ar.wanted_divisions);
+                resp["control_mode"] = 1;
+            }
+            if ((ar.wanted_flags & AID_FLAG_SANCTIONS) && ar.aggressor_id > 0 && rel >= 35.0) {
+                resp["impose_sanctions"] = true;
+            }
+            cmd_respond_aid_request(cid, ar.id, resp);
+        } else if (total_sim_days - ar.created_day >= 4) {
+            resp["accept"] = false;
+            cmd_respond_aid_request(cid, ar.id, resp);
+        }
+    }
+}
+
+void PixelWarSim::step_diplomacy_and_aid_daily() {
+    if (!geo_economy_initialized) return;
+
+    // 1. Decay relation modifiers linearly & prune expired ones
+    for (auto it = relation_modifiers.begin(); it != relation_modifiers.end();) {
+        if (it->days_left > 0) it->days_left--;
+        if (it->days_left <= 0) {
+            it = relation_modifiers.erase(it);
+        } else {
+            it->current_tenths = static_cast<int32_t>(
+                (static_cast<int64_t>(it->initial_tenths) * static_cast<int64_t>(it->days_left)) /
+                static_cast<int64_t>(std::max(1, it->total_days)));
+            if (it->current_tenths == 0) it = relation_modifiers.erase(it);
+            else ++it;
+        }
+    }
+
+    // 2. Security guarantees countdown
+    for (auto it = security_guarantees.begin(); it != security_guarantees.end();) {
+        it->days_remaining--;
+        if (it->days_remaining <= 0) it = security_guarantees.erase(it);
+        else ++it;
+    }
+
+    // 3. Expire ignored AidRequests (applies trust penalty for allies!)
+    for (auto &ar : aid_requests) {
+        if (ar.status == AidStatus::OPEN && total_sim_days >= ar.expires_day) {
+            ar.status = AidStatus::EXPIRED;
+            bool ally = are_allies(ar.recipient_id, ar.requester_id);
+            record_diplomatic_action(ar.recipient_id, ar.requester_id, DiploActionType::AID_REFUSED_EXPIRED,
+                                     ally ? 130 : 20, ally ? DCTX_PACT_VIOLATION : 0);
+        }
+    }
+}
+
+Dictionary PixelWarSim::get_aid_requests_snapshot(int32_t country_id) const {
+    Dictionary out;
+    Array inc, outg, exp_sent, exp_host;
+    for (const auto &ar : aid_requests) {
+        if (ar.status != AidStatus::OPEN) continue;
+        if (ar.recipient_id != country_id && ar.requester_id != country_id) continue;
+        Dictionary d;
+        d["id"] = ar.id;
+        d["requester_id"] = ar.requester_id;
+        d["recipient_id"] = ar.recipient_id;
+        d["aggressor_id"] = ar.aggressor_id;
+        const CountryData *cr = get_country_ptr(ar.requester_id);
+        const CountryData *cp = get_country_ptr(ar.recipient_id);
+        const CountryData *ca = get_country_ptr(ar.aggressor_id);
+        d["requester_name"] = String::utf8(cr ? cr->name.c_str() : "?");
+        d["recipient_name"] = String::utf8(cp ? cp->name.c_str() : "?");
+        d["aggressor_name"] = String::utf8(ca ? ca->name.c_str() : "");
+        d["urgency"] = static_cast<int32_t>(ar.urgency);
+        d["wanted_flags"] = static_cast<int32_t>(ar.wanted_flags);
+        d["wanted_commodity_id"] = static_cast<int32_t>(ar.wanted_commodity_id);
+        d["wanted_commodity_name"] = String::utf8(get_commodity_catalog()[ar.wanted_commodity_id].name_ru);
+        d["wanted_commodity_qty"] = ar.wanted_commodity_qty;
+        d["wanted_money_cents"] = ar.wanted_money_cents;
+        d["wanted_divisions"] = ar.wanted_divisions;
+        d["days_left"] = std::max(0, ar.expires_day - total_sim_days);
+        d["reason_ru"] = String::utf8(ar.reason_ru.c_str());
+        if (ar.recipient_id == country_id) inc.append(d);
+        else outg.append(d);
+    }
+    for (const UnitData &u : units.dense()) {
+        if (u.hp <= 0.0f || u.expeditionary_owner_id <= 0) continue;
+        if (u.expeditionary_owner_id == country_id || u.expeditionary_host_id == country_id) {
+            Dictionary ud;
+            ud["unit_id"] = static_cast<int64_t>(u.id);
+            ud["model_name"] = String::utf8(u.model_name.c_str());
+            ud["owner_id"] = u.expeditionary_owner_id;
+            ud["host_id"] = u.expeditionary_host_id;
+            ud["mode"] = static_cast<int32_t>(u.expeditionary_mode);
+            if (u.expeditionary_owner_id == country_id) exp_sent.append(ud);
+            else exp_host.append(ud);
+        }
+    }
+    out["incoming"] = inc;
+    out["outgoing"] = outg;
+    out["expeditionary_sent"] = exp_sent;
+    out["expeditionary_hosted"] = exp_host;
+    return out;
+}
+
+Dictionary PixelWarSim::cmd_sign_peace_treaty_ex(int32_t actor_id, int32_t target_id,
+                                                 const String &treaty_type, const Dictionary &clauses) {
+    Dictionary res = cmd_sign_peace_treaty(actor_id, target_id, treaty_type);
+    if (!static_cast<bool>(res.get("ok", false))) return res;
+
+    // Apply extended economic & financial clauses from PeaceTreatyDialog!
+    if (static_cast<bool>(clauses.get("unfreeze_assets", false))) {
+        for (size_t i = 0; i < frozen_assets.size(); ++i) {
+            const FrozenAsset &fa = frozen_assets[i];
+            if ((fa.owner_id == target_id && fa.custodian_id == actor_id) ||
+                (fa.owner_id == actor_id && fa.custodian_id == target_id)) {
+                if (fa.status == FrozenAssetStatus::FROZEN || fa.status == FrozenAssetStatus::YIELD_REDIRECT) {
+                    cmd_manage_frozen_asset(fa.custodian_id, fa.id, 3, 0, 0);
+                }
+            }
+        }
+    }
+    if (static_cast<bool>(clauses.get("lift_sanctions", false))) {
+        cmd_lift_sanctions(actor_id, target_id);
+        cmd_lift_sanctions(target_id, actor_id);
+    }
+    if (static_cast<bool>(clauses.get("forgive_debts", false))) {
+        cmd_substantive_diplomacy(actor_id, target_id, "debt_forgive", Dictionary());
+    } else if (static_cast<bool>(clauses.get("restructure_debts", false))) {
+        for (const auto &ln : loan_contracts) {
+            if (!ln.is_domestic &&
+                ((ln.lender_id == actor_id && ln.borrower_id == target_id) ||
+                 (ln.lender_id == target_id && ln.borrower_id == actor_id))) {
+                cmd_restructure_loan(ln.lender_id, ln.id, 180, 300, 15);
+            }
+        }
+    }
+    int64_t extra_rep = static_cast<int64_t>(clauses.get("reparations_extra_cents", 0));
+    if (extra_rep > 0) {
+        if (CountryEcoProfile *et = get_eco_ptr(target_id)) {
+            int64_t pay = std::min(et->treasury_cents / 2LL, extra_rep);
+            if (pay > 0) ledger_transfer_money(target_id, actor_id, pay);
+        }
+    }
+    int32_t trade_comm = static_cast<int32_t>(clauses.get("trade_pact_commodity", 0));
+    if (trade_comm > 0 && trade_comm < static_cast<int32_t>(COMMODITY_COUNT)) {
+        Dictionary td;
+        td["target_id"] = target_id;
+        td["actor_is_seller"] = false;
+        td["commodity_id"] = trade_comm;
+        td["qty"] = QTY_SCALE * 15LL;
+        td["unit_price_cents"] = (world_market.spot_price_cents[static_cast<size_t>(trade_comm)] * 85LL) / 100LL;
+        td["duration_days"] = 180;
+        td["defer_ai_reply"] = true;
+        int32_t oid = cmd_propose_trade_offer(actor_id, td);
+        if (oid > 0) cmd_respond_trade_offer(target_id, oid, true);
+    }
+
+    recall_expeditionary_for_war_end(actor_id, target_id);
+    record_diplomatic_action(actor_id, target_id, DiploActionType::PEACE_SIGNED, 100, 0);
+    geo_net_version++;
+    geo_net_dirty = true;
+    return res;
+}
+
+// ============================================================================
+// DETERMINISTIC STATE HASH (FOR SP/MP ENet PARITY VERIFICATION)
+// ============================================================================
+
+int64_t PixelWarSim::compute_state_hash() const {
+    uint64_t h = 14695981039346656037ULL;
+    h = fnv1a_mix(h, sim_tick);
+    h = fnv1a_mix(h, static_cast<uint64_t>(total_sim_days));
+    for (const CountryEcoProfile &e : country_eco) {
+        if (!e.active) continue;
+        h = fnv1a_mix(h, static_cast<uint64_t>(e.country_id));
+        h = fnv1a_mix(h, static_cast<uint64_t>(e.treasury_cents));
+        h = fnv1a_mix(h, static_cast<uint64_t>(e.domestic_credit_pool_cents));
+        h = fnv1a_mix(h, static_cast<uint64_t>(e.domestic_debt_cents));
+        h = fnv1a_mix(h, static_cast<uint64_t>(e.credit_rating));
+        h = fnv1a_mix(h, static_cast<uint64_t>(e.financial_trust));
+        h = fnv1a_mix(h, static_cast<uint64_t>(e.global_trust));
+        for (uint16_t k : get_strategic_core_commodity_ids()) {
+            h = fnv1a_mix(h, static_cast<uint64_t>(e.stock[k]));
+        }
+    }
+    h = fnv1a_mix(h, static_cast<uint64_t>(trade_contracts.size()));
+    for (const auto &tc : trade_contracts) {
+        if (!tc.active) continue;
+        h = fnv1a_mix(h, static_cast<uint64_t>(tc.id));
+        h = fnv1a_mix(h, static_cast<uint64_t>(tc.total_delivered_qty));
+        h = fnv1a_mix(h, static_cast<uint64_t>(tc.total_paid_cents));
+    }
+    h = fnv1a_mix(h, static_cast<uint64_t>(loan_contracts.size()));
+    for (const auto &ln : loan_contracts) {
+        h = fnv1a_mix(h, static_cast<uint64_t>(ln.id));
+        h = fnv1a_mix(h, static_cast<uint64_t>(ln.remaining_principal_cents));
+        h = fnv1a_mix(h, static_cast<uint64_t>(ln.status));
+    }
+    h = fnv1a_mix(h, static_cast<uint64_t>(frozen_assets.size()));
+    for (const auto &fa : frozen_assets) {
+        h = fnv1a_mix(h, static_cast<uint64_t>(fa.id));
+        h = fnv1a_mix(h, static_cast<uint64_t>(fa.principal_amount));
+        h = fnv1a_mix(h, static_cast<uint64_t>(fa.status));
+    }
+    h = fnv1a_mix(h, static_cast<uint64_t>(economic_funds.size()));
+    for (const auto &fn : economic_funds) {
+        h = fnv1a_mix(h, static_cast<uint64_t>(fn.id));
+        h = fnv1a_mix(h, static_cast<uint64_t>(fn.cash_cents));
+        h = fnv1a_mix(h, static_cast<uint64_t>(fn.gold_qty));
+    }
+    h = fnv1a_mix(h, static_cast<uint64_t>(diplo_action_ledger.size()));
+    for (const auto &rec : diplo_action_ledger) {
+        h = fnv1a_mix(h, rec.seq_id);
+        h = fnv1a_mix(h, static_cast<uint64_t>(rec.action_type));
+    }
+    h = fnv1a_mix(h, static_cast<uint64_t>(aid_requests.size()));
+    for (const auto &ar : aid_requests) {
+        h = fnv1a_mix(h, static_cast<uint64_t>(ar.id));
+        h = fnv1a_mix(h, static_cast<uint64_t>(ar.status));
+    }
+    return static_cast<int64_t>(h);
+}
+
+// ============================================================================
+// .pwsave v10 BINARY SERIALIZATION & COMPACT ENet DELTA SYNC
+// ============================================================================
+
+void PixelWarSim::serialize_geo_economy_v10(std::vector<uint8_t> &out_buf) const {
+    GeoBinW w{out_buf};
+    w.pod(geo_economy_initialized);
+    w.pod(total_sim_days);
+    w.pod(next_trade_offer_id);
+    w.pod(next_trade_contract_id);
+    w.pod(next_customs_union_id);
+    w.pod(next_loan_id);
+    w.pod(next_deposit_id);
+    w.pod(next_frozen_id);
+    w.pod(next_fund_id);
+    w.pod(next_fund_prop_id);
+    w.pod(next_sanction_id);
+    w.pod(next_aid_req_id);
+    w.pod(next_action_seq_id);
+
+    // Ledger audit totals
+    w.pod(ledger_audit.initial_money_cents);
+    w.pod(ledger_audit.total_money_created_cents);
+    w.pod(ledger_audit.total_money_destroyed_cents);
+    w.bytes(ledger_audit.initial_comm.data(), sizeof(int64_t) * COMMODITY_COUNT);
+    w.bytes(ledger_audit.total_comm_created.data(), sizeof(int64_t) * COMMODITY_COUNT);
+    w.bytes(ledger_audit.total_comm_destroyed.data(), sizeof(int64_t) * COMMODITY_COUNT);
+
+    // World market
+    w.bytes(world_market.spot_price_cents.data(), sizeof(int64_t) * COMMODITY_COUNT);
+    w.bytes(world_market.prev_price_cents.data(), sizeof(int64_t) * COMMODITY_COUNT);
+    w.bytes(world_market.global_supply.data(), sizeof(int64_t) * COMMODITY_COUNT);
+    w.bytes(world_market.global_demand.data(), sizeof(int64_t) * COMMODITY_COUNT);
+    w.bytes(world_market.global_reserves.data(), sizeof(int64_t) * COMMODITY_COUNT);
+
+    // Active CountryEcoProfiles
+    uint32_t ecnt = 0;
+    for (const auto &e : country_eco) if (e.active) ecnt++;
+    w.pod(ecnt);
+    for (const auto &e : country_eco) {
+        if (!e.active) continue;
+        w.pod(e.country_id);
+        w.pod(e.treasury_cents);
+        w.pod(e.domestic_credit_pool_cents);
+        w.pod(e.domestic_debt_cents);
+        w.pod(e.escrow_cash_cents);
+        w.pod(e.daily_tax_cents);
+        w.pod(e.daily_trade_net_cents);
+        w.pod(e.daily_budget_spend_cents);
+        w.pod(e.daily_debt_service_cents);
+        w.pod(e.daily_net_cents);
+        w.pod(e.tax_rate_pct);
+        w.pod(e.mil_budget_pct);
+        w.pod(e.social_budget_pct);
+        w.pod(e.infra_rd_budget_pct);
+        w.pod(e.subsidy_pct);
+        w.pod(e.inflation_bps);
+        w.pod(e.credit_rating);
+        w.pod(e.financial_trust);
+        w.pod(e.global_trust);
+        w.pod(e.domestic_rate_bps);
+        w.pod(e.default_count);
+        w.pod(e.default_cooldown_days);
+        w.pod(e.is_financial_hub);
+        w.pod(e.clearing_network_id);
+        w.pod(e.customs_union_id);
+        w.pod(e.base_tariff_bps);
+        w.pod(e.transit_fee_bps);
+        w.pod(e.pipeline_level);
+        w.pod(e.auto_import_deficit);
+        w.pod(e.storage_cap);
+        w.bytes(e.stock.data(), sizeof(int64_t) * COMMODITY_COUNT);
+        w.bytes(e.escrow_comm.data(), sizeof(int64_t) * COMMODITY_COUNT);
+        w.bytes(e.deposit_richness.data(), sizeof(int32_t) * COMMODITY_COUNT);
+        w.bytes(e.export_ban.data(), COMMODITY_COUNT);
+        w.bytes(e.deficit_flags.data(), COMMODITY_COUNT);
+        uint32_t ptn = static_cast<uint32_t>(e.partner_tariffs.size());
+        w.pod(ptn);
+        for (const auto &kv : e.partner_tariffs) { w.pod(kv.first); w.pod(kv.second); }
+        w.i32_vec(e.transit_closed_for);
+    }
+
+    // Trade offers & contracts
+    w.pod(static_cast<uint32_t>(trade_offers.size()));
+    for (const auto &of : trade_offers) {
+        w.pod(of.id); w.pod(of.proposer_id); w.pod(of.target_id); w.pod(of.seller_id); w.pod(of.buyer_id);
+        w.pod(of.last_editor_id); w.pod(of.round); w.pod(of.kind); w.pod(of.commodity_id); w.pod(of.qty_per_day);
+        w.pod(of.is_one_shot); w.pod(of.barter_commodity_id); w.pod(of.barter_qty); w.str(of.arms_unit_type);
+        w.pod(of.arms_unit_count); w.pod(of.unit_price_cents); w.pod(of.duration_days); w.pod(of.pay_mode);
+        w.pod(of.clearing_network_id); w.pod(of.incoterm); w.pod(of.parallel_broker_id); w.pod(of.status);
+        w.pod(of.created_day); w.pod(of.expires_day);
+    }
+    w.pod(static_cast<uint32_t>(trade_contracts.size()));
+    for (const auto &tc : trade_contracts) {
+        w.pod(tc.id); w.pod(tc.seller_id); w.pod(tc.buyer_id); w.pod(tc.kind); w.pod(tc.commodity_id);
+        w.pod(tc.qty_per_day); w.pod(tc.barter_commodity_id); w.pod(tc.barter_qty); w.pod(tc.unit_price_cents);
+        w.pod(tc.days_remaining); w.pod(tc.pay_mode); w.pod(tc.clearing_network_id); w.pod(tc.incoterm);
+        w.pod(tc.parallel_broker_id); w.pod(tc.route_mode); w.pod(tc.maritime_route_id);
+        w.i32_vec(tc.transit_countries);
+        w.pod(static_cast<uint32_t>(tc.corridor_waypoints.size()));
+        for (const Vector2 &v : tc.corridor_waypoints) { w.pod(v.x); w.pod(v.y); }
+        w.pod(tc.cargo_in_transit_qty); w.pod(tc.prepaid_escrow_cents);
+        w.pod(tc.active); w.pod(tc.paused_blocked); w.str(tc.block_reason);
+        w.pod(tc.total_delivered_qty); w.pod(tc.total_paid_cents); w.pod(tc.gray_detection_heat);
+    }
+
+    // Customs unions
+    w.pod(static_cast<uint32_t>(customs_unions.size()));
+    for (const auto &cu : customs_unions) {
+        w.pod(cu.id); w.str(cu.name); w.pod(cu.leader_id); w.pod(cu.external_tariff_bps); w.i32_vec(cu.members);
+    }
+
+    // Loans, Foreign Deposits, Frozen Assets, Funds, Sanctions
+    w.pod(static_cast<uint32_t>(loan_contracts.size()));
+    for (const auto &ln : loan_contracts) w.pod(ln);
+    w.pod(static_cast<uint32_t>(foreign_deposits.size()));
+    for (const auto &d : foreign_deposits) w.pod(d);
+    w.pod(static_cast<uint32_t>(frozen_assets.size()));
+    for (const auto &fa : frozen_assets) {
+        w.pod(fa.id); w.pod(fa.owner_id); w.pod(fa.custodian_id); w.pod(fa.asset_kind);
+        w.pod(fa.principal_amount); w.pod(fa.accrued_yield_cents); w.pod(fa.origin_fund_id);
+        w.pod(fa.yield_beneficiary_cid); w.pod(fa.yield_target_fund_id); w.pod(fa.status);
+        w.pod(fa.frozen_day); w.str(fa.reason);
+    }
+    w.pod(static_cast<uint32_t>(economic_funds.size()));
+    for (const auto &fn : economic_funds) {
+        w.pod(fn.id); w.str(fn.name); w.pod(fn.kind); w.pod(fn.owner_id); w.pod(fn.alliance_id);
+        w.pod(fn.strategy); w.pod(fn.custodian_hub_id); w.pod(fn.cash_cents); w.pod(fn.gold_qty);
+        w.pod(fn.auto_contrib_bps); w.pod(fn.voting_mode);
+        w.pod(static_cast<uint32_t>(fn.members.size()));
+        for (const auto &ms : fn.members) w.pod(ms);
+        w.pod(static_cast<uint32_t>(fn.proposals.size()));
+        for (const auto &pr : fn.proposals) {
+            w.pod(pr.id); w.pod(pr.proposer_id); w.pod(pr.recipient_id); w.pod(pr.tranche_kind);
+            w.pod(pr.amount_cents); w.pod(pr.created_day); w.pod(pr.expires_day);
+            w.i32_vec(pr.votes_for); w.i32_vec(pr.votes_against); w.pod(pr.executed); w.pod(pr.rejected);
+        }
+    }
+    w.pod(static_cast<uint32_t>(sanction_packages.size()));
+    for (const auto &sp : sanction_packages) w.pod(sp);
+
+    // Diplomatic Ledger, Relation Modifiers, Aid Requests, Security Guarantees
+    w.pod(static_cast<uint32_t>(diplo_action_ledger.size()));
+    for (const auto &rec : diplo_action_ledger) w.pod(rec);
+    w.pod(static_cast<uint32_t>(relation_modifiers.size()));
+    for (const auto &m : relation_modifiers) w.pod(m);
+    w.pod(static_cast<uint32_t>(aid_requests.size()));
+    for (const auto &ar : aid_requests) {
+        w.pod(ar.id); w.pod(ar.requester_id); w.pod(ar.recipient_id); w.pod(ar.aggressor_id);
+        w.pod(ar.urgency); w.pod(ar.wanted_flags); w.pod(ar.wanted_commodity_id);
+        w.pod(ar.wanted_commodity_qty); w.pod(ar.wanted_money_cents); w.pod(ar.wanted_divisions);
+        w.pod(ar.created_day); w.pod(ar.expires_day); w.pod(ar.status); w.str(ar.reason_ru);
+    }
+    w.pod(static_cast<uint32_t>(security_guarantees.size()));
+    for (const auto &g : security_guarantees) w.pod(g);
+
+    // Unit expeditionary flags
+    w.pod(static_cast<uint32_t>(units.size()));
+    for (const UnitData &u : units.dense()) {
+        w.pod(u.id);
+        w.pod(u.expeditionary_owner_id);
+        w.pod(u.expeditionary_host_id);
+        w.pod(u.expeditionary_mode);
+        w.pod(u.surrogate_built);
+    }
+}
+
+bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, size_t &pos) {
+    GeoBinR r{data, size, pos, true};
+    geo_economy_initialized = r.pod<bool>();
+    total_sim_days = r.pod<int32_t>();
+    next_trade_offer_id = r.pod<int32_t>();
+    next_trade_contract_id = r.pod<int32_t>();
+    next_customs_union_id = r.pod<int32_t>();
+    next_loan_id = r.pod<int32_t>();
+    next_deposit_id = r.pod<int32_t>();
+    next_frozen_id = r.pod<int32_t>();
+    next_fund_id = r.pod<int32_t>();
+    next_fund_prop_id = r.pod<int32_t>();
+    next_sanction_id = r.pod<int32_t>();
+    next_aid_req_id = r.pod<int32_t>();
+    next_action_seq_id = r.pod<uint64_t>();
+
+    ledger_audit.reset();
+    ledger_audit.initial_money_cents = r.pod<int64_t>();
+    ledger_audit.total_money_created_cents = r.pod<int64_t>();
+    ledger_audit.total_money_destroyed_cents = r.pod<int64_t>();
+    r.bytes(ledger_audit.initial_comm.data(), sizeof(int64_t) * COMMODITY_COUNT);
+    r.bytes(ledger_audit.total_comm_created.data(), sizeof(int64_t) * COMMODITY_COUNT);
+    r.bytes(ledger_audit.total_comm_destroyed.data(), sizeof(int64_t) * COMMODITY_COUNT);
+
+    r.bytes(world_market.spot_price_cents.data(), sizeof(int64_t) * COMMODITY_COUNT);
+    r.bytes(world_market.prev_price_cents.data(), sizeof(int64_t) * COMMODITY_COUNT);
+    r.bytes(world_market.global_supply.data(), sizeof(int64_t) * COMMODITY_COUNT);
+    r.bytes(world_market.global_demand.data(), sizeof(int64_t) * COMMODITY_COUNT);
+    r.bytes(world_market.global_reserves.data(), sizeof(int64_t) * COMMODITY_COUNT);
+
+    const size_t csz = std::max<size_t>(1, country_by_id.size());
+    country_eco.assign(csz, CountryEcoProfile{});
+    uint32_t ecnt = r.pod<uint32_t>();
+    for (uint32_t i = 0; i < ecnt && r.ok; ++i) {
+        int32_t cid = r.pod<int32_t>();
+        CountryEcoProfile e;
+        e.country_id = cid;
+        e.active = true;
+        e.treasury_cents = r.pod<int64_t>();
+        e.domestic_credit_pool_cents = r.pod<int64_t>();
+        e.domestic_debt_cents = r.pod<int64_t>();
+        e.escrow_cash_cents = r.pod<int64_t>();
+        e.daily_tax_cents = r.pod<int64_t>();
+        e.daily_trade_net_cents = r.pod<int64_t>();
+        e.daily_budget_spend_cents = r.pod<int64_t>();
+        e.daily_debt_service_cents = r.pod<int64_t>();
+        e.daily_net_cents = r.pod<int64_t>();
+        e.tax_rate_pct = r.pod<int32_t>();
+        e.mil_budget_pct = r.pod<int32_t>();
+        e.social_budget_pct = r.pod<int32_t>();
+        e.infra_rd_budget_pct = r.pod<int32_t>();
+        e.subsidy_pct = r.pod<int32_t>();
+        e.inflation_bps = r.pod<int32_t>();
+        e.credit_rating = r.pod<int32_t>();
+        e.financial_trust = r.pod<int32_t>();
+        e.global_trust = r.pod<int32_t>();
+        e.domestic_rate_bps = r.pod<int32_t>();
+        e.default_count = r.pod<int32_t>();
+        e.default_cooldown_days = r.pod<int32_t>();
+        e.is_financial_hub = r.pod<bool>();
+        e.clearing_network_id = r.pod<int32_t>();
+        e.customs_union_id = r.pod<int32_t>();
+        e.base_tariff_bps = r.pod<int32_t>();
+        e.transit_fee_bps = r.pod<int32_t>();
+        e.pipeline_level = r.pod<int32_t>();
+        e.auto_import_deficit = r.pod<bool>();
+        e.storage_cap = r.pod<int64_t>();
+        r.bytes(e.stock.data(), sizeof(int64_t) * COMMODITY_COUNT);
+        r.bytes(e.escrow_comm.data(), sizeof(int64_t) * COMMODITY_COUNT);
+        r.bytes(e.deposit_richness.data(), sizeof(int32_t) * COMMODITY_COUNT);
+        r.bytes(e.export_ban.data(), COMMODITY_COUNT);
+        r.bytes(e.deficit_flags.data(), COMMODITY_COUNT);
+        uint32_t ptn = r.pod<uint32_t>();
+        if (r.ok && ptn < 1024) {
+            e.partner_tariffs.reserve(ptn);
+            for (uint32_t j = 0; j < ptn && r.ok; ++j) {
+                int32_t pid = r.pod<int32_t>();
+                int32_t tbps = r.pod<int32_t>();
+                e.partner_tariffs.emplace_back(pid, tbps);
+            }
+        }
+        e.transit_closed_for = r.i32_vec();
+        if (cid > 0) {
+            if (static_cast<size_t>(cid) >= country_eco.size()) country_eco.resize(static_cast<size_t>(cid) + 1);
+            country_eco[static_cast<size_t>(cid)] = std::move(e);
+        }
+    }
+
+    trade_offers.clear();
+    uint32_t ofn = r.pod<uint32_t>();
+    if (r.ok && ofn < 16384) {
+        trade_offers.reserve(ofn);
+        for (uint32_t i = 0; i < ofn && r.ok; ++i) {
+            TradeOffer of;
+            of.id = r.pod<int32_t>(); of.proposer_id = r.pod<int32_t>(); of.target_id = r.pod<int32_t>();
+            of.seller_id = r.pod<int32_t>(); of.buyer_id = r.pod<int32_t>(); of.last_editor_id = r.pod<int32_t>();
+            of.round = r.pod<int32_t>(); of.kind = r.pod<TradeDealKind>(); of.commodity_id = r.pod<uint16_t>();
+            of.qty_per_day = r.pod<int64_t>(); of.is_one_shot = r.pod<bool>();
+            of.barter_commodity_id = r.pod<uint16_t>(); of.barter_qty = r.pod<int64_t>();
+            of.arms_unit_type = r.str(); of.arms_unit_count = r.pod<int32_t>();
+            of.unit_price_cents = r.pod<int64_t>(); of.duration_days = r.pod<int32_t>();
+            of.pay_mode = r.pod<TradePayMode>(); of.clearing_network_id = r.pod<int32_t>();
+            of.incoterm = r.pod<TradeIncoterm>(); of.parallel_broker_id = r.pod<int32_t>();
+            of.status = r.pod<OfferStatus>(); of.created_day = r.pod<int32_t>(); of.expires_day = r.pod<int32_t>();
+            trade_offers.push_back(std::move(of));
+        }
+    }
+
+    trade_contracts.clear();
+    uint32_t tcn = r.pod<uint32_t>();
+    if (r.ok && tcn < 16384) {
+        trade_contracts.reserve(tcn);
+        for (uint32_t i = 0; i < tcn && r.ok; ++i) {
+            TradeContract tc;
+            tc.id = r.pod<int32_t>(); tc.seller_id = r.pod<int32_t>(); tc.buyer_id = r.pod<int32_t>();
+            tc.kind = r.pod<TradeDealKind>(); tc.commodity_id = r.pod<uint16_t>();
+            tc.qty_per_day = r.pod<int64_t>(); tc.barter_commodity_id = r.pod<uint16_t>();
+            tc.barter_qty = r.pod<int64_t>(); tc.unit_price_cents = r.pod<int64_t>();
+            tc.days_remaining = r.pod<int32_t>(); tc.pay_mode = r.pod<TradePayMode>();
+            tc.clearing_network_id = r.pod<int32_t>(); tc.incoterm = r.pod<TradeIncoterm>();
+            tc.parallel_broker_id = r.pod<int32_t>(); tc.route_mode = r.pod<uint8_t>();
+            tc.maritime_route_id = r.pod<int32_t>(); tc.transit_countries = r.i32_vec();
+            uint32_t wpn = r.pod<uint32_t>();
+            if (r.ok && wpn < 1024) {
+                tc.corridor_waypoints.reserve(wpn);
+                for (uint32_t j = 0; j < wpn && r.ok; ++j) {
+                    float wx = r.pod<float>(); float wy = r.pod<float>();
+                    tc.corridor_waypoints.emplace_back(wx, wy);
+                }
+            }
+            tc.cargo_in_transit_qty = r.pod<int64_t>(); tc.prepaid_escrow_cents = r.pod<int64_t>();
+            tc.active = r.pod<bool>(); tc.paused_blocked = r.pod<bool>(); tc.block_reason = r.str();
+            tc.total_delivered_qty = r.pod<int64_t>(); tc.total_paid_cents = r.pod<int64_t>();
+            tc.gray_detection_heat = r.pod<int32_t>();
+            trade_contracts.push_back(std::move(tc));
+        }
+    }
+
+    customs_unions.clear();
+    uint32_t cun = r.pod<uint32_t>();
+    if (r.ok && cun < 1024) {
+        for (uint32_t i = 0; i < cun && r.ok; ++i) {
+            CustomsUnion cu;
+            cu.id = r.pod<int32_t>(); cu.name = r.str(); cu.leader_id = r.pod<int32_t>();
+            cu.external_tariff_bps = r.pod<int32_t>(); cu.members = r.i32_vec();
+            customs_unions.push_back(std::move(cu));
+        }
+    }
+
+    loan_contracts.clear();
+    uint32_t lnn = r.pod<uint32_t>();
+    if (r.ok && lnn < 16384) {
+        loan_contracts.resize(lnn);
+        for (uint32_t i = 0; i < lnn && r.ok; ++i) loan_contracts[i] = r.pod<LoanContract>();
+    }
+    foreign_deposits.clear();
+    uint32_t fdn = r.pod<uint32_t>();
+    if (r.ok && fdn < 16384) {
+        foreign_deposits.resize(fdn);
+        for (uint32_t i = 0; i < fdn && r.ok; ++i) foreign_deposits[i] = r.pod<ForeignReserveDeposit>();
+    }
+    frozen_assets.clear();
+    uint32_t fan = r.pod<uint32_t>();
+    if (r.ok && fan < 16384) {
+        frozen_assets.reserve(fan);
+        for (uint32_t i = 0; i < fan && r.ok; ++i) {
+            FrozenAsset fa;
+            fa.id = r.pod<int32_t>(); fa.owner_id = r.pod<int32_t>(); fa.custodian_id = r.pod<int32_t>();
+            fa.asset_kind = r.pod<FrozenAssetKind>(); fa.principal_amount = r.pod<int64_t>();
+            fa.accrued_yield_cents = r.pod<int64_t>(); fa.origin_fund_id = r.pod<int32_t>();
+            fa.yield_beneficiary_cid = r.pod<int32_t>(); fa.yield_target_fund_id = r.pod<int32_t>();
+            fa.status = r.pod<FrozenAssetStatus>(); fa.frozen_day = r.pod<int32_t>(); fa.reason = r.str();
+            frozen_assets.push_back(std::move(fa));
+        }
+    }
+    economic_funds.clear();
+    uint32_t fnn = r.pod<uint32_t>();
+    if (r.ok && fnn < 4096) {
+        economic_funds.reserve(fnn);
+        for (uint32_t i = 0; i < fnn && r.ok; ++i) {
+            EconomicFund fn;
+            fn.id = r.pod<int32_t>(); fn.name = r.str(); fn.kind = r.pod<FundKind>();
+            fn.owner_id = r.pod<int32_t>(); fn.alliance_id = r.pod<int32_t>();
+            fn.strategy = r.pod<FundStrategy>(); fn.custodian_hub_id = r.pod<int32_t>();
+            fn.cash_cents = r.pod<int64_t>(); fn.gold_qty = r.pod<int64_t>();
+            fn.auto_contrib_bps = r.pod<int32_t>(); fn.voting_mode = r.pod<uint8_t>();
+            uint32_t msn = r.pod<uint32_t>();
+            if (r.ok && msn < 1024) {
+                fn.members.resize(msn);
+                for (uint32_t j = 0; j < msn && r.ok; ++j) fn.members[j] = r.pod<FundMemberShare>();
+            }
+            uint32_t prn = r.pod<uint32_t>();
+            if (r.ok && prn < 1024) {
+                fn.proposals.reserve(prn);
+                for (uint32_t j = 0; j < prn && r.ok; ++j) {
+                    FundTrancheProposal pr;
+                    pr.id = r.pod<int32_t>(); pr.proposer_id = r.pod<int32_t>(); pr.recipient_id = r.pod<int32_t>();
+                    pr.tranche_kind = r.pod<uint8_t>(); pr.amount_cents = r.pod<int64_t>();
+                    pr.created_day = r.pod<int32_t>(); pr.expires_day = r.pod<int32_t>();
+                    pr.votes_for = r.i32_vec(); pr.votes_against = r.i32_vec();
+                    pr.executed = r.pod<bool>(); pr.rejected = r.pod<bool>();
+                    fn.proposals.push_back(std::move(pr));
+                }
+            }
+            economic_funds.push_back(std::move(fn));
+        }
+    }
+    sanction_packages.clear();
+    uint32_t spn = r.pod<uint32_t>();
+    if (r.ok && spn < 16384) {
+        sanction_packages.resize(spn);
+        for (uint32_t i = 0; i < spn && r.ok; ++i) sanction_packages[i] = r.pod<SanctionPackage>();
+    }
+
+    diplo_action_ledger.clear();
+    uint32_t dln = r.pod<uint32_t>();
+    if (r.ok && dln <= MAX_DIPLO_LEDGER * 2) {
+        diplo_action_ledger.resize(dln);
+        for (uint32_t i = 0; i < dln && r.ok; ++i) diplo_action_ledger[i] = r.pod<DiplomacyActionRecord>();
+    }
+    relation_modifiers.clear();
+    uint32_t rmn = r.pod<uint32_t>();
+    if (r.ok && rmn <= MAX_RELATION_MODS * 2) {
+        relation_modifiers.resize(rmn);
+        for (uint32_t i = 0; i < rmn && r.ok; ++i) relation_modifiers[i] = r.pod<RelationModifier>();
+    }
+    aid_requests.clear();
+    uint32_t arn = r.pod<uint32_t>();
+    if (r.ok && arn < 8192) {
+        aid_requests.reserve(arn);
+        for (uint32_t i = 0; i < arn && r.ok; ++i) {
+            AidRequest ar;
+            ar.id = r.pod<int32_t>(); ar.requester_id = r.pod<int32_t>(); ar.recipient_id = r.pod<int32_t>();
+            ar.aggressor_id = r.pod<int32_t>(); ar.urgency = r.pod<AidUrgency>(); ar.wanted_flags = r.pod<uint32_t>();
+            ar.wanted_commodity_id = r.pod<uint16_t>(); ar.wanted_commodity_qty = r.pod<int64_t>();
+            ar.wanted_money_cents = r.pod<int64_t>(); ar.wanted_divisions = r.pod<int32_t>();
+            ar.created_day = r.pod<int32_t>(); ar.expires_day = r.pod<int32_t>();
+            ar.status = r.pod<AidStatus>(); ar.reason_ru = r.str();
+            aid_requests.push_back(std::move(ar));
+        }
+    }
+    security_guarantees.clear();
+    uint32_t sgn = r.pod<uint32_t>();
+    if (r.ok && sgn < 8192) {
+        security_guarantees.resize(sgn);
+        for (uint32_t i = 0; i < sgn && r.ok; ++i) security_guarantees[i] = r.pod<SecurityGuarantee>();
+    }
+
+    uint32_t u10n = r.pod<uint32_t>();
+    for (uint32_t i = 0; i < u10n && r.ok; ++i) {
+        uint64_t uid = r.pod<uint64_t>();
+        int32_t eo = r.pod<int32_t>();
+        int32_t eh = r.pod<int32_t>();
+        uint8_t em = r.pod<uint8_t>();
+        bool sb = r.pod<bool>();
+        if (UnitData *up = units.find_ptr(uid)) {
+            up->expeditionary_owner_id = eo;
+            up->expeditionary_host_id = eh;
+            up->expeditionary_mode = em;
+            up->surrogate_built = sb;
+        }
+    }
+    sync_all_legacy_from_eco();
+    return r.ok;
+}
+
+void PixelWarSim::serialize_geo_network_delta(std::vector<uint8_t> &out_buf) {
+    GeoBinW w{out_buf};
+    // Only send compact geo payload when state actually changed (or once per day) -> zero frame spam!
+    bool send_full = geo_net_dirty || (sim_tick % 12ULL == 0ULL);
+    w.pod(send_full);
+    if (!send_full) return;
+    geo_net_dirty = false;
+    serialize_geo_economy_v10(out_buf);
+}
+
+void PixelWarSim::apply_geo_network_delta(const uint8_t *data, size_t size, size_t &pos) {
+    if (pos + 1 > size) return;
+    GeoBinR r{data, size, pos, true};
+    bool has_geo = r.pod<bool>();
+    if (!r.ok || !has_geo) return;
+    deserialize_geo_economy_v10(data, size, pos);
+}
+
+} // namespace godot

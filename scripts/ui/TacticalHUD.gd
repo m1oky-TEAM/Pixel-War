@@ -17,6 +17,11 @@ var un_charter_dlg: UNCharterDialog
 var military_base_dlg: MilitaryBaseDialog
 var peace_treaty_dlg: PeaceTreatyDialog
 var territory_deal_dlg: TerritoryDealDialog
+var economy_trade_dlg: EconomyTradeDialog
+var _trade_routes_layer_btn: Button
+var _aid_requests_box: VBoxContainer
+var _ev_aid_box: VBoxContainer
+var _aid_sig: String = ""
 
 # Top bar widgets (recessed instrument cells + tooltips + responsive layout refs)
 var _top_bar: PanelContainer
@@ -252,7 +257,7 @@ func _ready() -> void:
 
 func bind_controllers(ctrl: WorldMapController, pdlg: CountryPassportDialog, adlg: CountryActionDialog = null,
 		wdlg: WarAnalyzerDialog = null, udlg: UNCharterDialog = null, bdlg: MilitaryBaseDialog = null,
-		peacedlg: PeaceTreatyDialog = null, dealdlg: TerritoryDealDialog = null) -> void:
+		peacedlg: PeaceTreatyDialog = null, dealdlg: TerritoryDealDialog = null, ecodlg: EconomyTradeDialog = null) -> void:
 	map_ctrl = ctrl
 	passport_dlg = pdlg
 	country_action_dlg = adlg
@@ -261,6 +266,7 @@ func bind_controllers(ctrl: WorldMapController, pdlg: CountryPassportDialog, adl
 	military_base_dlg = bdlg
 	peace_treaty_dlg = peacedlg
 	territory_deal_dlg = dealdlg
+	economy_trade_dlg = ecodlg
 	if country_action_dlg != null:
 		country_action_dlg.map_ctrl = map_ctrl
 		country_action_dlg.passport_dlg = passport_dlg
@@ -617,6 +623,19 @@ func _build_ui() -> void:
 		AudioSynth.play_click()
 	)
 	rail_vb.add_child(un_rail_btn)
+
+	var market_rail_btn := Button.new()
+	market_rail_btn.icon = IconLibrary.get_icon("market")
+	market_rail_btn.tooltip_text = "Экономика, таблица Менделеева (118), мировой рынок, кредиты, фонды и санкции"
+	market_rail_btn.custom_minimum_size = Vector2(36, 36)
+	market_rail_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	DesignTokens.style_button(market_rail_btn, "amber", 4, 4)
+	market_rail_btn.pressed.connect(func():
+		if economy_trade_dlg != null:
+			economy_trade_dlg.open_dialog()
+		AudioSynth.play_click()
+	)
+	rail_vb.add_child(market_rail_btn)
 
 	# 3 px sliding amber vertical active bar on the left rail (Node2D anchor avoids PanelContainer stretch)
 	var rail_ind_anchor := Node2D.new()
@@ -983,6 +1002,22 @@ func _build_ui() -> void:
 		_ctx_layers_row.add_child(lb)
 		_ctx_layer_btns.append(lb)
 
+	_trade_routes_layer_btn = Button.new()
+	_trade_routes_layer_btn.text = "Торговые пути"
+	_trade_routes_layer_btn.icon = IconLibrary.get_icon("trade_route")
+	_trade_routes_layer_btn.tooltip_text = "Показать или скрыть морские конвои, сухопутные коридоры и трубопроводы"
+	_trade_routes_layer_btn.custom_minimum_size = Vector2(0, 26)
+	DesignTokens.style_button(_trade_routes_layer_btn, "steel", 8, 2)
+	DesignTokens.apply_ui(_trade_routes_layer_btn, 11, "medium", DesignTokens.TEXT_PRIMARY)
+	_trade_routes_layer_btn.pressed.connect(func():
+		if GameBridge.sim != null:
+			var cur: bool = bool(GameBridge.sim.call("get_show_trade_routes_layer"))
+			GameBridge.sim.call("set_show_trade_routes_layer", not cur)
+			DesignTokens.style_button(_trade_routes_layer_btn, "steel" if not cur else "normal", 8, 2)
+			AudioSynth.play_click()
+	)
+	_ctx_layers_row.add_child(_trade_routes_layer_btn)
+
 	_update_bottom_mode_styles()
 
 	# ==================== SLIDE-UP GROUPED HQ EVENT LOG (STARTS COLLAPSED) ====================
@@ -1063,6 +1098,12 @@ func _build_ui() -> void:
 		)
 		ev_tabs_row.add_child(fb)
 		_ev_filter_btns[fk] = fb
+
+	_ev_aid_box = VBoxContainer.new()
+	_ev_aid_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ev_aid_box.add_theme_constant_override("separation", 4)
+	_ev_aid_box.visible = false
+	ev_vb.add_child(_ev_aid_box)
 
 	var ev_scroll := ScrollContainer.new()
 	ev_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1628,6 +1669,19 @@ func _build_economy_tab() -> void:
 	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vb.add_theme_constant_override("separation", 7)
 	scroll.add_child(vb)
+
+	var open_market_btn := Button.new()
+	open_market_btn.text = "Мировой рынок, таблица (118), кредиты и санкции"
+	open_market_btn.icon = IconLibrary.get_icon("market")
+	open_market_btn.custom_minimum_size = Vector2(0, 32)
+	DesignTokens.style_button(open_market_btn, "amber", 10, 5)
+	DesignTokens.apply_ui(open_market_btn, 11, "semibold", DesignTokens.TEXT_BRIGHT)
+	open_market_btn.pressed.connect(func():
+		if economy_trade_dlg != null:
+			economy_trade_dlg.open_dialog()
+		AudioSynth.play_click()
+	)
+	vb.add_child(open_market_btn)
 
 	var h1 := Label.new(); h1.text = "ФОРМА ПРАВЛЕНИЯ И ЗАКОНЫ"; DesignTokens.apply_display(h1, 11, true, DesignTokens.ACCENT_AMBER)
 	vb.add_child(h1)
@@ -2223,6 +2277,15 @@ func _build_diplomacy_tab() -> void:
 	bvb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bvb.add_theme_constant_override("separation", 6)
 	bot_scroll.add_child(bvb)
+
+	var aid_hdr := Label.new()
+	aid_hdr.text = "ЗАПРОСЫ О ПОМОЩИ И ЭКСПЕДИЦИОННЫЕ СИЛЫ"
+	DesignTokens.apply_display(aid_hdr, 11, true, DesignTokens.ACCENT_AMBER)
+	bvb.add_child(aid_hdr)
+	_aid_requests_box = VBoxContainer.new()
+	_aid_requests_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_aid_requests_box.add_theme_constant_override("separation", 4)
+	bvb.add_child(_aid_requests_box)
 
 	var ah := Label.new(); ah.text = "ВОЕННО-ЭКОНОМИЧЕСКИЕ СОЮЗЫ"; DesignTokens.apply_display(ah, 11, true, DesignTokens.ACCENT_BLUE)
 	bvb.add_child(ah)
@@ -3431,6 +3494,7 @@ func refresh_hud() -> void:
 		passport_dlg.refresh_content(false)
 	if _city_card_panel != null and _city_card_panel.visible:
 		_refresh_city_card()
+	_refresh_aid_requests_cards()
 
 
 func _sync_laws_from_country() -> void:
@@ -4338,6 +4402,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				peace_treaty_dlg.visible = false
 			if territory_deal_dlg != null and territory_deal_dlg.visible:
 				territory_deal_dlg.close_dialog()
+			if economy_trade_dlg != null and economy_trade_dlg.visible:
+				economy_trade_dlg.close_dialog()
 			if country_action_dlg != null and country_action_dlg.visible:
 				country_action_dlg.visible = false
 			if _city_card_panel != null and _city_card_panel.visible:
@@ -4711,3 +4777,112 @@ func _apply_responsive_layout() -> void:
 		var mcnt := maxi(1, GameBridge.get_country_players(GameBridge.player_country_id).size())
 		if _coop_btn != null:
 			_coop_btn.text = ("(%d)" % mcnt) if tier >= 2 else (("Кооп (%d)" % mcnt) if tier == 1 else ("Страна (%d)" % mcnt))
+
+
+func _refresh_aid_requests_cards() -> void:
+	if GameBridge.sim == null or not GameBridge.sim.has_method("get_aid_requests_snapshot"):
+		return
+	var cid := GameBridge.player_country_id
+	var snap: Dictionary = GameBridge.sim.call("get_aid_requests_snapshot", cid)
+	var inc: Array = snap.get("incoming", [])
+	var outg: Array = snap.get("outgoing", [])
+	var exp_arr: Array = snap.get("expeditionary_sent", [])
+	var exp_cnt: int = exp_arr.size()
+
+	var sig_parts: Array[String] = [str(inc.size()), str(outg.size()), str(exp_cnt)]
+	for r in inc:
+		sig_parts.append("%d:%d:%d" % [int(r.get("id", 0)), int(r.get("status", 0)), int(r.get("days_left", 0))])
+	for r in outg:
+		sig_parts.append("o%d:%d" % [int(r.get("id", 0)), int(r.get("status", 0))])
+	var sig := "|".join(sig_parts)
+	if sig == _aid_sig:
+		return
+	_aid_sig = sig
+
+	if _ev_aid_box != null:
+		for ch in _ev_aid_box.get_children():
+			ch.queue_free()
+		_ev_aid_box.visible = not inc.is_empty()
+		for r in inc:
+			_ev_aid_box.add_child(_build_aid_request_card(r, true))
+
+	if _aid_requests_box != null:
+		for ch in _aid_requests_box.get_children():
+			ch.queue_free()
+		if inc.is_empty() and outg.is_empty() and exp_cnt <= 0:
+			var nl := Label.new()
+			nl.text = "Входящих и исходящих запросов о помощи сейчас нет."
+			DesignTokens.apply_ui(nl, 10, "regular", DesignTokens.TEXT_SECONDARY)
+			_aid_requests_box.add_child(nl)
+		else:
+			for r in inc:
+				_aid_requests_box.add_child(_build_aid_request_card(r, true))
+			for r in outg:
+				_aid_requests_box.add_child(_build_aid_request_card(r, false))
+			if exp_cnt > 0:
+				var rec_b := Button.new()
+				rec_b.text = "Отозвать все экспедиционные дивизии (%d)" % exp_cnt
+				rec_b.icon = IconLibrary.get_icon("retreat")
+				DesignTokens.style_button(rec_b, "amber", 8, 4)
+				rec_b.pressed.connect(func():
+					GameBridge.submit_command({"action": "recall_expeditionary", "host_id": 0})
+					_aid_sig = ""
+					AudioSynth.play_click()
+				)
+				_aid_requests_box.add_child(rec_b)
+
+
+func _build_aid_request_card(req: Dictionary, is_incoming: bool) -> PanelContainer:
+	var urg := int(req.get("urgency", 0))
+	var urg_ru := "Столица под угрозой" if urg >= 2 else ("Срочно" if urg == 1 else "Предупреждение")
+	var bcol := DesignTokens.ACCENT_RED if urg >= 2 else (DesignTokens.ACCENT_AMBER if urg == 1 else DesignTokens.ACCENT_BLUE)
+	var pc := PanelContainer.new()
+	pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pc.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_RECESSED, bcol, 3, 1, 1, 1, 1, 8, 6))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 4)
+	pc.add_child(vb)
+
+	var rid := int(req.get("id", 0))
+	var hdr := Label.new()
+	hdr.autowrap_mode = TextServer.AUTOWRAP_WORD
+	if is_incoming:
+		hdr.text = "[%s | %d дн.] Запрос помощи от %s: %s" % [
+			urg_ru, int(req.get("days_left", 0)), str(req.get("requester_name", "")), str(req.get("reason_ru", ""))
+		]
+	else:
+		hdr.text = "[Исходящий | %d дн.] К %s: %s" % [
+			int(req.get("days_left", 0)), str(req.get("recipient_name", "")), str(req.get("reason_ru", ""))
+		]
+	DesignTokens.apply_mono(hdr, 10, true, bcol if is_incoming else DesignTokens.TEXT_PRIMARY)
+	vb.add_child(hdr)
+
+	if is_incoming:
+		var btns := HFlowContainer.new()
+		btns.add_theme_constant_override("h_separation", 4)
+		btns.add_theme_constant_override("v_separation", 4)
+		vb.add_child(btns)
+
+		var add_act := func(txt: String, variant: String, payload: Dictionary):
+			var b := Button.new()
+			b.text = txt
+			DesignTokens.style_button(b, variant, 6, 2)
+			DesignTokens.apply_ui(b, 10, "semibold", DesignTokens.TEXT_PRIMARY)
+			b.pressed.connect(func():
+				GameBridge.submit_command({"action": "respond_aid_request", "req_id": rid, "response": payload})
+				_aid_sig = ""
+				AudioSynth.play_confirm()
+			)
+			btns.add_child(b)
+
+		var want_div := maxi(1, int(req.get("wanted_divisions", 1)))
+		var want_comm := int(req.get("wanted_commodity_id", 120))
+		var want_qty := maxi(2000, int(req.get("wanted_commodity_qty", 2500)))
+		var want_m := maxi(15000, int(req.get("wanted_money_cents", 20000)))
+		add_act.call("Войска (ручн.)", "amber", {"accept": true, "divisions": want_div, "control_mode": 1})
+		add_act.call("Войска (союзн.)", "sage", {"accept": true, "divisions": want_div, "control_mode": 2})
+		add_act.call("Ресурсы", "steel", {"accept": true, "commodity_id": want_comm, "commodity_qty": want_qty})
+		add_act.call("Деньги/Кредит", "normal", {"accept": true, "money_cents": want_m, "as_loan": false})
+		add_act.call("Санкции агрессору", "danger", {"accept": true, "impose_sanctions": true})
+		add_act.call("Отклонить", "ghost", {"accept": false})
+	return pc

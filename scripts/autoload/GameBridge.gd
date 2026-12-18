@@ -31,6 +31,7 @@ signal mp_speed_changed(new_speed: int, changed_by: String)
 signal peace_conference_ready(conf: Dictionary)
 signal incoming_territory_deal(deal: Dictionary, from_peer_id: int)
 signal territory_deal_resolved(ok: bool, message: String)
+signal geo_action_feedback(ok: bool, message: String)
 
 const GAME_VERSION := "1.0"
 const PROFILE_CFG_PATH := "user://player_profile.cfg"
@@ -1273,6 +1274,114 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 					net.call("broadcast_full_snapshot", snap_p)
 			if str(pres.get("message", "")) != "":
 				notification_received.emit("peace" if bool(pres.get("ok", false)) else "info_toast", str(pres.get("message", "")))
+		"sign_peace_treaty_ex":
+			var pres_ex: Dictionary = sim.call("cmd_sign_peace_treaty_ex", cid, int(cmd.get("target_id", 0)), str(cmd.get("treaty_type", "keep_occupied")), cmd.get("clauses", {}))
+			if bool(pres_ex.get("ok", false)) and is_multiplayer and is_host and net != null and net.call("is_server_running"):
+				var snap_pex: PackedByteArray = sim.call("serialize_world_bytes")
+				if snap_pex.size() > 0:
+					net.call("broadcast_full_snapshot", snap_pex)
+			if str(pres_ex.get("message", "")) != "":
+				notification_received.emit("peace" if bool(pres_ex.get("ok", false)) else "info_toast", str(pres_ex.get("message", "")))
+				geo_action_feedback.emit(bool(pres_ex.get("ok", false)), str(pres_ex.get("message", "")))
+		"set_fiscal_policy":
+			sim.call("cmd_set_fiscal_policy", cid, int(cmd.get("tax_pct", 22)), int(cmd.get("mil_pct", 18)),
+				int(cmd.get("social_pct", 14)), int(cmd.get("infra_pct", 12)), int(cmd.get("subsidy_pct", 8)), bool(cmd.get("auto_import", true)))
+			geo_action_feedback.emit(true, "Параметры бюджета и автозакупки обновлены.")
+		"issue_emission":
+			var em_r: Dictionary = sim.call("cmd_issue_currency_emission", cid, int(cmd.get("amount_cents", 0)))
+			geo_action_feedback.emit(bool(em_r.get("ok", false)), str(em_r.get("message", "")))
+		"set_trade_policy":
+			sim.call("cmd_set_trade_policy", cid, int(cmd.get("base_tariff_bps", -1)), int(cmd.get("transit_fee_bps", -1)),
+				int(cmd.get("partner_id", 0)), int(cmd.get("partner_tariff_bps", -1)), int(cmd.get("export_ban_cid", 0)),
+				bool(cmd.get("ban_val", false)), int(cmd.get("close_transit_cid", 0)), bool(cmd.get("close_val", false)))
+			geo_action_feedback.emit(true, "Торговая политика обновлена.")
+		"upgrade_pipeline":
+			var up_r: Dictionary = sim.call("cmd_upgrade_pipeline", cid)
+			geo_action_feedback.emit(bool(up_r.get("ok", false)), str(up_r.get("message", "")))
+		"customs_union":
+			var cu_r: Dictionary = sim.call("cmd_create_or_join_customs_union", cid, str(cmd.get("name", "Таможенный союз")),
+				int(cmd.get("join_union_id", 0)), int(cmd.get("ext_tariff_bps", 1200)))
+			geo_action_feedback.emit(bool(cu_r.get("ok", false)), str(cu_r.get("message", "")))
+		"spot_trade":
+			var sp_r: Dictionary = sim.call("cmd_spot_trade", cid, int(cmd.get("commodity_id", 0)), int(cmd.get("qty_units", 0)), bool(cmd.get("is_buy", true)))
+			geo_action_feedback.emit(bool(sp_r.get("ok", false)), str(sp_r.get("message", "")))
+		"propose_trade_offer":
+			var oid: int = int(sim.call("cmd_propose_trade_offer", cid, cmd.get("offer", {})))
+			geo_action_feedback.emit(oid > 0, "Торговое предложение отправлено." if oid > 0 else "Не удалось создать торговое предложение.")
+		"counter_trade_offer":
+			var cok: bool = bool(sim.call("cmd_counter_trade_offer", cid, int(cmd.get("offer_id", 0)), cmd.get("counter", {})))
+			geo_action_feedback.emit(cok, "Контрпредложение отправлено." if cok else "Не удалось изменить условия сделки.")
+		"respond_trade_offer":
+			var ro_r: Dictionary = sim.call("cmd_respond_trade_offer", cid, int(cmd.get("offer_id", 0)), bool(cmd.get("accept", false)))
+			geo_action_feedback.emit(bool(ro_r.get("ok", false)), str(ro_r.get("message", "")))
+		"cancel_trade_contract":
+			var cc_ok: bool = bool(sim.call("cmd_cancel_trade_contract", cid, int(cmd.get("contract_id", 0))))
+			geo_action_feedback.emit(cc_ok, "Торговый контракт расторгнут." if cc_ok else "Контракт не найден.")
+		"take_domestic_loan":
+			var dl_r: Dictionary = sim.call("cmd_take_domestic_loan", cid, int(cmd.get("amount_cents", 0)), int(cmd.get("term_days", 180)), bool(cmd.get("monetize_cb", false)))
+			geo_action_feedback.emit(bool(dl_r.get("ok", false)), str(dl_r.get("message", "")))
+		"repay_loan":
+			var rl_r: Dictionary = sim.call("cmd_repay_loan_early", cid, int(cmd.get("loan_id", 0)), int(cmd.get("pay_cents", 0)))
+			geo_action_feedback.emit(bool(rl_r.get("ok", false)), str(rl_r.get("message", "")))
+		"propose_external_loan":
+			var lid: int = int(sim.call("cmd_propose_external_loan", cid, cmd.get("loan", {})))
+			geo_action_feedback.emit(lid > 0, "Запрос внешнего кредита отправлен." if lid > 0 else "Не удалось сформировать заявку на кредит.")
+		"counter_external_loan":
+			var cl_ok: bool = bool(sim.call("cmd_counter_external_loan", cid, int(cmd.get("loan_id", 0)), cmd.get("counter", {})))
+			geo_action_feedback.emit(cl_ok, "Контрпредложение по кредиту отправлено." if cl_ok else "Не удалось изменить условия кредита.")
+		"respond_external_loan":
+			var rel_r: Dictionary = sim.call("cmd_respond_external_loan", cid, int(cmd.get("loan_id", 0)), bool(cmd.get("accept", false)))
+			geo_action_feedback.emit(bool(rel_r.get("ok", false)), str(rel_r.get("message", "")))
+		"restructure_loan":
+			var rst_r: Dictionary = sim.call("cmd_restructure_loan", cid, int(cmd.get("loan_id", 0)), int(cmd.get("extra_days", 180)), int(cmd.get("new_rate_bps", 600)), int(cmd.get("haircut_pct", 0)))
+			geo_action_feedback.emit(bool(rst_r.get("ok", false)), str(rst_r.get("message", "")))
+		"default_loan":
+			var def_r: Dictionary = sim.call("cmd_default_loan", cid, int(cmd.get("loan_id", 0)))
+			geo_action_feedback.emit(bool(def_r.get("ok", false)), str(def_r.get("message", "")))
+		"deposit_foreign_reserve":
+			var dep_r: Dictionary = sim.call("cmd_deposit_foreign_reserve", cid, int(cmd.get("custodian_id", 0)), bool(cmd.get("is_gold", false)), int(cmd.get("amount", 0)))
+			geo_action_feedback.emit(bool(dep_r.get("ok", false)), str(dep_r.get("message", "")))
+		"withdraw_foreign_reserve":
+			var wd_r: Dictionary = sim.call("cmd_withdraw_foreign_reserve", cid, int(cmd.get("deposit_id", 0)), int(cmd.get("amount", 0)))
+			geo_action_feedback.emit(bool(wd_r.get("ok", false)), str(wd_r.get("message", "")))
+		"switch_clearing":
+			var sw_ok: bool = bool(sim.call("cmd_switch_clearing_network", cid, int(cmd.get("network_id", 1))))
+			geo_action_feedback.emit(sw_ok, "Расчётная система переключена." if sw_ok else "Переключение недоступно.")
+		"create_fund":
+			var fid: int = int(sim.call("cmd_create_fund", cid, str(cmd.get("name", "Фонд")), int(cmd.get("kind", 0)),
+				int(cmd.get("strategy", 0)), int(cmd.get("custodian_hub_id", 0)), int(cmd.get("auto_bps", 500)), int(cmd.get("voting_mode", 0))))
+			geo_action_feedback.emit(fid > 0, "Фонд учреждён." if fid > 0 else "Не удалось создать фонд.")
+		"fund_transfer":
+			var ft_r: Dictionary = sim.call("cmd_fund_transfer", cid, int(cmd.get("fund_id", 0)), bool(cmd.get("is_deposit", true)), bool(cmd.get("is_gold", false)), int(cmd.get("amount", 0)))
+			geo_action_feedback.emit(bool(ft_r.get("ok", false)), str(ft_r.get("message", "")))
+		"fund_propose_tranche":
+			var pid: int = int(sim.call("cmd_fund_propose_tranche", cid, int(cmd.get("fund_id", 0)), int(cmd.get("recipient_id", 0)), int(cmd.get("tranche_kind", 0)), int(cmd.get("amount_cents", 0))))
+			geo_action_feedback.emit(pid > 0, "Транш поставлен на голосование." if pid > 0 else "Не удалось вынести транш на голосование.")
+		"fund_vote_tranche":
+			var fv_r: Dictionary = sim.call("cmd_fund_vote_tranche", cid, int(cmd.get("fund_id", 0)), int(cmd.get("prop_id", 0)), bool(cmd.get("vote_yes", true)))
+			geo_action_feedback.emit(bool(fv_r.get("ok", false)), str(fv_r.get("message", "")))
+		"impose_sanctions":
+			var sn_r: Dictionary = sim.call("cmd_impose_sanctions", cid, int(cmd.get("target_id", 0)), int(cmd.get("flags", 0)), bool(cmd.get("is_counter", false)), bool(cmd.get("require_gold", false)))
+			geo_action_feedback.emit(bool(sn_r.get("ok", false)), str(sn_r.get("message", "")))
+		"lift_sanctions":
+			var ls_ok: bool = bool(sim.call("cmd_lift_sanctions", cid, int(cmd.get("target_id", 0))))
+			geo_action_feedback.emit(ls_ok, "Санкции сняты." if ls_ok else "Активных санкций не найдено.")
+		"manage_frozen_asset":
+			var mf_r: Dictionary = sim.call("cmd_manage_frozen_asset", cid, int(cmd.get("frozen_id", 0)), int(cmd.get("op_action", 0)), int(cmd.get("beneficiary_cid", 0)), int(cmd.get("target_fund_id", 0)))
+			geo_action_feedback.emit(bool(mf_r.get("ok", false)), str(mf_r.get("message", "")))
+		"substantive_diplomacy":
+			var sd_r: Dictionary = sim.call("cmd_substantive_diplomacy", cid, int(cmd.get("target_id", 0)), str(cmd.get("action_kind", "")), cmd.get("params", {}))
+			geo_action_feedback.emit(bool(sd_r.get("ok", false)), str(sd_r.get("message", "")))
+		"create_aid_request":
+			var arid: int = int(sim.call("cmd_create_aid_request", cid, int(cmd.get("recipient_id", 0)), int(cmd.get("wanted_flags", 0)),
+				int(cmd.get("comm_id", 0)), int(cmd.get("comm_qty", 0)), int(cmd.get("money_cents", 0)), int(cmd.get("divisions", 0))))
+			geo_action_feedback.emit(arid > 0, "Запрос о помощи отправлен." if arid > 0 else "Запрос отклонён (кулдаун или неверные параметры).")
+		"respond_aid_request":
+			var ra_r: Dictionary = sim.call("cmd_respond_aid_request", cid, int(cmd.get("req_id", 0)), cmd.get("response", {}))
+			geo_action_feedback.emit(bool(ra_r.get("ok", false)), str(ra_r.get("message", "")))
+		"recall_expeditionary":
+			var rcnt: int = int(sim.call("cmd_recall_expeditionary", cid, int(cmd.get("host_id", 0))))
+			geo_action_feedback.emit(rcnt > 0, "Отозвано экспедиционных дивизий: %d" % rcnt if rcnt > 0 else "Экспедиционных соединений не найдено.")
 		"execute_territory_deal":
 			var dres: Dictionary = sim.call("cmd_execute_territory_deal", cmd.get("deal", {}), bool(cmd.get("force_accept", false)))
 			if bool(dres.get("ok", false)) and is_multiplayer and is_host and net != null and net.call("is_server_running"):

@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "dense_unit_store.h"
+#include "geo_economy.h"
 
 namespace godot {
 
@@ -110,6 +111,7 @@ struct UnitProductionOrder {
     std::string variant_name;
     int32_t days_left = 4;
     int32_t total_days = 4;
+    bool surrogate_built = false;
 };
 
 enum class UnitCombatState : uint8_t {
@@ -133,6 +135,7 @@ struct SpawnReleaseOrder {
     std::string unit_type;
     std::string variant_name;
     bool into_garrison = false;
+    bool surrogate_built = false;
 };
 
 struct SpawnQueueBadge {
@@ -332,6 +335,7 @@ struct RegionData {
     int32_t tungsten_mines = 0;
     int32_t uranium_mines = 0;
     int32_t farms = 2;
+    int32_t min_x = 0, max_x = 0, min_y = 0, max_y = 0; // Cached pixel bbox for O(bbox) bunker/AA paint
 };
 
 struct CountryData {
@@ -535,6 +539,12 @@ struct UnitData {
     float landing_x = 0.0f;          // Target beachhead land X for NAVAL_LANDING
     float landing_y = 0.0f;          // Target beachhead land Y for NAVAL_LANDING
     int32_t cached_cargo_count = 0;  // Live embarked division count (0..5) for transport_ship
+
+    // Expeditionary Corps & Surrogate Production State
+    int32_t expeditionary_owner_id = 0; // >0 = home sender while deployed abroad
+    int32_t expeditionary_host_id = 0;  // >0 = defended ally receiving support
+    uint8_t expeditionary_mode = 0;     // 0=none, 1=sender_controlled, 2=host_commanded
+    bool surrogate_built = false;       // true if assembled with rare-metal surrogate slowdown
 
     int64_t cached_manpower_cost = 10000;
     double cached_daily_upkeep = 3.0;
@@ -760,6 +770,45 @@ private:
     int32_t next_base_id = 1;
     int32_t next_peace_conf_id = 1;
     int32_t human_country_id = 1;
+    int32_t total_sim_days = 0;
+
+    // =================== GEO-ECONOMY, BANKING, SANCTIONS, RELATION ANALYZER & AID STATE ===================
+    bool geo_economy_initialized = false;
+    bool show_trade_routes_layer = true;
+    int32_t next_trade_offer_id = 1;
+    int32_t next_trade_contract_id = 1;
+    int32_t next_customs_union_id = 1;
+    int32_t next_loan_id = 1;
+    int32_t next_deposit_id = 1;
+    int32_t next_frozen_id = 1;
+    int32_t next_fund_id = 1;
+    int32_t next_fund_prop_id = 1;
+    int32_t next_sanction_id = 1;
+    int32_t next_aid_req_id = 1;
+    uint64_t next_action_seq_id = 1;
+    uint32_t eco_ai_rr_cursor = 0;
+    uint64_t geo_net_version = 1;
+    bool geo_net_dirty = false;
+
+    WorldLedgerAudit ledger_audit;
+    WorldMarketState world_market;
+    std::vector<CountryEcoProfile> country_eco; // Indexed directly by country_id (O(1) flat array!)
+    std::vector<TradeOffer> trade_offers;
+    std::vector<TradeContract> trade_contracts;
+    std::vector<CustomsUnion> customs_unions;
+    std::vector<LoanContract> loan_contracts;
+    std::vector<ForeignReserveDeposit> foreign_deposits;
+    std::vector<FrozenAsset> frozen_assets;
+    std::vector<EconomicFund> economic_funds;
+    std::vector<SanctionPackage> sanction_packages;
+    std::vector<DiplomacyActionRecord> diplo_action_ledger; // Bounded dense ring buffer (max 4096)
+    std::vector<RelationModifier> relation_modifiers;
+    std::vector<AidRequest> aid_requests;
+    std::vector<SecurityGuarantee> security_guarantees;
+    std::vector<int32_t> scratch_silos_by_cid; // Reusable buffer (eliminates per-tick unordered_map!)
+    std::array<int64_t, COMMODITY_COUNT> scratch_mkt_supply{};
+    std::array<int64_t, COMMODITY_COUNT> scratch_mkt_demand{};
+    std::array<int64_t, COMMODITY_COUNT> scratch_mkt_reserves{};
 
     std::vector<uint16_t> cell_owner;
     std::vector<uint16_t> cell_region;
@@ -1303,10 +1352,10 @@ private:
     void init_unit_combat_stats(UnitData &u) const;
     Vector2 find_free_spawn_cell_spiral(int32_t country_id, int32_t domain, float gate_x, float gate_y, float min_sep_cells = 2.1f) const;
     uint64_t enqueue_spawn_release(int32_t country_id, int32_t spawn_source_id, const std::string &unit_type,
-                                   const std::string &variant_name, bool into_garrison = false);
+                                   const std::string &variant_name, bool into_garrison = false, bool surrogate = false);
     void step_spawn_release_queue();
     uint64_t spawn_unit_at_point(int32_t country_id, const UnitTypeDef &def, float sx, float sy,
-                                 const std::string &variant_name, int32_t into_base_id = 0);
+                                 const std::string &variant_name, int32_t into_base_id = 0, bool surrogate = false);
     bool is_great_power(const CountryData &c) const;
     double get_relations_internal(int32_t a, int32_t b) const;
     void adjust_relations_internal(int32_t a, int32_t b, double delta);
@@ -1319,7 +1368,7 @@ private:
     int32_t compute_country_mil_factories(int32_t country_id) const;
     int32_t compute_country_supply_limit(int32_t country_id) const;
     double compute_country_army_upkeep(int32_t country_id, double *out_oil_need = nullptr) const;
-    uint64_t spawn_unit_now(int32_t country_id, const UnitTypeDef &def, const RegionData &spawn_r, const std::string &variant_name);
+    uint64_t spawn_unit_now(int32_t country_id, const UnitTypeDef &def, const RegionData &spawn_r, const std::string &variant_name, bool surrogate = false);
     double compute_country_military_power(int32_t country_id) const;
     bool is_border_cell_adjacent_to(uint32_t idx, int32_t country_id) const;
     void declare_war_internal(int32_t a, int32_t b, bool call_allies, const std::string &war_goal = "conquest",
@@ -1337,6 +1386,53 @@ private:
     void step_units_and_combat();
     void step_lasso_capture();
     void step_fallout_and_colonies();
+
+    // Geo-Economy, Market, Banking, Sanctions, Relation Analyzer & Aid internal helpers
+    CountryEcoProfile *get_eco_ptr(int32_t cid);
+    const CountryEcoProfile *get_eco_ptr(int32_t cid) const;
+    void ensure_eco_capacity(size_t sz);
+    void sync_country_legacy_from_eco(int32_t cid);
+    void sync_all_legacy_from_eco();
+    void sync_eco_from_country_legacy_delta(int32_t cid);
+    bool ledger_add_money(int32_t cid, int64_t cents);
+    bool ledger_consume_money(int32_t cid, int64_t cents);
+    bool ledger_transfer_money(int32_t from_cid, int32_t to_cid, int64_t cents);
+    bool ledger_add_commodity(int32_t cid, uint16_t comm_id, int64_t qty);
+    bool ledger_consume_commodity(int32_t cid, uint16_t comm_id, int64_t qty);
+    bool ledger_transfer_commodity(int32_t from_cid, int32_t to_cid, uint16_t comm_id, int64_t qty);
+    void merge_annexed_country_economy(int32_t winner_id, int32_t loser_id, bool full_transfer);
+    void init_eco_for_custom_country(int32_t cid);
+    void init_geo_economy_for_world(bool is_migration = false);
+    void step_economy_day_prepare();
+    void step_economy_country_slice(int32_t slice_idx, int32_t num_slices);
+    void step_trade_and_banking_daily();
+    void step_world_market_prices_daily();
+    void step_geo_economic_ai_slice();
+    void step_diplomacy_and_aid_daily();
+    bool has_sanction_flag(int32_t issuer_id, int32_t target_id, uint32_t flag) const;
+    bool is_commodity_embargoed(int32_t seller_id, int32_t buyer_id, uint16_t comm_id) const;
+    bool can_use_clearing(int32_t a_id, int32_t b_id, int32_t net_id) const;
+    bool find_overland_transit_path(int32_t seller_id, int32_t buyer_id,
+                                    std::vector<int32_t> &out_transit,
+                                    std::vector<Vector2> &out_waypoints) const;
+    void on_trade_ship_destroyed_cargo_loss(uint64_t ship_id, int32_t killer_cid);
+    void trigger_capital_flight_from_hub(int32_t custodian_id, int32_t severity);
+    int64_t get_country_gold_foreign(int32_t cid) const;
+    int64_t get_country_gold_frozen(int32_t cid) const;
+    int64_t get_country_gold_in_funds(int32_t cid) const;
+    int64_t get_country_cash_foreign(int32_t cid) const;
+    int64_t get_country_cash_frozen(int32_t cid) const;
+    bool try_acquire_unit_rare_inputs(int32_t cid, const std::string &unit_type,
+                                      bool &out_surrogate, int64_t &out_extra_cost_cents);
+    void record_diplomatic_action(int32_t actor_id, int32_t target_id, DiploActionType atype,
+                                  int32_t magnitude = 100, uint32_t context_flags = 0);
+    int32_t compute_analyzer_relation_bonus_tenths(int32_t a, int32_t b) const;
+    void recall_expeditionary_for_war_end(int32_t a, int32_t b);
+    void evaluate_ai_aid_requests_and_offers(int32_t cid);
+    void serialize_geo_economy_v10(std::vector<uint8_t> &out_buf) const;
+    bool deserialize_geo_economy_v10(const uint8_t *data, size_t size, size_t &pos);
+    void serialize_geo_network_delta(std::vector<uint8_t> &out_buf);
+    void apply_geo_network_delta(const uint8_t *data, size_t size, size_t &pos);
 
     void paint_bunker_or_aa_in_region(int32_t region_id, bool is_aa, uint8_t new_level);
     int32_t submit_lasso_internal(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode,
@@ -1513,6 +1609,67 @@ public:
     bool deserialize_world_bytes(const PackedByteArray &compressed);
     bool save_world_to_file(const String &path) const;
     bool load_world_from_file(const String &path);
+
+    // =================== GEO-ECONOMY, PERIODIC TABLE, TRADE, LOANS, FUNDS, SANCTIONS, RELATION ANALYZER & AID API ===================
+    Array get_periodic_table_catalog() const;
+    Dictionary get_country_economy_snapshot(int32_t country_id) const;
+    Dictionary get_world_market_snapshot(int32_t viewer_cid) const;
+    Dictionary get_trade_offers_and_contracts(int32_t country_id) const;
+    Array get_trade_corridors_for_map(int32_t viewer_cid) const;
+    Dictionary get_finance_and_funds_snapshot(int32_t country_id) const;
+    Dictionary get_sanctions_and_freezes_snapshot(int32_t country_id) const;
+    Dictionary get_relation_dossier(int32_t viewer_cid, int32_t target_cid) const;
+    Dictionary preview_diplomatic_action(int32_t actor_id, int32_t target_id, int32_t action_type, int32_t magnitude) const;
+    Dictionary get_aid_requests_snapshot(int32_t country_id) const;
+
+    bool cmd_set_fiscal_policy(int32_t country_id, int32_t tax_pct, int32_t mil_pct, int32_t social_pct,
+                               int32_t infra_pct, int32_t subsidy_pct, bool auto_import);
+    Dictionary cmd_issue_currency_emission(int32_t country_id, int64_t amount_cents);
+    bool cmd_set_trade_policy(int32_t country_id, int32_t base_tariff_bps, int32_t transit_fee_bps,
+                              int32_t partner_id, int32_t partner_tariff_bps, int32_t export_ban_cid,
+                              bool ban_val, int32_t close_transit_cid, bool close_val);
+    Dictionary cmd_upgrade_pipeline(int32_t country_id);
+    Dictionary cmd_create_or_join_customs_union(int32_t country_id, const String &name, int32_t join_union_id, int32_t ext_tariff_bps);
+    Dictionary cmd_spot_trade(int32_t country_id, int32_t commodity_id, int64_t qty_units, bool is_buy);
+
+    int32_t cmd_propose_trade_offer(int32_t actor_id, const Dictionary &offer_dict);
+    bool cmd_counter_trade_offer(int32_t actor_id, int32_t offer_id, const Dictionary &counter_dict);
+    Dictionary cmd_respond_trade_offer(int32_t actor_id, int32_t offer_id, bool accept);
+    bool cmd_cancel_trade_contract(int32_t actor_id, int32_t contract_id);
+
+    Dictionary cmd_take_domestic_loan(int32_t country_id, int64_t amount_cents, int32_t term_days, bool monetize_cb);
+    Dictionary cmd_repay_loan_early(int32_t country_id, int32_t loan_id, int64_t pay_cents);
+    int32_t cmd_propose_external_loan(int32_t actor_id, const Dictionary &loan_dict);
+    bool cmd_counter_external_loan(int32_t actor_id, int32_t loan_id, const Dictionary &counter_dict);
+    Dictionary cmd_respond_external_loan(int32_t actor_id, int32_t loan_id, bool accept);
+    Dictionary cmd_restructure_loan(int32_t actor_id, int32_t loan_id, int32_t extra_days, int32_t new_rate_bps, int32_t haircut_pct);
+    Dictionary cmd_default_loan(int32_t borrower_id, int32_t loan_id);
+
+    Dictionary cmd_deposit_foreign_reserve(int32_t owner_id, int32_t custodian_id, bool is_gold, int64_t amount);
+    Dictionary cmd_withdraw_foreign_reserve(int32_t owner_id, int32_t deposit_id, int64_t amount);
+    bool cmd_switch_clearing_network(int32_t country_id, int32_t network_id);
+
+    int32_t cmd_create_fund(int32_t owner_id, const String &name, int32_t kind, int32_t strategy,
+                            int32_t custodian_hub_id, int32_t auto_bps, int32_t voting_mode);
+    Dictionary cmd_fund_transfer(int32_t country_id, int32_t fund_id, bool is_deposit, bool is_gold, int64_t amount);
+    int32_t cmd_fund_propose_tranche(int32_t proposer_id, int32_t fund_id, int32_t recipient_id, int32_t tranche_kind, int64_t amount_cents);
+    Dictionary cmd_fund_vote_tranche(int32_t voter_id, int32_t fund_id, int32_t prop_id, bool vote_yes);
+
+    Dictionary cmd_impose_sanctions(int32_t issuer_id, int32_t target_id, int32_t flags, bool is_counter, bool require_gold);
+    bool cmd_lift_sanctions(int32_t issuer_id, int32_t target_id);
+    Dictionary cmd_manage_frozen_asset(int32_t custodian_id, int32_t frozen_id, int32_t action, int32_t beneficiary_cid, int32_t target_fund_id);
+
+    Dictionary cmd_substantive_diplomacy(int32_t actor_id, int32_t target_id, const String &action_kind, const Dictionary &params);
+    int32_t cmd_create_aid_request(int32_t requester_id, int32_t recipient_id, int32_t wanted_flags,
+                                   int32_t comm_id, int64_t comm_qty, int64_t money_cents, int32_t divisions);
+    Dictionary cmd_respond_aid_request(int32_t responder_id, int32_t req_id, const Dictionary &response);
+    int32_t cmd_recall_expeditionary(int32_t owner_id, int32_t host_id);
+    Dictionary cmd_sign_peace_treaty_ex(int32_t actor_id, int32_t target_id, const String &treaty_type, const Dictionary &clauses);
+
+    void set_show_trade_routes_layer(bool enabled);
+    bool get_show_trade_routes_layer() const { return show_trade_routes_layer; }
+    Dictionary verify_ledger_conservation() const;
+    int64_t compute_state_hash() const;
 };
 
 } // namespace godot

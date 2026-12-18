@@ -40,6 +40,9 @@ set(PIXELWAR_SOURCES
     src/enet_transport.cpp
     src/world_sim.cpp
     src/tactical_renderer.cpp
+    src/geo_economy_catalog.cpp
+    src/geo_economy_sim.cpp
+    src/geo_diplomacy_sim.cpp
 )
 
 add_library(pixelwar_core SHARED ${PIXELWAR_SOURCES})
@@ -60,11 +63,11 @@ if(WIN32)
     else()
         if(GODOTCPP_TARGET STREQUAL "template_release")
             target_compile_definitions(pixelwar_core PRIVATE NDEBUG)
-            target_compile_options(pixelwar_core PRIVATE -std=c++20 -O3 -flto)
-            target_link_options(pixelwar_core PRIVATE -flto -static-libgcc -static-libstdc++)
+            target_compile_options(pixelwar_core PRIVATE -std=c++20 -O3 -flto=auto)
+            target_link_options(pixelwar_core PRIVATE -flto=auto -static -static-libgcc -static-libstdc++)
         else()
             target_compile_options(pixelwar_core PRIVATE -std=c++20 -O2)
-            target_link_options(pixelwar_core PRIVATE -static-libgcc -static-libstdc++)
+            target_link_options(pixelwar_core PRIVATE -static -static-libgcc -static-libstdc++)
         endif()
     endif()
 elseif(UNIX)

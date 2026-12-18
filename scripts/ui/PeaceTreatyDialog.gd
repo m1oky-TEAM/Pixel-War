@@ -21,6 +21,10 @@ var _option_btns: Dictionary = {}
 var _option_descs: Dictionary = {}
 var _status_lbl: Label
 var _btn_confirm: Button
+var _chk_unfreeze: CheckBox
+var _chk_lift_sanc: CheckBox
+var _chk_forgive_debt: CheckBox
+var _chk_trade_pact: CheckBox
 
 
 func _ready() -> void:
@@ -30,7 +34,7 @@ func _ready() -> void:
 		AudioSynth.play_click()
 	)
 	configure_dossier(
-		Vector2(780, 680),
+		Vector2(800, 750),
 		"ДОСЬЕ № МД-01 // ИТОГИ ВОЙНЫ И МИРНЫЙ ДОГОВОР",
 		"МИРНЫЙ ДОГОВОР",
 		"Условия прекращения боевых действий и территориального урегулирования",
@@ -129,6 +133,21 @@ func _build_treaty_body() -> void:
 		_option_btns[key] = btn
 		_option_descs[key] = str(d[1])
 
+	add_section_title("Экономические и финансовые статьи мирного договора")
+	var eco_box := make_inset_panel(10, 6)
+	content_vbox.add_child(eco_box)
+	var egrid := GridContainer.new()
+	egrid.columns = 2
+	egrid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	egrid.add_theme_constant_override("h_separation", 8)
+	egrid.add_theme_constant_override("v_separation", 4)
+	eco_box.add_child(egrid)
+
+	_chk_unfreeze = _make_paper_chk(egrid, "Разморозить резервы и золото сторон", true)
+	_chk_lift_sanc = _make_paper_chk(egrid, "Снять экономические санкции", true)
+	_chk_forgive_debt = _make_paper_chk(egrid, "Списать просроченные взаимные долги", false)
+	_chk_trade_pact = _make_paper_chk(egrid, "Восстановить торговый пакт и транзит", false)
+
 	# Status note above signature footer
 	_status_lbl = Label.new()
 	_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
@@ -188,7 +207,7 @@ func open_for_war(winner_id: int, loser_id: int) -> void:
 		"Мирные переговоры: %s (капитуляция врага: %d%%)" % [str(_preview.get("war_name", "")), int(_preview.get("loser_cap_pct", 0))]
 	)
 	configure_dossier(
-		Vector2(780, 680),
+		Vector2(800, 750),
 		"ДОСЬЕ № МД-01 // %s" % ("АКТ КАПИТУЛЯЦИИ" if forced else "МИРНАЯ КОНФЕРЕНЦИЯ"),
 		"МИРНЫЙ ДОГОВОР",
 		sub_txt,
@@ -274,14 +293,39 @@ func _update_option_styles() -> void:
 			DesignTokens.style_button(b, "dossier", 12, 8)
 
 
+func _make_paper_chk(parent: Control, txt: String, def_on: bool) -> CheckBox:
+	var c := CheckBox.new()
+	c.text = txt
+	c.button_pressed = def_on
+	c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	c.custom_minimum_size = Vector2(0, 28)
+	DesignTokens.style_button(c, "dossier", 8, 4)
+	var sb_on := DesignTokens.make_flat_edges(DesignTokens.PAPER_HOVER, DesignTokens.PAPER_SEAL_RED, 3, 1, 1, 1, 0, 8, 4)
+	c.add_theme_stylebox_override("pressed", sb_on)
+	c.add_theme_stylebox_override("hover_pressed", sb_on)
+	DesignTokens.apply_ui(c, 11, "medium", DesignTokens.PAPER_INK)
+	c.add_theme_color_override("font_color", DesignTokens.PAPER_INK)
+	c.add_theme_color_override("font_hover_color", DesignTokens.PAPER_INK)
+	c.add_theme_color_override("font_pressed_color", DesignTokens.PAPER_INK)
+	c.add_theme_color_override("font_hover_pressed_color", DesignTokens.PAPER_INK)
+	parent.add_child(c)
+	return c
+
+
 func _on_confirm_pressed() -> void:
 	if GameBridge.sim == null or _loser_id <= 0:
 		return
 	GameBridge.submit_command({
-		"action": "sign_peace_treaty",
+		"action": "sign_peace_treaty_ex",
 		"country_id": _winner_id,
 		"target_id": _loser_id,
 		"treaty_type": _selected_treaty,
+		"clauses": {
+			"unfreeze_assets": _chk_unfreeze.button_pressed if _chk_unfreeze != null else false,
+			"lift_sanctions": _chk_lift_sanc.button_pressed if _chk_lift_sanc != null else false,
+			"forgive_debts": _chk_forgive_debt.button_pressed if _chk_forgive_debt != null else false,
+			"trade_pact": _chk_trade_pact.button_pressed if _chk_trade_pact != null else false,
+		},
 	})
 	AudioSynth.play_alliance()
 	close_dossier()

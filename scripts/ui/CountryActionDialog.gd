@@ -33,7 +33,19 @@ var _reply_header_lbl: Label
 var _reply_body_lbl: Label
 
 var _actions_box: VBoxContainer
-var _btn_improve: Button
+var _forecast_lbl: Label
+var _rel_dossier_box: VBoxContainer
+var _rel_trend_lbl: Label
+var _rel_mods_lbl: Label
+var _rel_ledger_lbl: Label
+var _rel_dossier_modal: DossierPanel = null
+var _btn_dossier_open: Button
+var _btn_visit: Button
+var _btn_humanitarian: Button
+var _btn_res_gift: Button
+var _btn_guarantee: Button
+var _btn_forgive_debt: Button
+var _btn_aid_request: Button
 var _btn_war: Button
 var _btn_peace: Button
 var _btn_territory_deal: Button
@@ -225,19 +237,92 @@ func _build_ui() -> void:
 	DesignTokens.apply_ui(_reply_body_lbl, 11, "regular", DesignTokens.TEXT_PRIMARY)
 	rep_vb.add_child(_reply_body_lbl)
 
+	# ==================== RELATION ANALYZER COMPACT PANEL & FORECAST ====================
+	var ra_card := PanelContainer.new()
+	ra_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 7))
+	root.add_child(ra_card)
+	_rel_dossier_box = VBoxContainer.new()
+	_rel_dossier_box.add_theme_constant_override("separation", 4)
+	ra_card.add_child(_rel_dossier_box)
+
+	var ra_hdr := HBoxContainer.new()
+	ra_hdr.add_theme_constant_override("separation", 6)
+	_rel_dossier_box.add_child(ra_hdr)
+
+	var ra_t := Label.new()
+	ra_t.text = "АНАЛИЗАТОР ОТНОШЕНИЙ"
+	ra_t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.apply_display(ra_t, 11, true, DesignTokens.ACCENT_AMBER)
+	ra_hdr.add_child(ra_t)
+
+	_btn_dossier_open = Button.new()
+	_btn_dossier_open.text = "Досье"
+	_btn_dossier_open.icon = IconLibrary.get_icon("relation_log")
+	_btn_dossier_open.custom_minimum_size = Vector2(76, 22)
+	DesignTokens.style_button(_btn_dossier_open, "normal", 6, 2)
+	_btn_dossier_open.pressed.connect(_open_relation_dossier_modal)
+	ra_hdr.add_child(_btn_dossier_open)
+
+	_rel_trend_lbl = Label.new()
+	_rel_trend_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	DesignTokens.apply_mono(_rel_trend_lbl, 10, true, DesignTokens.TEXT_PRIMARY)
+	_rel_dossier_box.add_child(_rel_trend_lbl)
+
+	_rel_mods_lbl = Label.new()
+	_rel_mods_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	DesignTokens.apply_ui(_rel_mods_lbl, 10, "regular", DesignTokens.TEXT_SECONDARY)
+	_rel_dossier_box.add_child(_rel_mods_lbl)
+
+	_rel_ledger_lbl = Label.new()
+	_rel_ledger_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	DesignTokens.apply_ui(_rel_ledger_lbl, 10, "regular", DesignTokens.TEXT_SECONDARY)
+	_rel_dossier_box.add_child(_rel_ledger_lbl)
+
+	_forecast_lbl = Label.new()
+	_forecast_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_forecast_lbl.text = "Наведите на действие для прогноза реакции цели, союзников и врагов."
+	DesignTokens.apply_mono(_forecast_lbl, 10, false, DesignTokens.ACCENT_AMBER)
+	_rel_dossier_box.add_child(_forecast_lbl)
+
 	# ==================== MAIN DIPLOMACY BUTTONS ====================
 	_actions_box = VBoxContainer.new()
 	_actions_box.add_theme_constant_override("separation", 6)
 	root.add_child(_actions_box)
 
-	_btn_improve = Button.new()
-	_btn_improve.text = "Улучшить отношения"
-	_btn_improve.tooltip_text = "Улучшить отношения с государством (требуется 25 полит. власти)"
-	_btn_improve.icon = IconLibrary.get_icon("diplomacy")
-	_btn_improve.custom_minimum_size = Vector2(0, 34)
-	DesignTokens.style_button(_btn_improve, "normal", 10, 5)
-	_btn_improve.pressed.connect(func(): _exec_diplo("improve_relations", ""))
-	_actions_box.add_child(_btn_improve)
+	var sub_grid := GridContainer.new()
+	sub_grid.columns = 2
+	sub_grid.add_theme_constant_override("h_separation", 6)
+	sub_grid.add_theme_constant_override("v_separation", 5)
+	_actions_box.add_child(sub_grid)
+
+	_btn_visit = _make_substantive_btn(sub_grid, "Госвизит", "diplomacy", 23, 100, "visit", {})
+	_btn_humanitarian = _make_substantive_btn(sub_grid, "Гумпомощь", "aid_request", 21, 100, "humanitarian_aid", {"money_cents": 8000, "food_qty": 2500})
+	_btn_res_gift = _make_substantive_btn(sub_grid, "Поставка топлива", "pipeline", 22, 100, "resource_gift", {"commodity_id": 120, "qty": 2500})
+	_btn_guarantee = _make_substantive_btn(sub_grid, "Гарантия защиты", "shield", 24, 100, "security_guarantee", {})
+
+	var sub_row2 := HBoxContainer.new()
+	sub_row2.add_theme_constant_override("separation", 6)
+	_actions_box.add_child(sub_row2)
+
+	_btn_forgive_debt = Button.new()
+	_btn_forgive_debt.text = "Списать долг"
+	_btn_forgive_debt.icon = IconLibrary.get_icon("loan")
+	_btn_forgive_debt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_forgive_debt.custom_minimum_size = Vector2(0, 30)
+	DesignTokens.style_button(_btn_forgive_debt, "normal", 8, 4)
+	_btn_forgive_debt.mouse_entered.connect(func(): _show_action_forecast(18, 100))
+	_btn_forgive_debt.pressed.connect(func(): _exec_substantive("debt_forgive", {}))
+	sub_row2.add_child(_btn_forgive_debt)
+
+	_btn_aid_request = Button.new()
+	_btn_aid_request.text = "Запросить помощь"
+	_btn_aid_request.icon = IconLibrary.get_icon("aid_request")
+	_btn_aid_request.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_aid_request.custom_minimum_size = Vector2(0, 30)
+	DesignTokens.style_button(_btn_aid_request, "amber", 8, 4)
+	_btn_aid_request.tooltip_text = "Запросить экспедиционные войска, ресурсы и финансовую помощь (работает к ИИ и к игроку)"
+	_btn_aid_request.pressed.connect(_on_request_aid_pressed)
+	sub_row2.add_child(_btn_aid_request)
 
 	_btn_war = Button.new()
 	_btn_war.text = "ОБЪЯВИТЬ ВОЙНУ"
@@ -245,6 +330,7 @@ func _build_ui() -> void:
 	_btn_war.custom_minimum_size = Vector2(0, 38)
 	DesignTokens.style_chamfer_cta(_btn_war, "danger", 9.0, 14, 6)
 	_btn_war.add_theme_font_size_override("font_size", 13)
+	_btn_war.mouse_entered.connect(func(): _show_action_forecast(0, 100))
 	_btn_war.pressed.connect(func():
 		_set_war_confirm_mode(true)
 		AudioSynth.play_click()
@@ -505,17 +591,16 @@ func refresh_content() -> void:
 	else:
 		_war_warn_lbl.text = "Выберите стратегическую цель кампании против государства %s." % str(tc.get("name", ""))
 
-	# Calm, clean button states without raw AI numeric scores
-	var pp_ok := float(me.get("political_power", 0.0)) >= 25.0
-	_btn_improve.disabled = at_war or not pp_ok or rel_val >= 100
-	if at_war:
-		_btn_improve.tooltip_text = "Недоступно во время войны"
-	elif rel_val >= 100:
-		_btn_improve.tooltip_text = "Достигнут максимальный уровень отношений"
-	elif not pp_ok:
-		_btn_improve.tooltip_text = "Требуется 25 ед. политической власти"
-	else:
-		_btn_improve.tooltip_text = "Повысить отношения с государством (25 полит. власти)"
+	# Refresh Relation Analyzer compact panel (score, trend, active modifiers, recent actions)
+	_refresh_relation_analyzer_panel()
+
+	# Substantive diplomacy button availability (ZERO magic points out of thin air!)
+	_btn_visit.disabled = at_war
+	_btn_humanitarian.disabled = at_war
+	_btn_res_gift.disabled = at_war
+	_btn_guarantee.disabled = at_war
+	_btn_forgive_debt.disabled = at_war
+	_btn_aid_request.disabled = at_war
 
 	_btn_war.visible = not at_war
 	_btn_war.disabled = is_ally or is_my_colony
@@ -688,3 +773,163 @@ func _exec_diplo(dtype: String, extra: String) -> void:
 		AudioSynth.play_confirm()
 	refresh_content()
 	action_completed.emit()
+
+
+func _make_substantive_btn(parent: Control, label_txt: String, icon_name: String, atype_int: int, mag: int, kind: String, params: Dictionary) -> Button:
+	var b := Button.new()
+	b.text = label_txt
+	b.icon = IconLibrary.get_icon(icon_name)
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b.custom_minimum_size = Vector2(0, 30)
+	DesignTokens.style_button(b, "normal", 7, 4)
+	DesignTokens.apply_ui(b, 11, "medium", DesignTokens.TEXT_PRIMARY)
+	b.mouse_entered.connect(func(): _show_action_forecast(atype_int, mag))
+	b.pressed.connect(func(): _exec_substantive(kind, params))
+	parent.add_child(b)
+	return b
+
+
+func _show_action_forecast(atype_int: int, mag: int) -> void:
+	if GameBridge.sim == null or _target_cid <= 0 or _forecast_lbl == null:
+		return
+	var prev: Dictionary = GameBridge.sim.call("preview_diplomatic_action", GameBridge.player_country_id, _target_cid, atype_int, mag)
+	var txt := str(prev.get("summary", ""))
+	if txt != "":
+		_forecast_lbl.text = "Прогноз реакции: " + txt
+
+
+func _exec_substantive(kind: String, params: Dictionary) -> void:
+	if _target_cid <= 0:
+		return
+	GameBridge.submit_command({
+		"action": "substantive_diplomacy",
+		"target_id": _target_cid,
+		"action_kind": kind,
+		"params": params,
+	})
+	AudioSynth.play_confirm()
+	refresh_content()
+	action_completed.emit()
+
+
+func _on_request_aid_pressed() -> void:
+	if _target_cid <= 0:
+		return
+	GameBridge.submit_command({
+		"action": "create_aid_request",
+		"recipient_id": _target_cid,
+		"wanted_flags": 0x0F, # Troops + Arms + Resources + Money
+		"comm_id": 120, # FUEL
+		"comm_qty": 3500,
+		"money_cents": 25000,
+		"divisions": 2,
+	})
+	AudioSynth.play_click()
+	_show_diplomatic_reply(_name_lbl.text, true, "Запрос о военной и экономической помощи направлен.")
+	refresh_content()
+
+
+func _refresh_relation_analyzer_panel() -> void:
+	if GameBridge.sim == null or _target_cid <= 0 or _rel_trend_lbl == null:
+		return
+	var dos: Dictionary = GameBridge.sim.call("get_relation_dossier", GameBridge.player_country_id, _target_cid)
+	if dos.is_empty():
+		return
+	var trend := str(dos.get("trend", "стабильно"))
+	var gtr := int(dos.get("target_global_trust", 700))
+	var ftr := int(dos.get("target_financial_trust", 650))
+	var guar := " | Гарантия" if bool(dos.get("has_guarantee", false)) else ""
+	_rel_trend_lbl.text = "Тренд: %s  |  Доверие мира: %d  |  Банки: %d%s" % [trend, gtr, ftr, guar]
+
+	var mods: Array = dos.get("modifiers", [])
+	if mods.is_empty():
+		_rel_mods_lbl.text = "Активных модификаторов поступков пока нет."
+	else:
+		var m_parts: Array[String] = []
+		for i in range(mini(mods.size(), 4)):
+			var m: Dictionary = mods[i]
+			var v := float(m.get("value", 0.0))
+			m_parts.append("%s (%+.1f, %d дн.)" % [str(m.get("label_ru", "")), v, int(m.get("days_left", 0))])
+		_rel_mods_lbl.text = "Модификаторы: " + "; ".join(m_parts)
+
+	var led: Array = dos.get("ledger", [])
+	if led.is_empty():
+		_rel_ledger_lbl.text = "Журнал действий: значимых событий ещё нет."
+	else:
+		var last: Dictionary = led[0]
+		_rel_ledger_lbl.text = "Последнее: %s -> %s (%s, день %d)" % [
+			str(last.get("actor_name", "")), str(last.get("target_name", "")),
+			str(last.get("label_ru", "")), int(last.get("day", 0))
+		]
+
+
+func _open_relation_dossier_modal() -> void:
+	if GameBridge.sim == null or _target_cid <= 0:
+		return
+	if _rel_dossier_modal == null:
+		_rel_dossier_modal = DossierPanel.new()
+		_rel_dossier_modal.name = "RelationDossierPanel"
+		get_parent().add_child(_rel_dossier_modal)
+		_rel_dossier_modal.close_requested.connect(func(): _rel_dossier_modal.close_dossier())
+
+	var dos: Dictionary = GameBridge.sim.call("get_relation_dossier", GameBridge.player_country_id, _target_cid)
+	var tc: Dictionary = GameBridge.sim.call("get_country_info", _target_cid)
+	var ws: Dictionary = GameBridge.sim.call("get_world_summary")
+	_rel_dossier_modal.configure_dossier(
+		Vector2(740, 620),
+		"ДОСЬЕ МИД // АНАЛИЗ ОТНОШЕНИЙ И ЖУРНАЛ ПОСТУПКОВ",
+		"ДОСЬЕ ОТНОШЕНИЙ: " + str(tc.get("name", "")).to_upper(),
+		"Итоговый счёт: %+.1f  |  Тренд: %s  |  Доверие мира: %d/1000  |  Доверие к банкам: %d/1000" % [
+			float(dos.get("score", 0.0)), str(dos.get("trend", "стабильно")),
+			int(dos.get("target_global_trust", 700)), int(dos.get("target_financial_trust", 650))
+		],
+		"МИД",
+		false,
+		str(ws.get("date", ""))
+	)
+	_rel_dossier_modal.clear_content()
+	_rel_dossier_modal.clear_footer()
+
+	_rel_dossier_modal.add_section_title("Активные модификаторы отношений")
+	var mods: Array = dos.get("modifiers", [])
+	if mods.is_empty():
+		var nl := Label.new()
+		nl.text = "Активных модификаторов нет — отношения определяются структурой союзов и строем."
+		DesignTokens.apply_ui(nl, 11, "regular", DesignTokens.PAPER_INK_MUTED)
+		_rel_dossier_modal.content_vbox.add_child(nl)
+	else:
+		for m in mods:
+			var card := _rel_dossier_modal.make_inset_panel(10, 6)
+			_rel_dossier_modal.content_vbox.add_child(card)
+			var v := float(m.get("value", 0.0))
+			var lb := Label.new()
+			lb.text = "%+.1f  |  %s  |  Затухание через %d дн." % [v, str(m.get("label_ru", "")), int(m.get("days_left", 0))]
+			DesignTokens.apply_mono(lb, 11, true, Color("#24592C") if v >= 0.0 else DesignTokens.PAPER_SEAL_RED)
+			card.add_child(lb)
+
+	_rel_dossier_modal.add_section_title("Журнал реальных поступков (прямые и вторичные реакции)")
+	var led: Array = dos.get("ledger", [])
+	if led.is_empty():
+		var nl2 := Label.new()
+		nl2.text = "Журнал событий пуст."
+		DesignTokens.apply_ui(nl2, 11, "regular", DesignTokens.PAPER_INK_MUTED)
+		_rel_dossier_modal.content_vbox.add_child(nl2)
+	else:
+		for rec in led:
+			var card2 := _rel_dossier_modal.make_inset_panel(10, 5)
+			_rel_dossier_modal.content_vbox.add_child(card2)
+			var lb2 := Label.new()
+			lb2.autowrap_mode = TextServer.AUTOWRAP_WORD
+			lb2.text = "День %d  |  %s -> %s  |  %s (масштаб %d)" % [
+				int(rec.get("day", 0)), str(rec.get("actor_name", "")),
+				str(rec.get("target_name", "")), str(rec.get("label_ru", "")), int(rec.get("magnitude", 100))
+			]
+			DesignTokens.apply_mono(lb2, 10, false, DesignTokens.PAPER_INK)
+			card2.add_child(lb2)
+
+	var cb := Button.new()
+	cb.text = "Закрыть досье"
+	DesignTokens.style_button(cb, "dossier", 10, 5)
+	cb.pressed.connect(func(): _rel_dossier_modal.close_dossier())
+	_rel_dossier_modal.footer_hbox.add_child(cb)
+	_rel_dossier_modal.open_dossier()

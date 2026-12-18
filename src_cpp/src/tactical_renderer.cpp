@@ -1234,7 +1234,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
                 }
             }
         }
-        if (!any_ent_visible && !maritime_trade_routes.empty()) {
+        if (!any_ent_visible && show_trade_routes_layer && (!maritime_trade_routes.empty() || !trade_contracts.empty())) {
             for (const auto &tkv : maritime_trade_routes) {
                 const auto &tr = tkv.second;
                 if (!tr.active || tr.sea_path.empty()) continue;
@@ -1245,6 +1245,18 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
                     }
                 }
                 if (any_ent_visible) break;
+            }
+            if (!any_ent_visible) {
+                for (const auto &tc : trade_contracts) {
+                    if (!tc.active || tc.corridor_waypoints.size() < 2) continue;
+                    for (const Vector2 &wp : tc.corridor_waypoints) {
+                        if (cam_rect.has_point(Vector2(wp.x * map_scale, wp.y * map_scale))) {
+                            any_ent_visible = true;
+                            break;
+                        }
+                    }
+                    if (any_ent_visible) break;
+                }
             }
         }
         if (!any_ent_visible) {
@@ -1399,8 +1411,8 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
         batch_circle_filled(rb_pts_ground, rb_col_ground, rb_idx_ground, sm_x, sm_y, (2.2f + frac * 3.0f) * inv_z, 8, Color(0.24f, 0.25f, 0.28f, alpha * 0.55f));
     }
 
-    // 7b. Maritime Trade Routes (Layer 2 ground, Digital HQ steel-blue dashed sea lanes, viewport-culled)
-    if (!maritime_trade_routes.empty()) {
+    // 7b. Maritime Trade Routes, Overland Corridors/Pipelines & Expeditionary Route Markers (Layer 2 ground, viewport-culled)
+    if (show_trade_routes_layer && !maritime_trade_routes.empty()) {
         const float lane_dash = 6.0f * inv_z;
         const Color col_own_lane(0.36f, 0.66f, 0.78f, 0.78f);
         const Color col_other_lane(0.30f, 0.50f, 0.60f, 0.36f);
@@ -1431,6 +1443,71 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
             }
             if (cam_rect.has_point(Vector2(bx, by))) {
                 batch_ring(rb_pts_ground, rb_col_ground, rb_idx_ground, bx, by, 4.2f * inv_z, 12, 1.15f * inv_z, lc);
+            }
+        }
+    }
+    if (show_trade_routes_layer && !trade_contracts.empty()) {
+        const float cor_dash = 7.5f * inv_z;
+        const Color col_pipe(0.85f, 0.61f, 0.15f, 0.80f);      // Digital HQ amber for fuel pipelines
+        const Color col_land(0.32f, 0.72f, 0.56f, 0.72f);      // Steel-emerald for overland rail corridors
+        const Color col_gray(0.68f, 0.62f, 0.44f, 0.68f);      // Muted ochre for parallel import relays
+        const Color col_blocked(0.82f, 0.28f, 0.24f, 0.85f);   // Alert crimson for blocked/embargoed corridor
+        for (const auto &tc : trade_contracts) {
+            if (!tc.active) continue;
+            const bool is_mine_c = (tc.seller_id == player_cid || tc.buyer_id == player_cid || tc.parallel_broker_id == player_cid);
+            if (!is_mine_c && z < 0.80f) continue;
+            std::vector<Vector2> pts = tc.corridor_waypoints;
+            if (pts.size() < 2) {
+                const CountryData *cs = get_country_ptr(tc.seller_id);
+                const CountryData *cb = get_country_ptr(tc.buyer_id);
+                if (!cs || !cb) continue;
+                pts.clear();
+                pts.emplace_back(cs->cap_x, cs->cap_y);
+                if (tc.parallel_broker_id > 0) {
+                    if (const CountryData *cm = get_country_ptr(tc.parallel_broker_id)) {
+                        pts.emplace_back(cm->cap_x, cm->cap_y);
+                    }
+                }
+                pts.emplace_back(cb->cap_x, cb->cap_y);
+            }
+            Color lc = col_land;
+            if (tc.paused_blocked) lc = col_blocked;
+            else if (tc.parallel_broker_id > 0) lc = col_gray;
+            else if (tc.route_mode == 2 || tc.commodity_id == static_cast<uint16_t>(CommodityId::FUEL)) lc = col_pipe;
+            if (!is_mine_c) lc.a *= 0.42f;
+            const float cw = (is_mine_c ? 2.0f : 1.25f) * inv_z;
+            for (size_t i = 0; i + 1 < pts.size(); ++i) {
+                const float x0 = pts[i].x * map_scale;
+                const float y0 = pts[i].y * map_scale;
+                const float x1 = pts[i + 1].x * map_scale;
+                const float y1 = pts[i + 1].y * map_scale;
+                if (!cam_rect.has_point(Vector2(x0, y0)) && !cam_rect.has_point(Vector2(x1, y1))) continue;
+                batch_dashed_line(rb_pts_ground, rb_col_ground, rb_idx_ground, x0, y0, x1, y1, cw, cor_dash, lc);
+            }
+            // Draw transit hub nodes & blocked X markers
+            for (size_t i = 0; i < pts.size(); ++i) {
+                const float px = pts[i].x * map_scale;
+                const float py = pts[i].y * map_scale;
+                if (!cam_rect.has_point(Vector2(px, py))) continue;
+                const bool is_transit = (i > 0 && i + 1 < pts.size());
+                batch_ring(rb_pts_ground, rb_col_ground, rb_idx_ground, px, py,
+                           (is_transit ? 5.4f : 3.8f) * inv_z, 12, 1.25f * inv_z, lc);
+            }
+        }
+    }
+    // 7c. Expeditionary Corps Tactical Ground Rings & Route Lines (Amber Allied Force indicator)
+    {
+        const Color col_exp(0.85f, 0.61f, 0.15f, 0.85f);
+        for (const UnitData &u : uvec) {
+            if (u.hp <= 0.0f || u.expeditionary_owner_id <= 0 || u.garrison_base_id > 0 || u.embarked_ship_id > 0) continue;
+            const float ux = u.x * map_scale;
+            const float uy = u.y * map_scale;
+            if (!cam_rect.has_point(Vector2(ux, uy))) continue;
+            batch_ring(rb_pts_ground, rb_col_ground, rb_idx_ground, ux, uy, 8.8f * inv_z, 14, 1.4f * inv_z, col_exp);
+            const float tx = u.target_x * map_scale;
+            const float ty = u.target_y * map_scale;
+            if ((tx - ux) * (tx - ux) + (ty - uy) * (ty - uy) > (4.0f * map_scale) * (4.0f * map_scale)) {
+                batch_dashed_line(rb_pts_ground, rb_col_ground, rb_idx_ground, ux, uy, tx, ty, 1.5f * inv_z, 6.0f * inv_z, col_exp);
             }
         }
     }
