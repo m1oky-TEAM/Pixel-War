@@ -1066,64 +1066,8 @@ Dictionary PixelWarSim::cmd_sign_peace_treaty_ex(int32_t actor_id, int32_t targe
     return res;
 }
 
-// ============================================================================
-// DETERMINISTIC STATE HASH (FOR SP/MP ENet PARITY VERIFICATION)
-// ============================================================================
-
-int64_t PixelWarSim::compute_state_hash() const {
-    uint64_t h = 14695981039346656037ULL;
-    h = fnv1a_mix(h, sim_tick);
-    h = fnv1a_mix(h, static_cast<uint64_t>(total_sim_days));
-    for (const CountryEcoProfile &e : country_eco) {
-        if (!e.active) continue;
-        h = fnv1a_mix(h, static_cast<uint64_t>(e.country_id));
-        h = fnv1a_mix(h, static_cast<uint64_t>(e.treasury_cents));
-        h = fnv1a_mix(h, static_cast<uint64_t>(e.domestic_credit_pool_cents));
-        h = fnv1a_mix(h, static_cast<uint64_t>(e.domestic_debt_cents));
-        h = fnv1a_mix(h, static_cast<uint64_t>(e.credit_rating));
-        h = fnv1a_mix(h, static_cast<uint64_t>(e.financial_trust));
-        h = fnv1a_mix(h, static_cast<uint64_t>(e.global_trust));
-        for (uint16_t k : get_strategic_core_commodity_ids()) {
-            h = fnv1a_mix(h, static_cast<uint64_t>(e.stock[k]));
-        }
-    }
-    h = fnv1a_mix(h, static_cast<uint64_t>(trade_contracts.size()));
-    for (const auto &tc : trade_contracts) {
-        if (!tc.active) continue;
-        h = fnv1a_mix(h, static_cast<uint64_t>(tc.id));
-        h = fnv1a_mix(h, static_cast<uint64_t>(tc.total_delivered_qty));
-        h = fnv1a_mix(h, static_cast<uint64_t>(tc.total_paid_cents));
-    }
-    h = fnv1a_mix(h, static_cast<uint64_t>(loan_contracts.size()));
-    for (const auto &ln : loan_contracts) {
-        h = fnv1a_mix(h, static_cast<uint64_t>(ln.id));
-        h = fnv1a_mix(h, static_cast<uint64_t>(ln.remaining_principal_cents));
-        h = fnv1a_mix(h, static_cast<uint64_t>(ln.status));
-    }
-    h = fnv1a_mix(h, static_cast<uint64_t>(frozen_assets.size()));
-    for (const auto &fa : frozen_assets) {
-        h = fnv1a_mix(h, static_cast<uint64_t>(fa.id));
-        h = fnv1a_mix(h, static_cast<uint64_t>(fa.principal_amount));
-        h = fnv1a_mix(h, static_cast<uint64_t>(fa.status));
-    }
-    h = fnv1a_mix(h, static_cast<uint64_t>(economic_funds.size()));
-    for (const auto &fn : economic_funds) {
-        h = fnv1a_mix(h, static_cast<uint64_t>(fn.id));
-        h = fnv1a_mix(h, static_cast<uint64_t>(fn.cash_cents));
-        h = fnv1a_mix(h, static_cast<uint64_t>(fn.gold_qty));
-    }
-    h = fnv1a_mix(h, static_cast<uint64_t>(diplo_action_ledger.size()));
-    for (const auto &rec : diplo_action_ledger) {
-        h = fnv1a_mix(h, rec.seq_id);
-        h = fnv1a_mix(h, static_cast<uint64_t>(rec.action_type));
-    }
-    h = fnv1a_mix(h, static_cast<uint64_t>(aid_requests.size()));
-    for (const auto &ar : aid_requests) {
-        h = fnv1a_mix(h, static_cast<uint64_t>(ar.id));
-        h = fnv1a_mix(h, static_cast<uint64_t>(ar.status));
-    }
-    return static_cast<int64_t>(h);
-}
+// NOTE: compute_state_hash() & compute_subsystem_hashes() are implemented in mp_sync.cpp
+// covering all 5 subsystems (map, units, economy, diplomacy, rng).
 
 // ============================================================================
 // .pwsave v10 BINARY SERIALIZATION & COMPACT ENet DELTA SYNC

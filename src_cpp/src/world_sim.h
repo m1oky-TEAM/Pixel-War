@@ -1188,6 +1188,36 @@ private:
 
     std::vector<SimEvent> recent_events;
     std::mt19937 rng{20260401};
+    int32_t active_random_seed = 20260401;
+    uint64_t cached_map_checksum = 0;
+    std::string debug_build_hash_override;
+
+    // Compact MTU-safe delta tracking (Host-side only, zero per-tick cost in SP!)
+    struct NetUnitKinematics {
+        uint16_t x_q = 0, y_q = 0, tx_q = 0, ty_q = 0, hp_q = 0;
+        uint8_t supply_org = 0, facing_q = 0, state_flags = 0, combat_weapon = 0;
+    };
+    std::unordered_map<uint64_t, uint64_t> net_known_unit_meta;
+    std::unordered_map<uint64_t, NetUnitKinematics> net_last_unit_kin;
+    std::unordered_map<int32_t, uint64_t> net_last_region_hash;
+    std::unordered_map<int32_t, uint64_t> net_last_country_hash;
+    std::unordered_map<int32_t, uint64_t> net_last_country_diplo_hash;
+    std::unordered_map<int32_t, uint64_t> net_last_country_tech_hash;
+    std::unordered_map<int32_t, uint64_t> net_last_eco_hash;
+    std::unordered_map<int32_t, std::array<int64_t, 64>> net_last_eco_core_stocks;
+    std::unordered_map<int32_t, std::array<int64_t, 64>> net_last_eco_core_escrow;
+    uint64_t net_last_geo_tables_hash = 0;
+    uint64_t net_last_diplo_ledger_seq = 0;
+    uint64_t net_last_market_hash = 0;
+    uint64_t net_last_queues_hash = 0;
+    uint64_t net_last_bases_hash = 0;
+    uint64_t net_last_lassos_hash = 0;
+    uint64_t net_last_routes_hash = 0;
+    uint64_t net_last_geo_version = UINT64_MAX;
+    int32_t net_last_geo_day = -1;
+    uint32_t net_unit_rr_cursor = 0;
+    uint64_t net_last_applied_unreliable_tick = 0;
+    uint64_t net_last_snapshot_tick = 0;
 
     // Opt-in zero-overhead internal tick profiler
     bool perf_profiling_enabled = false;
@@ -1609,6 +1639,21 @@ public:
     bool deserialize_world_bytes(const PackedByteArray &compressed);
     bool save_world_to_file(const String &path) const;
     bool load_world_from_file(const String &path);
+
+    // VPN-Optimized MTU-Safe Split Sync, Versioning & Subsystem Hashes (C++20)
+    int32_t get_protocol_version() const;
+    String get_core_build_hash() const;
+    void set_debug_build_hash_override(const String &override_hash);
+    int64_t get_map_checksum() const;
+    int64_t compute_baked_map_checksum(const String &regions_png_path, const String &terrain_png_path) const;
+    int32_t get_random_seed() const { return active_random_seed; }
+    void recompute_map_checksum();
+    void reset_network_delta_trackers();
+    Array pop_reliable_sync_packets(bool force_geo_if_dirty = false);
+    bool apply_reliable_sync_packet(const PackedByteArray &bytes);
+    Array build_unreliable_unit_slices(int32_t max_slice_bytes = 960);
+    bool apply_unreliable_unit_slice(const PackedByteArray &bytes);
+    Dictionary compute_subsystem_hashes() const;
 
     // =================== GEO-ECONOMY, PERIODIC TABLE, TRADE, LOANS, FUNDS, SANCTIONS, RELATION ANALYZER & AID API ===================
     Array get_periodic_table_catalog() const;

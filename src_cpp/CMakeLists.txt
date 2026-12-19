@@ -43,6 +43,7 @@ set(PIXELWAR_SOURCES
     src/geo_economy_catalog.cpp
     src/geo_economy_sim.cpp
     src/geo_diplomacy_sim.cpp
+    src/mp_sync.cpp
 )
 
 add_library(pixelwar_core SHARED ${PIXELWAR_SOURCES})

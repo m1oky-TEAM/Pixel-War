@@ -16,6 +16,13 @@ var peace_treaty_dlg: PeaceTreatyDialog
 var territory_deal_dlg: TerritoryDealDialog
 var economy_trade_dlg: EconomyTradeDialog
 
+# Clean Digital HQ sync/loading overlay for MP READY_BARRIER & RECONNECTING
+var _sync_overlay: PanelContainer
+var _sync_title_lbl: Label
+var _sync_detail_lbl: Label
+var _sync_bar: ProgressBar
+var _mp_bound_world: bool = false
+
 
 func _ready() -> void:
 	# Apply crisp three-tier MSDF typography globally (IBM Plex Sans UI body + JetBrains Mono numbers + Tektur display)
@@ -95,6 +102,8 @@ func _ready() -> void:
 	economy_trade_dlg.name = "EconomyTradeDialog"
 	ui_layer.add_child(economy_trade_dlg)
 
+	_build_sync_overlay(ui_layer)
+
 	hud.bind_controllers(map_ctrl, passport_dlg, country_action_dlg, war_analyzer_dlg, un_charter_dlg, military_base_dlg, peace_treaty_dlg, territory_deal_dlg, economy_trade_dlg)
 
 	menu_lobby.start_modern_world.connect(_on_start_modern_world)
@@ -102,6 +111,60 @@ func _ready() -> void:
 	custom_editor.launch_custom_game.connect(_on_launch_custom_game)
 	custom_editor.back_to_menu.connect(_on_return_to_menu)
 	hud.return_to_menu_requested.connect(_on_return_to_menu)
+
+	GameBridge.mp_sync_progress.connect(_on_mp_sync_progress)
+	GameBridge.mp_match_ready_to_enter.connect(_on_mp_match_ready_to_enter)
+	GameBridge.mp_sync_failed.connect(_on_mp_sync_failed)
+	GameBridge.mp_state_changed.connect(_on_mp_state_changed)
+
+
+func _build_sync_overlay(ui_layer: CanvasLayer) -> void:
+	_sync_overlay = PanelContainer.new()
+	_sync_overlay.name = "MPSyncOverlay"
+	_sync_overlay.visible = false
+	_sync_overlay.anchor_left = 0.5
+	_sync_overlay.anchor_right = 0.5
+	_sync_overlay.anchor_top = 0.5
+	_sync_overlay.anchor_bottom = 0.5
+	_sync_overlay.offset_left = -240
+	_sync_overlay.offset_right = 240
+	_sync_overlay.offset_top = -84
+	_sync_overlay.offset_bottom = 84
+	_sync_overlay.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_BASE, DesignTokens.ACCENT_AMBER, 1, 2, 18, 14))
+	ui_layer.add_child(_sync_overlay)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 10)
+	_sync_overlay.add_child(vb)
+
+	_sync_title_lbl = Label.new()
+	_sync_title_lbl.text = "СИНХРОНИЗАЦИЯ ПАРТИИ"
+	DesignTokens.apply_display(_sync_title_lbl, 14, true, DesignTokens.ACCENT_AMBER)
+	vb.add_child(_sync_title_lbl)
+
+	_sync_detail_lbl = Label.new()
+	_sync_detail_lbl.text = "Ожидание данных от хоста..."
+	_sync_detail_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	DesignTokens.apply_ui(_sync_detail_lbl, 12, "regular", DesignTokens.TEXT_PRIMARY)
+	vb.add_child(_sync_detail_lbl)
+
+	_sync_bar = ProgressBar.new()
+	_sync_bar.min_value = 0.0
+	_sync_bar.max_value = 100.0
+	_sync_bar.value = 0.0
+	_sync_bar.custom_minimum_size = Vector2(0, 18)
+	_sync_bar.show_percentage = true
+	vb.add_child(_sync_bar)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_END
+	vb.add_child(btn_row)
+
+	var cancel_btn := Button.new()
+	cancel_btn.text = "Выйти в лобби"
+	DesignTokens.style_button(cancel_btn, "red", 12, 4)
+	cancel_btn.pressed.connect(_on_return_to_menu)
+	btn_row.add_child(cancel_btn)
 
 
 func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
@@ -111,9 +174,33 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 	GameBridge.game_mode = "modern_world"
 	GameBridge.is_multiplayer = (mp_mode == "host" or mp_mode == "client" or mp_mode == "host_lobby" or mp_mode == "client_lobby")
 	GameBridge.is_host = (mp_mode != "client" and mp_mode != "client_lobby")
+	_mp_bound_world = false
 
 	if GameBridge.sim == null:
 		return
+
+	# MULTIPLAYER CLIENT: NEVER load a local world or run step_tick()! Wait strictly for verified host MatchManifest + Ch 1 snapshot!
+	if GameBridge.is_multiplayer and not GameBridge.is_host:
+		if mp_mode == "client" and GameBridge.net != null:
+			GameBridge.net.call("connect_to_host", host_ip, port)
+		menu_lobby.visible = false
+		custom_editor.visible = false
+		country_action_dlg.visible = false
+		if GameBridge.mp_world_ready_pending and GameBridge.sim.call("is_initialized"):
+			_enter_synced_mp_world()
+		else:
+			hud.visible = false
+			map_ctrl.visible = false
+			city_overlay.visible = false
+			_sync_title_lbl.text = "ЗАГРУЗКА ПАРТИИ С ХОСТА"
+			_sync_detail_lbl.text = "Ожидание подтверждённого снимка мира..."
+			_sync_bar.value = float(GameBridge.net.call("get_client_snapshot_progress")) * 100.0 if GameBridge.net != null else 0.0
+			_sync_overlay.visible = true
+		return
+
+	# SINGLEPLAYER OR MULTIPLAYER HOST: seed RNG BEFORE load_baked_world for 100% determinism!
+	if GameBridge.is_multiplayer and GameBridge.sim.has_method("set_random_seed"):
+		GameBridge.sim.call("set_random_seed", GameBridge.mp_random_seed)
 
 	var loaded := false
 	if save_path != "":
@@ -132,9 +219,6 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 		return
 
 	if GameBridge.is_multiplayer:
-		GameBridge.mp_in_match = true
-		if GameBridge.sim.has_method("set_random_seed"):
-			GameBridge.sim.call("set_random_seed", GameBridge.mp_random_seed)
 		GameBridge.sim.call("set_human_country", country_id)
 		GameBridge.sync_co_op_members_to_sim()
 	else:
@@ -144,6 +228,7 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 	map_ctrl.visible = true
 	city_overlay.visible = true
 	map_ctrl.bind_world_from_sim("res://data/world_map/terrain.png", true)
+	_mp_bound_world = true
 
 	if mp_mode == "host" and GameBridge.net != null:
 		GameBridge.net.call("start_server", "0.0.0.0", port, 8)
@@ -151,24 +236,75 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 			var cinfo: Dictionary = GameBridge.sim.call("get_country_info", country_id)
 			GameBridge.radmin.call("start_beacon_host", menu_lobby.get_lobby_name(), port,
 				"Современный мир", 1, 8, save_path != "", str(cinfo.get("name", "")))
+		GameBridge.host_begin_match_sync(GameBridge.mp_random_seed, 1)
 	elif mp_mode == "host_lobby" and GameBridge.net != null:
 		# ENet server & Radmin beacon are ALREADY running from the shared pre-match lobby!
-		# Push authoritative initial snapshot to all connected friends right away.
-		var snap: PackedByteArray = GameBridge.sim.call("serialize_world_bytes")
-		if snap.size() > 0:
-			GameBridge.net.call("broadcast_full_snapshot", snap)
-	elif mp_mode == "client" and GameBridge.net != null:
-		GameBridge.net.call("connect_to_host", host_ip, port)
-	elif mp_mode == "client_lobby" and GameBridge.net != null:
-		# Already connected to host ENet from the shared pre-match lobby — request snapshot!
-		GameBridge.net.call("request_full_snapshot")
+		# Begin authoritative MatchManifest + paced Ch 1 snapshot + READY_BARRIER!
+		GameBridge.host_begin_match_sync(GameBridge.mp_random_seed, 1)
+		if GameBridge.net_state == GameBridge.NetState.READY_BARRIER:
+			_sync_title_lbl.text = "ОЖИДАНИЕ ИГРОКОВ"
+			_sync_detail_lbl.text = "Передача снимка мира подключённым игрокам..."
+			_sync_bar.value = 0.0
+			_sync_overlay.visible = true
+	else:
+		GameBridge.game_speed = 1
 
 	menu_lobby.visible = false
 	custom_editor.visible = false
 	country_action_dlg.visible = false
 	hud.visible = true
-	GameBridge.game_speed = 1
 	hud.refresh_hud()
+
+
+func _enter_synced_mp_world() -> void:
+	GameBridge.mp_world_ready_pending = false
+	_sync_overlay.visible = false
+	menu_lobby.visible = false
+	custom_editor.visible = false
+	country_action_dlg.visible = false
+	if not _mp_bound_world:
+		map_ctrl.visible = true
+		city_overlay.visible = true
+		map_ctrl.bind_world_from_sim("res://data/world_map/terrain.png", true)
+		_mp_bound_world = true
+	else:
+		# Reconnect / mid-match resync: force clean visual re-bind & focus!
+		map_ctrl.bind_world_from_sim("res://data/world_map/terrain.png", true)
+	map_ctrl.focus_on_country(GameBridge.player_country_id, true)
+	hud.visible = true
+	hud.refresh_hud()
+
+
+func _on_mp_sync_progress(progress_pct: float, label_ru: String) -> void:
+	if _sync_overlay == null:
+		return
+	if GameBridge.net_state == GameBridge.NetState.LOADING_SNAPSHOT or GameBridge.net_state == GameBridge.NetState.READY_BARRIER or GameBridge.net_state == GameBridge.NetState.RECONNECTING:
+		_sync_bar.value = clampf(progress_pct, 0.0, 100.0)
+		if label_ru != "":
+			_sync_detail_lbl.text = label_ru
+		if not _mp_bound_world and not menu_lobby.visible:
+			_sync_overlay.visible = true
+
+
+func _on_mp_state_changed(new_state: int, status_ru: String) -> void:
+	if new_state == GameBridge.NetState.IN_GAME:
+		_sync_overlay.visible = false
+	elif new_state == GameBridge.NetState.READY_BARRIER and GameBridge.is_host:
+		_sync_title_lbl.text = "ОЖИДАНИЕ ИГРОКОВ"
+		_sync_detail_lbl.text = status_ru if status_ru != "" else "Ожидание подтверждения готовности..."
+		_sync_overlay.visible = true
+
+
+func _on_mp_match_ready_to_enter(_manifest: Dictionary) -> void:
+	if GameBridge.is_multiplayer and not GameBridge.is_host:
+		_enter_synced_mp_world()
+
+
+func _on_mp_sync_failed(reason: String) -> void:
+	_sync_overlay.visible = false
+	_on_return_to_menu()
+	if menu_lobby != null and menu_lobby.has_method("show_mp_error"):
+		menu_lobby.call("show_mp_error", reason)
 
 
 func _on_start_custom_editor(difficulty: int) -> void:
@@ -198,6 +334,9 @@ func _on_launch_custom_game(country_id: int) -> void:
 func _on_return_to_menu() -> void:
 	GameBridge.game_speed = 0
 	GameBridge.reset_multiplayer_session()
+	_mp_bound_world = false
+	if _sync_overlay != null:
+		_sync_overlay.visible = false
 	hud.visible = false
 	custom_editor.visible = false
 	country_action_dlg.visible = false

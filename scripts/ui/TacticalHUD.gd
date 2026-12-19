@@ -220,6 +220,20 @@ var _toast_panel: PanelContainer
 var _toast_lbl: Label
 var _toast_tween: Tween = null
 
+# Compact Digital HQ Network Diagnostics (MP only; 0 overhead in SP / when collapsed)
+var _net_diag_pill: Button
+var _net_diag_panel: PanelContainer
+var _net_diag_rtt_lbl: Label
+var _net_diag_loss_lbl: Label
+var _net_diag_bw_lbl: Label
+var _net_diag_queue_lbl: Label
+var _net_diag_tick_lbl: Label
+var _net_diag_sync_lbl: Label
+var _net_diag_cmd_lbl: Label
+var _net_diag_prog_bar: ProgressBar
+var _net_diag_resync_btn: Button
+var _net_diag_expanded: bool = false
+
 const GOV_KEYS := ["democracy", "authoritarian", "communism", "monarchy", "technocracy", "theocracy"]
 const GOV_NAMES := ["Демократия", "Авторитаризм", "Коммунизм", "Монархия", "Технократия", "Теократия"]
 const CONSC_NAMES := ["Добровольцы (1.5%)", "Ограниченный (3%)", "Расширенный (5.5%)", "Массовый (9.5%)", "Всеобщая мобилизация (16%)"]
@@ -243,6 +257,7 @@ func _ready() -> void:
 	offset_bottom = 0.0
 	_build_ui()
 	_build_coop_management_ui()
+	_build_net_diagnostics_ui()
 	GameBridge.state_updated.connect(refresh_hud)
 	GameBridge.country_context_changed.connect(_on_country_context_changed)
 	GameBridge.event_received.connect(_on_structured_event)
@@ -3469,6 +3484,7 @@ func refresh_hud() -> void:
 	_ping_box.visible = GameBridge.is_multiplayer and GameBridge.net != null
 	if _ping_box.visible:
 		_ping_lbl.text = "%d мс" % int(GameBridge.net.call("get_ping_ms"))
+	_refresh_net_diag()
 
 	if _drawer_open:
 		var tab_idx := _drawer_tabs.current_tab
@@ -4386,6 +4402,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if foc is LineEdit or foc is TextEdit or foc is SpinBox:
 		return
 	match k.keycode:
+		KEY_F9:
+			if GameBridge.is_multiplayer:
+				_toggle_net_diag()
 		KEY_SPACE:
 			GameBridge.set_mp_game_speed(0 if GameBridge.game_speed > 0 else 1)
 			_update_speed_buttons()
@@ -4886,3 +4905,151 @@ func _build_aid_request_card(req: Dictionary, is_incoming: bool) -> PanelContain
 		add_act.call("Санкции агрессору", "danger", {"accept": true, "impose_sanctions": true})
 		add_act.call("Отклонить", "ghost", {"accept": false})
 	return pc
+
+
+# =============================================================================
+# COMPACT DIGITAL HQ NETWORK DIAGNOSTICS PANEL (MP ONLY, F9 TOGGLE)
+# =============================================================================
+func _build_net_diagnostics_ui() -> void:
+	_net_diag_pill = Button.new()
+	_net_diag_pill.name = "NetDiagPill"
+	_net_diag_pill.visible = false
+	_net_diag_pill.anchor_left = 1.0
+	_net_diag_pill.anchor_right = 1.0
+	_net_diag_pill.anchor_top = 0.0
+	_net_diag_pill.anchor_bottom = 0.0
+	_net_diag_pill.offset_left = -168
+	_net_diag_pill.offset_right = -10
+	_net_diag_pill.offset_top = 48
+	_net_diag_pill.offset_bottom = 72
+	_net_diag_pill.icon = IconLibrary.get_icon("network")
+	_net_diag_pill.text = "0 мс | Синхр."
+	_net_diag_pill.tooltip_text = "Диагностика сети и синхронизации (F9)"
+	DesignTokens.style_button(_net_diag_pill, "recessed", 8, 2)
+	DesignTokens.apply_mono(_net_diag_pill, 10, true, DesignTokens.ACCENT_GREEN)
+	_net_diag_pill.pressed.connect(_toggle_net_diag)
+	add_child(_net_diag_pill)
+
+	_net_diag_panel = PanelContainer.new()
+	_net_diag_panel.name = "NetDiagPanel"
+	_net_diag_panel.visible = false
+	_net_diag_panel.anchor_left = 1.0
+	_net_diag_panel.anchor_right = 1.0
+	_net_diag_panel.anchor_top = 0.0
+	_net_diag_panel.anchor_bottom = 0.0
+	_net_diag_panel.offset_left = -312
+	_net_diag_panel.offset_right = -10
+	_net_diag_panel.offset_top = 76
+	_net_diag_panel.offset_bottom = 304
+	_net_diag_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_BASE, DesignTokens.ACCENT_AMBER, 1, 2, 10, 8))
+	add_child(_net_diag_panel)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 4)
+	_net_diag_panel.add_child(vb)
+
+	var hdr := HBoxContainer.new()
+	vb.add_child(hdr)
+	var hl := Label.new()
+	hl.text = "СЕТЬ И СИНХРОНИЗАЦИЯ [F9]"
+	hl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.apply_display(hl, 11, true, DesignTokens.ACCENT_AMBER)
+	hdr.add_child(hl)
+	var xb := Button.new()
+	xb.icon = IconLibrary.get_icon("close")
+	xb.custom_minimum_size = Vector2(22, 22)
+	DesignTokens.style_button(xb, "ghost", 2, 2)
+	xb.pressed.connect(_toggle_net_diag)
+	hdr.add_child(xb)
+
+	var add_row := func(k_txt: String) -> Label:
+		var hb := HBoxContainer.new()
+		vb.add_child(hb)
+		var kl := Label.new()
+		kl.text = k_txt
+		kl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		DesignTokens.apply_ui(kl, 10, "regular", DesignTokens.TEXT_SECONDARY)
+		hb.add_child(kl)
+		var vl := Label.new()
+		vl.text = "-"
+		vl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		DesignTokens.apply_mono(vl, 10, true, DesignTokens.TEXT_PRIMARY)
+		hb.add_child(vl)
+		return vl
+
+	_net_diag_rtt_lbl = add_row.call("Ping (RTT) / Jitter:")
+	_net_diag_loss_lbl = add_row.call("Потери пакетов:")
+	_net_diag_bw_lbl = add_row.call("Трафик вх / исх:")
+	_net_diag_queue_lbl = add_row.call("В полёте / Чанки:")
+	_net_diag_tick_lbl = add_row.call("Тик (разница):")
+	_net_diag_cmd_lbl = add_row.call("Отклик команд:")
+	_net_diag_sync_lbl = add_row.call("Статус:")
+
+	_net_diag_prog_bar = ProgressBar.new()
+	_net_diag_prog_bar.min_value = 0.0
+	_net_diag_prog_bar.max_value = 100.0
+	_net_diag_prog_bar.value = 100.0
+	_net_diag_prog_bar.custom_minimum_size = Vector2(0, 12)
+	_net_diag_prog_bar.show_percentage = false
+	vb.add_child(_net_diag_prog_bar)
+
+	_net_diag_resync_btn = Button.new()
+	_net_diag_resync_btn.text = "Синхронизировать"
+	_net_diag_resync_btn.icon = IconLibrary.get_icon("refresh")
+	_net_diag_resync_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.style_button(_net_diag_resync_btn, "amber", 8, 4)
+	_net_diag_resync_btn.pressed.connect(func():
+		AudioSynth.play_click()
+		if GameBridge.is_host:
+			GameBridge.host_broadcast_paced_resync("Принудительная синхронизация")
+		else:
+			GameBridge.request_manual_resync("Ручная синхронизация")
+	)
+	vb.add_child(_net_diag_resync_btn)
+
+
+func _toggle_net_diag() -> void:
+	_net_diag_expanded = not _net_diag_expanded
+	if _net_diag_panel != null:
+		_net_diag_panel.visible = _net_diag_expanded and GameBridge.is_multiplayer
+	if _net_diag_expanded:
+		_refresh_net_diag()
+
+
+func _refresh_net_diag() -> void:
+	if _net_diag_pill == null or _net_diag_panel == null:
+		return
+	if not GameBridge.is_multiplayer or GameBridge.net == null:
+		_net_diag_pill.visible = false
+		_net_diag_panel.visible = false
+		return
+	_net_diag_pill.visible = true
+	var st: Dictionary = GameBridge.net.call("get_network_stats")
+	var rtt := int(st.get("rtt_ms", 0))
+	var jit := int(st.get("jitter_ms", 0))
+	var loss := float(st.get("packet_loss_pct", 0.0))
+	var sync_ok := (GameBridge.mp_sync_status == "Синхронно")
+	var short_st := "Синхр." if sync_ok else ("Синх..." if GameBridge.mp_sync_status.begins_with("Синх") else "Рассинхр.")
+	_net_diag_pill.text = "%d мс | %s" % [rtt, short_st]
+	var pill_col := DesignTokens.ACCENT_GREEN if (sync_ok and rtt < 160 and loss < 4.0) else (
+		DesignTokens.ACCENT_AMBER if (sync_ok or GameBridge.mp_sync_status.begins_with("Синх")) else DesignTokens.ACCENT_RED
+	)
+	_net_diag_pill.add_theme_color_override("font_color", pill_col)
+
+	if not _net_diag_expanded:
+		_net_diag_panel.visible = false
+		return
+	_net_diag_panel.visible = true
+	_net_diag_rtt_lbl.text = "%d мс / %d мс" % [rtt, jit]
+	_net_diag_loss_lbl.text = "%.1f%%" % loss
+	_net_diag_loss_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED if loss >= 5.0 else (DesignTokens.ACCENT_AMBER if loss >= 1.5 else DesignTokens.ACCENT_GREEN))
+	_net_diag_bw_lbl.text = "%.1f / %.1f КБ/с" % [float(st.get("rx_kbps", 0.0)), float(st.get("tx_kbps", 0.0))]
+	_net_diag_queue_lbl.text = "%d Б / %d" % [int(st.get("reliable_in_transit", 0)), int(st.get("chunks_pending", 0))]
+	var loc_tick := int(GameBridge.sim.call("get_sim_tick")) if GameBridge.sim != null else 0
+	var tick_diff := maxi(0, GameBridge.mp_last_host_tick - loc_tick) if not GameBridge.is_host else 0
+	_net_diag_tick_lbl.text = "%d (Δ%d)" % [loc_tick, tick_diff]
+	_net_diag_cmd_lbl.text = ("%d мс" % GameBridge.mp_last_cmd_rtt_ms) if (not GameBridge.is_host and GameBridge.mp_last_cmd_rtt_ms > 0) else ("Хост" if GameBridge.is_host else "-")
+	_net_diag_sync_lbl.text = GameBridge.mp_sync_status
+	_net_diag_sync_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN if sync_ok else (DesignTokens.ACCENT_AMBER if GameBridge.mp_sync_status.begins_with("Синх") else DesignTokens.ACCENT_RED))
+	var prog := float(st.get("snapshot_progress_pct", 100.0))
+	_net_diag_prog_bar.value = clampf(prog, 0.0, 100.0)

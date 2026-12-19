@@ -33,8 +33,30 @@ signal incoming_territory_deal(deal: Dictionary, from_peer_id: int)
 signal territory_deal_resolved(ok: bool, message: String)
 signal geo_action_feedback(ok: bool, message: String)
 
+# Deterministic MP Handshake, Ready Barrier, Resync & Telemetry signals
+signal mp_state_changed(new_state: int, status_ru: String)
+signal mp_sync_progress(progress_pct: float, label_ru: String)
+signal mp_match_ready_to_enter(manifest: Dictionary)
+signal mp_sync_failed(reason: String)
+signal mp_desync_detected(subsystem: String, host_hash: int, local_hash: int)
+signal mp_cmd_acked(cmd_seq: int, rtt_ms: int)
+
+enum NetState {
+	OFFLINE,
+	LOBBY,
+	HANDSHAKE,
+	LOADING_SNAPSHOT,
+	READY_BARRIER,
+	IN_GAME,
+	RECONNECTING,
+}
+
 const GAME_VERSION := "1.0"
 const PROFILE_CFG_PATH := "user://player_profile.cfg"
+const MAP_REGIONS_PNG := "res://data/world_map/regions.png"
+const MAP_TERRAIN_PNG := "res://data/world_map/terrain.png"
+const READY_BARRIER_TIMEOUT_MS := 30000
+const SYNC_BEACON_TICK_INTERVAL := 60
 
 var sim: PixelWarSim = null
 var net: Node = null
@@ -43,10 +65,12 @@ var native_loaded: bool = false
 
 # Player Profile (persistent)
 var player_nickname: String = "Командир"
+var player_token: String = ""
 var cam_pan_sensitivity: float = 1.0
 var cam_zoom_speed: float = 1.0
 
 # Match & Multiplayer Session State
+var net_state: int = NetState.OFFLINE
 var player_country_id: int = 1
 var is_multiplayer: bool = false
 var is_host: bool = true
@@ -57,7 +81,36 @@ var active_room_name: String = "Партия Pixel-War"
 var room_password: String = "" # Host active password OR client pending password
 var pending_connect_password: String = ""
 var mp_random_seed: int = 20260401
-var mp_players: Dictionary = {} # peer_id (int) -> {id, name, country_id, country_name, role, ready, ping_ms}
+var mp_match_id: int = 0
+var mp_manifest: Dictionary = {}
+var mp_slots_by_token: Dictionary = {} # token (String) -> {slot_id, peer_id, token, country_id, country_name, role, display_name, is_connected, last_cmd_seq}
+var mp_peer_to_token: Dictionary = {}  # peer_id (int) -> token (String)
+var mp_next_slot_id: int = 1
+var mp_waiting_ready_peers: Dictionary = {} # peer_id (int) -> true (initial READY_BARRIER)
+var mp_peer_snapshot_hashes: Dictionary = {} # peer_id (int) -> {"tick": int, "hash": int}
+var mp_peer_pending_reliable_tail: Dictionary = {} # peer_id (int) -> Array[PackedByteArray]
+var mp_barrier_start_ms: int = 0
+var mp_barrier_target_speed: int = 1
+var mp_world_ready_pending: bool = false
+var mp_local_map_checksum: int = 0
+var mp_debug_protocol_override: int = -1 # For automated protocol mismatch testing only
+
+# Client command sequencing & telemetry
+var _client_cmd_seq: int = 0
+var _pending_cmd_times: Dictionary = {} # cmd_seq (int) -> sent_msec (int)
+var mp_last_cmd_rtt_ms: int = 0
+var mp_sync_status: String = "Синхронно"
+var mp_last_desync_subsystem: String = ""
+var mp_last_host_tick: int = 0
+var mp_sync_beacon_matches: int = 0
+var mp_resync_count: int = 0
+var _resync_cooldown_until_ms: int = 0
+var _pending_manifest_for_snapshot: Dictionary = {}
+var _pending_snapshot_bytes: PackedByteArray = PackedByteArray()
+var _pending_snapshot_tick: int = 0
+var _last_sync_progress_emit: float = -1.0
+
+var mp_players: Dictionary = {} # peer_id (int) -> {id, name, country_id, country_name, role, ready, ping_ms, token, slot_id}
 var mp_country_owners: Dictionary = {} # country_id (int) -> leader_peer_id (int)
 var coop_cursors: Dictionary = {} # peer_id (int) -> {nickname, country_id, x, y, box_active, bx0, by0, bx1, by1, tool_mode, updated_ms}
 
@@ -68,6 +121,10 @@ var sim_tick_accumulator: float = 0.0
 var sim_tick_rate: float = 12.0
 var _hud_timer: float = 0.0
 var _ping_sync_timer: float = 0.0
+var _net_send_timer: float = 0.0
+var _net_beacon_last_tick: int = 0
+var _net_beacon_wall_timer: float = 0.0
+var _host_ch1_outbox: Array = [] # FIFO pacing queue of {type, data} for Ch 1 reliable diffs & SyncBeacon (keeps reliableDataInTransit < 16KB so Ch 0 commands NEVER block!)
 var _delta_push_pending: bool = false
 
 
@@ -89,21 +146,60 @@ func _load_profile() -> void:
 		var saved_nick := str(cfg.get_value("profile", "nickname", player_nickname)).strip_edges()
 		if saved_nick != "":
 			player_nickname = saved_nick.substr(0, 20)
+		player_token = str(cfg.get_value("profile", "player_token", "")).strip_edges()
 		cam_pan_sensitivity = clampf(float(cfg.get_value("controls", "cam_pan", 1.0)), 0.5, 2.0)
 		cam_zoom_speed = clampf(float(cfg.get_value("controls", "cam_zoom", 1.0)), 0.6, 1.8)
 		var saved_vol := float(cfg.get_value("audio", "volume_pct", 65.0))
 		if AudioSynth != null and AudioSynth.has_method("set_volume_percent"):
 			AudioSynth.set_volume_percent(saved_vol)
+	if player_token == "":
+		var rng := RandomNumberGenerator.new()
+		rng.randomize()
+		player_token = "pw_%08x%08x" % [rng.randi(), rng.randi()]
+		save_profile()
 
 
 func save_profile() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("profile", "nickname", player_nickname)
+	cfg.set_value("profile", "player_token", player_token)
 	cfg.set_value("controls", "cam_pan", cam_pan_sensitivity)
 	cfg.set_value("controls", "cam_zoom", cam_zoom_speed)
 	if AudioSynth != null and AudioSynth.has_method("get_volume_percent"):
 		cfg.set_value("audio", "volume_pct", AudioSynth.get_volume_percent())
 	cfg.save(PROFILE_CFG_PATH)
+
+
+func get_local_protocol_version() -> int:
+	if mp_debug_protocol_override >= 0:
+		return mp_debug_protocol_override
+	if sim != null and sim.has_method("get_protocol_version"):
+		return int(sim.call("get_protocol_version"))
+	return 11
+
+
+func get_local_core_build_hash() -> String:
+	if sim != null and sim.has_method("get_core_build_hash"):
+		return str(sim.call("get_core_build_hash"))
+	return "PW11-UNKNOWN"
+
+
+func get_local_map_checksum() -> int:
+	if sim != null and sim.call("is_initialized") and sim.has_method("get_map_checksum"):
+		var cur: int = int(sim.call("get_map_checksum"))
+		if cur != 0:
+			mp_local_map_checksum = cur
+			return cur
+	if mp_local_map_checksum == 0 and sim != null and sim.has_method("compute_baked_map_checksum"):
+		mp_local_map_checksum = int(sim.call("compute_baked_map_checksum", MAP_REGIONS_PNG, MAP_TERRAIN_PNG))
+	return mp_local_map_checksum
+
+
+func _set_net_state(st: int, label_ru: String = "") -> void:
+	if net_state == st and label_ru == "":
+		return
+	net_state = st
+	mp_state_changed.emit(st, label_ru)
 
 
 func set_player_nickname(nick: String) -> void:
@@ -145,9 +241,36 @@ func reset_multiplayer_session() -> void:
 	mp_handshake_done = false
 	room_password = ""
 	pending_connect_password = ""
+	mp_match_id = 0
+	mp_manifest.clear()
+	mp_slots_by_token.clear()
+	mp_peer_to_token.clear()
+	mp_next_slot_id = 1
+	mp_waiting_ready_peers.clear()
+	mp_peer_snapshot_hashes.clear()
+	mp_peer_pending_reliable_tail.clear()
+	mp_world_ready_pending = false
+	_pending_manifest_for_snapshot.clear()
+	_pending_snapshot_bytes = PackedByteArray()
+	_pending_snapshot_tick = 0
+	_client_cmd_seq = 0
+	_pending_cmd_times.clear()
+	mp_last_cmd_rtt_ms = 0
+	mp_sync_status = "Синхронно"
+	mp_last_desync_subsystem = ""
+	mp_last_host_tick = 0
+	mp_sync_beacon_matches = 0
+	mp_resync_count = 0
+	_net_send_timer = 0.0
+	_net_beacon_last_tick = 0
+	_net_beacon_wall_timer = 0.0
+	_host_ch1_outbox.clear()
+	_delta_push_pending = false
+	_last_sync_progress_emit = -1.0
 	mp_players.clear()
 	mp_country_owners.clear()
 	coop_cursors.clear()
+	_set_net_state(NetState.OFFLINE, "Отключено")
 	if net != null:
 		net.call("disconnect_all")
 	if radmin != null:
@@ -163,6 +286,31 @@ func _process(delta: float) -> void:
 		_process_network_messages()
 	if radmin != null and radmin.has_method("poll_discovery"):
 		radmin.call("poll_discovery")
+
+	# Emit live snapshot download/upload progress for loading overlay & diagnostics
+	if is_multiplayer and net != null:
+		if not is_host and (net_state == NetState.LOADING_SNAPSHOT or net_state == NetState.RECONNECTING):
+			var prog: float = float(net.call("get_client_snapshot_progress")) * 100.0
+			if absf(prog - _last_sync_progress_emit) >= 1.5:
+				_last_sync_progress_emit = prog
+				mp_sync_progress.emit(prog, "Загрузка мира с хоста: %d%%" % int(round(prog)))
+		elif is_host and net_state == NetState.READY_BARRIER and not mp_waiting_ready_peers.is_empty():
+			var min_p := 100.0
+			for wpid_k in mp_waiting_ready_peers.keys():
+				var pp: float = float(net.call("get_peer_snapshot_progress", int(wpid_k))) * 100.0
+				min_p = minf(min_p, pp)
+			if absf(min_p - _last_sync_progress_emit) >= 2.0:
+				_last_sync_progress_emit = min_p
+				mp_sync_progress.emit(min_p, "Ожидание синхронизации игроков: %d%%" % int(round(min_p)))
+			# Timeout unresponsive clients at READY_BARRIER so host never hangs forever
+			if Time.get_ticks_msec() - mp_barrier_start_ms > READY_BARRIER_TIMEOUT_MS:
+				for wpid_k in mp_waiting_ready_peers.keys():
+					var wpid := int(wpid_k)
+					notification_received.emit("network", "Игрок #%d не успел загрузиться за 30 с — партия запускается без него." % wpid)
+					net.call("cancel_peer_snapshot_transfer", wpid)
+					net.call("disconnect_peer", wpid, 4)
+				mp_waiting_ready_peers.clear()
+				_host_release_ready_barrier()
 
 	# Periodic ping refresh in lobby/match on host
 	if is_multiplayer and is_host and net != null and net.call("is_server_running"):
@@ -183,7 +331,9 @@ func _process(delta: float) -> void:
 	if sim == null or not sim.is_initialized():
 		return
 
-	if game_speed > 0 and (not is_multiplayer or is_host):
+	# Simulation tick: ONLY singleplayer OR host in IN_GAME (NEVER on MP client, NEVER while host waits at READY_BARRIER!)
+	var can_step := (not is_multiplayer) or (is_host and net_state == NetState.IN_GAME and mp_waiting_ready_peers.is_empty())
+	if game_speed > 0 and can_step:
 		var speeds: Array[float] = [0.0, 1.0, 1.8, 3.0, 5.0, 8.0]
 		var speed_mult: float = speeds[clampi(game_speed, 0, 5)]
 		sim_tick_accumulator = minf(sim_tick_accumulator + dt * sim_tick_rate * speed_mult, 6.0)
@@ -198,17 +348,31 @@ func _process(delta: float) -> void:
 				if ran < target_steps and (Time.get_ticks_usec() - t0_us) >= 6500:
 					break
 			sim_tick_accumulator = maxf(0.0, sim_tick_accumulator - float(ran))
-			if is_multiplayer and is_host and net != null and net.call("is_server_running"):
-				var delta_bytes: PackedByteArray = sim.pop_network_delta()
-				if delta_bytes.size() > 0:
-					net.call("broadcast_state_delta", delta_bytes)
-				_delta_push_pending = false
-	if _delta_push_pending and is_multiplayer and is_host and net != null and net.call("is_server_running"):
-		# Always push authoritative deltas immediately right after any player command (even between sim steps or while paused!)
-		var p_delta: PackedByteArray = sim.pop_network_delta()
-		if p_delta.size() > 0:
-			net.call("broadcast_state_delta", p_delta)
-		_delta_push_pending = false
+
+	# Decoupled, adaptive host network pump (6-12.5 Hz regardless of 1x..5x sim speed!)
+	if is_multiplayer and is_host and net_state == NetState.IN_GAME and net != null and net.call("is_server_running") and int(net.call("get_peer_count")) > 0:
+		_net_send_timer += dt
+		_net_beacon_wall_timer += dt
+		var nstats: Dictionary = net.call("get_network_stats")
+		var rtt_ms: int = int(nstats.get("rtt_ms", 0))
+		var loss_pct: float = float(nstats.get("packet_loss_pct", 0.0))
+		var send_interval: float = 0.15 if (rtt_ms > 250 or loss_pct > 6.0) else (0.11 if (rtt_ms > 120 or loss_pct > 2.0) else 0.08)
+
+		var cur_tick: int = int(sim.call("get_sim_tick"))
+		# Real-time decoupled beacon/economy sweep: >= 60 ticks AND >= 2.5s wall time (never accelerates with 5x!)
+		var send_beacon_now: bool = _host_ch1_outbox.size() < 96 and (cur_tick - _net_beacon_last_tick) >= SYNC_BEACON_TICK_INTERVAL and _net_beacon_wall_timer >= 3.0
+		var regular_tick_due: bool = (_net_send_timer >= send_interval)
+
+		if regular_tick_due or _delta_push_pending or send_beacon_now:
+			if regular_tick_due:
+				_net_send_timer = 0.0
+			if send_beacon_now:
+				_net_beacon_wall_timer = 0.0
+			_host_pump_network_sync(regular_tick_due, send_beacon_now)
+			_delta_push_pending = false
+		elif not _host_ch1_outbox.is_empty():
+			_host_drain_ch1_outbox(false)
+			net.call("flush_network")
 
 	_hud_timer += dt
 	var hud_interval: float = 0.20 if game_speed >= 4 else 0.16
@@ -216,6 +380,65 @@ func _process(delta: float) -> void:
 		_hud_timer = 0.0
 		_prune_stale_coop_cursors()
 		state_updated.emit()
+
+
+func _host_drain_ch1_outbox(force_all: bool) -> void:
+	if net == null or _host_ch1_outbox.is_empty():
+		return
+	var sent := 0
+	var max_per_frame := 9999 if force_all else 10
+	while not _host_ch1_outbox.is_empty() and sent < max_per_frame:
+		if not force_all:
+			var nstats: Dictionary = net.call("get_network_stats")
+			if int(nstats.get("reliable_in_transit", 0)) >= 16384:
+				break
+		var item: Dictionary = _host_ch1_outbox.pop_front()
+		net.call("send_reliable_to_ready_peers", int(item["type"]), item["data"])
+		sent += 1
+
+
+func _host_pump_network_sync(send_unreliable_slices: bool, send_beacon_now: bool) -> void:
+	if sim == null or net == null:
+		return
+	# 1. Channel 1 (RELIABLE, paced FIFO): structural diffs only (RLE cells, dirty regions, unit spawns/deaths, changed countries, compact geo)
+	var rel_pkts: Array = sim.call("pop_reliable_sync_packets", send_beacon_now)
+	for rp in rel_pkts:
+		var pb: PackedByteArray = rp
+		if pb.size() > 0:
+			_host_ch1_outbox.append({"type": 2, "data": pb})
+			# Buffer reliable tail for any peer not yet delta-ready (covers snapshot download AND snapshot-ACK -> CLIENT_READY gap!)
+			for spid_k in mp_peer_pending_reliable_tail.keys():
+				var spid := int(spid_k)
+				if not net.call("is_peer_delta_ready", spid):
+					var arr: Array = mp_peer_pending_reliable_tail[spid]
+					if arr.size() < 2048:
+						arr.append(pb)
+
+	# 2. Channel 1 (RELIABLE, strictly ordered AFTER reliable diffs): periodic SyncBeacon(tick, 5-subsystem hashes)
+	if send_beacon_now:
+		var hashes: Dictionary = sim.call("compute_subsystem_hashes")
+		_net_beacon_last_tick = int(hashes.get("sim_tick", 0))
+		var bc_pkt := {
+			"match_id": mp_match_id,
+			"sim_tick": int(hashes.get("sim_tick", 0)),
+			"state_hash": str(int(hashes.get("state_hash", 0))),
+			"map_hash": str(int(hashes.get("map_hash", 0))),
+			"units_hash": str(int(hashes.get("units_hash", 0))),
+			"eco_hash": str(int(hashes.get("eco_hash", 0))),
+			"diplo_hash": str(int(hashes.get("diplo_hash", 0))),
+			"rng_hash": str(int(hashes.get("rng_hash", 0))),
+		}
+		_host_ch1_outbox.append({"type": 28, "data": JSON.stringify(bc_pkt).to_utf8_buffer()})
+
+	_host_drain_ch1_outbox(false)
+
+	# 3. Channel 2 (UNRELIABLE with seq_id + backpressure): compact quantized unit slices <= 960B
+	if send_unreliable_slices:
+		var slices: Array = sim.call("build_unreliable_unit_slices", 940)
+		if not slices.is_empty():
+			net.call("broadcast_unreliable_delta_slices", slices)
+
+	net.call("flush_network")
 
 
 func _prune_stale_coop_cursors() -> void:
@@ -280,11 +503,41 @@ func _process_network_messages() -> void:
 				_client_apply_roster_state(parsed_s)
 				lobby_state_received.emit(parsed_s)
 			continue
-		elif ptype == 7 and not is_host: # MATCH_START
+		elif ptype == 7 and not is_host: # Legacy MATCH_START notification (manifest 23 drives actual sync!)
 			var parsed_st = JSON.parse_string(payload.get_string_from_utf8())
 			if parsed_st is Dictionary:
 				_client_apply_match_start(parsed_st)
 				lobby_match_started.emit(parsed_st)
+			continue
+		elif ptype == 23 and not is_host: # PKT_MATCH_MANIFEST (authoritative start / reconnect / resync)
+			var parsed_mf = JSON.parse_string(payload.get_string_from_utf8())
+			if parsed_mf is Dictionary:
+				_client_handle_match_manifest(parsed_mf)
+			continue
+		elif ptype == 26 and is_host: # PKT_CLIENT_READY (barrier / reconnect ACK)
+			var parsed_rd = JSON.parse_string(payload.get_string_from_utf8())
+			if parsed_rd is Dictionary:
+				_host_handle_client_ready(peer_id, parsed_rd)
+			continue
+		elif ptype == 27 and not is_host: # PKT_MATCH_GO (host releases barrier / resumes live play)
+			var parsed_go = JSON.parse_string(payload.get_string_from_utf8())
+			if parsed_go is Dictionary:
+				_client_handle_match_go(parsed_go)
+			continue
+		elif ptype == 28 and not is_host: # PKT_SYNC_BEACON (periodic 5-subsystem hash check)
+			var parsed_bc = JSON.parse_string(payload.get_string_from_utf8())
+			if parsed_bc is Dictionary:
+				_client_handle_sync_beacon(parsed_bc)
+			continue
+		elif ptype == 29 and not is_host: # PKT_CMD_ACK (authoritative command confirmation + RTT)
+			var parsed_ca = JSON.parse_string(payload.get_string_from_utf8())
+			if parsed_ca is Dictionary:
+				_client_handle_cmd_ack(parsed_ca)
+			continue
+		elif ptype == 22 and not is_host: # PW_PKT_SNAPSHOT_CORRUPT (CRC32 mismatch on Ch 1)
+			mp_sync_status = "Повтор загрузки..."
+			notification_received.emit("network", "Повреждён пакет синхронизации — повторный запрос снимка...")
+			request_manual_resync("Ошибка CRC32 снимка")
 			continue
 		elif ptype == 14: # COOP_REQUEST
 			var parsed_cr = JSON.parse_string(payload.get_string_from_utf8())
@@ -323,9 +576,7 @@ func _process_network_messages() -> void:
 						if bool(t_info.get("is_ai", true)):
 							var res: Dictionary = sim.call("cmd_execute_territory_deal", parsed_dp, false)
 							if bool(res.get("ok", false)) and net != null and net.call("is_server_running"):
-								var snap_d: PackedByteArray = sim.call("serialize_world_bytes")
-								if snap_d.size() > 0:
-									net.call("broadcast_full_snapshot", snap_d)
+								host_broadcast_paced_resync("Обмен территориями")
 							territory_deal_resolved.emit(bool(res.get("ok", false)), str(res.get("message", "")))
 							state_updated.emit()
 						elif net != null and net.has_method("broadcast_lobby_packet"):
@@ -339,9 +590,7 @@ func _process_network_messages() -> void:
 				if is_host and ok_acc and sim != null:
 					var res2: Dictionary = sim.call("cmd_execute_territory_deal", deal_d, true)
 					if bool(res2.get("ok", false)) and net != null and net.call("is_server_running"):
-						var snap_d2: PackedByteArray = sim.call("serialize_world_bytes")
-						if snap_d2.size() > 0:
-							net.call("broadcast_full_snapshot", snap_d2)
+						host_broadcast_paced_resync("Обмен территориями")
 					if net != null and net.has_method("broadcast_lobby_packet"):
 						var res_pkt := {"done": true, "ok": bool(res2.get("ok", false)), "message": str(res2.get("message", ""))}
 						net.call("broadcast_lobby_packet", 9, JSON.stringify(res_pkt).to_utf8_buffer())
@@ -361,31 +610,35 @@ func _process_network_messages() -> void:
 			var parsed = JSON.parse_string(cmd_str)
 			if parsed is Dictionary:
 				execute_authoritative_command(parsed, peer_id)
-		elif not is_host and ptype == 2: # STATE_DELTA from host
-			sim.call("apply_network_delta", payload)
-			state_updated.emit()
-		elif not is_host and ptype == 3: # FULL_SNAPSHOT from host
-			sim.call("deserialize_world_bytes", payload)
-			sim.call("set_human_country", player_country_id)
-			sync_co_op_members_to_sim()
-			notification_received.emit("network", "Синхронизация мира с хостом завершена")
-			country_context_changed.emit(player_country_id)
-			state_updated.emit()
-		elif is_host and ptype == 4: # REQUEST_SNAPSHOT from client
-			if sim.call("is_initialized"):
-				var snap: PackedByteArray = sim.call("serialize_world_bytes")
-				net.call("send_full_snapshot_to_peer", peer_id, snap)
+		elif not is_host and ptype == 2: # RELIABLE_SYNC_SUBPKT (Ch 0)
+			if net_state == NetState.IN_GAME or net_state == NetState.READY_BARRIER:
+				if sim.call("apply_reliable_sync_packet", payload):
+					mp_last_host_tick = maxi(mp_last_host_tick, int(sim.call("get_sim_tick")))
+		elif not is_host and ptype == 24: # UNRELIABLE_UNIT_SLICE (Ch 2, seq-filtered in C++)
+			if net_state == NetState.IN_GAME:
+				if sim.call("apply_unreliable_unit_slice", payload):
+					mp_last_host_tick = maxi(mp_last_host_tick, int(sim.call("get_sim_tick")))
+		elif not is_host and ptype == 3: # FULL_SNAPSHOT reassembled & CRC32-verified from Ch 1
+			var snap_tick: int = int(pkt.get("meta_u64", 0))
+			_client_handle_snapshot_ready(payload, snap_tick)
+		elif is_host and ptype == 4: # REQUEST_RESYNC from client
+			_host_handle_resync_request(peer_id, payload)
 
 
 # =========================================================================
-# HANDSHAKE, LOBBY ROSTER & CO-OP COUNTRY SHARING LOGIC
+# HANDSHAKE, MATCH MANIFEST, READY BARRIER, RECONNECT & RESYNC
 # =========================================================================
 func _send_client_handshake() -> void:
 	if net == null:
 		return
+	_set_net_state(NetState.HANDSHAKE, "Рукопожатие с сервером...")
 	var hs := {
 		"nickname": player_nickname,
+		"player_token": player_token,
 		"version": GAME_VERSION,
+		"protocol_version": get_local_protocol_version(),
+		"core_build_hash": get_local_core_build_hash(),
+		"map_checksum": str(get_local_map_checksum()),
 		"password": pending_connect_password,
 		"country_id": player_country_id,
 		"country_name": "",
@@ -393,54 +646,116 @@ func _send_client_handshake() -> void:
 	net.call("send_lobby_packet_to_server", 12, JSON.stringify(hs).to_utf8_buffer())
 
 
+func _host_reject_peer(peer_id: int, reason: String, code: int) -> void:
+	var rej := {"ok": false, "reason": reason}
+	net.call("send_lobby_packet_to_peer", peer_id, 13, JSON.stringify(rej).to_utf8_buffer())
+	net.call("disconnect_peer", peer_id, code)
+
+
 func _host_handle_handshake(peer_id: int, hs: Dictionary) -> void:
 	var client_ver := str(hs.get("version", ""))
+	var client_proto := int(hs.get("protocol_version", -1))
+	var client_build := str(hs.get("core_build_hash", ""))
+	var client_map_cs := str(hs.get("map_checksum", "0"))
 	var client_pw := str(hs.get("password", ""))
+	var client_token := str(hs.get("player_token", "")).strip_edges().substr(0, 48)
+	if client_token == "":
+		client_token = "ephemeral_%d_%d" % [peer_id, Time.get_ticks_msec()]
 	var client_nick := str(hs.get("nickname", "Игрок #%d" % peer_id)).strip_edges().replace("|", " ").substr(0, 20)
 	if client_nick == "":
 		client_nick = "Игрок #%d" % peer_id
 
-	# 1. Verify version & optional room password
+	# 1. Strict version, protocol, C++20 DLL build hash & map checksum verification!
+	var host_proto := get_local_protocol_version()
+	var host_build := get_local_core_build_hash()
+	var host_map_cs := str(get_local_map_checksum())
 	if client_ver != "" and client_ver != GAME_VERSION:
-		var rej_v := {"ok": false, "reason": "Несовместимая версия игры (нужна v%s)" % GAME_VERSION}
-		net.call("send_lobby_packet_to_peer", peer_id, 13, JSON.stringify(rej_v).to_utf8_buffer())
-		net.call("disconnect_peer", peer_id, 2)
+		_host_reject_peer(peer_id, "Несовместимая версия игры (сервер: v%s, у вас: v%s)." % [GAME_VERSION, client_ver], 2)
+		return
+	if client_proto != host_proto:
+		_host_reject_peer(peer_id, "Несовместимая версия сетевого протокола (сервер: v%d, у вас: v%d). Обновите игру." % [host_proto, client_proto], 2)
+		return
+	if client_build == "" or client_build != host_build:
+		_host_reject_peer(peer_id, "Несовместимая сборка ядра libpixelwar_core (сервер: %s, у вас: %s). Синхронизируйте файлы игры." % [host_build, client_build], 2)
+		return
+	if host_map_cs != "0" and client_map_cs != "0" and client_map_cs != host_map_cs:
+		_host_reject_peer(peer_id, "Несовместимая контрольная сумма карты мира. Файлы карты отличаются от сервера.", 2)
 		return
 	if room_password != "" and client_pw != room_password:
-		var rej_p := {"ok": false, "reason": "Неверный пароль комнаты"}
-		net.call("send_lobby_packet_to_peer", peer_id, 13, JSON.stringify(rej_p).to_utf8_buffer())
-		net.call("disconnect_peer", peer_id, 1)
+		_host_reject_peer(peer_id, "Неверный пароль комнаты.", 1)
 		return
 
-	# Ensure unique display nickname inside the room
-	var final_nick := client_nick
-	var suffix := 2
-	while _is_nick_taken(final_nick, peer_id):
-		final_nick = "%s (%d)" % [client_nick, suffix]
-		suffix += 1
-
-	# Assign initial unclaimed country (never steal host's or another player's country silently!)
-	var req_cid := int(hs.get("country_id", 0))
+	# 2. Check if this player_token already has a reserved slot (mid-war reconnect or rapid rejoin!)
+	var is_returning := mp_slots_by_token.has(client_token)
 	var chosen_cid := 0
+	var chosen_cname := str(hs.get("country_name", ""))
 	var chosen_role := "spectator"
-	if req_cid > 0 and not mp_country_owners.has(req_cid):
-		chosen_cid = req_cid
-		chosen_role = "leader"
-		mp_country_owners[chosen_cid] = peer_id
-	else:
-		# Pick a clean fallback country ID not already claimed (e.g., 2..20)
-		for cand in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]:
-			if not mp_country_owners.has(cand):
-				chosen_cid = cand
-				chosen_role = "leader"
-				mp_country_owners[chosen_cid] = peer_id
-				break
+	var slot_id := 0
+	var final_nick := client_nick
 
+	if is_returning:
+		var slot: Dictionary = mp_slots_by_token[client_token]
+		var old_pid := int(slot.get("peer_id", -1))
+		if old_pid > 0 and old_pid != peer_id:
+			# Immediately purge half-dead old ENet peer before binding new peer_id!
+			if net != null and net.has_method("force_disconnect_peer_now"):
+				net.call("force_disconnect_peer_now", old_pid)
+			mp_players.erase(old_pid)
+			mp_peer_to_token.erase(old_pid)
+			mp_waiting_ready_peers.erase(old_pid)
+			mp_peer_pending_reliable_tail.erase(old_pid)
+			mp_peer_snapshot_hashes.erase(old_pid)
+			coop_cursors.erase(old_pid)
+		chosen_cid = int(slot.get("country_id", 0))
+		chosen_cname = str(slot.get("country_name", chosen_cname))
+		chosen_role = str(slot.get("role", "leader"))
+		slot_id = int(slot.get("slot_id", mp_next_slot_id))
+		final_nick = str(slot.get("display_name", client_nick))
+		slot["peer_id"] = peer_id
+		slot["is_connected"] = true
+		slot["last_cmd_seq"] = 0 # Fresh command sequence for new session
+		if chosen_cid > 0 and chosen_role == "leader":
+			mp_country_owners[chosen_cid] = peer_id
+	else:
+		# New player joining
+		var suffix := 2
+		while _is_nick_taken(final_nick, peer_id):
+			final_nick = "%s (%d)" % [client_nick, suffix]
+			suffix += 1
+		var req_cid := int(hs.get("country_id", 0))
+		if req_cid > 0 and not mp_country_owners.has(req_cid):
+			chosen_cid = req_cid
+			chosen_role = "leader"
+			mp_country_owners[chosen_cid] = peer_id
+		else:
+			for cand in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]:
+				if not mp_country_owners.has(cand):
+					chosen_cid = cand
+					chosen_role = "leader"
+					mp_country_owners[chosen_cid] = peer_id
+					break
+		slot_id = mp_next_slot_id
+		mp_next_slot_id += 1
+		mp_slots_by_token[client_token] = {
+			"slot_id": slot_id,
+			"peer_id": peer_id,
+			"token": client_token,
+			"country_id": chosen_cid,
+			"country_name": chosen_cname,
+			"role": chosen_role,
+			"display_name": final_nick,
+			"is_connected": true,
+			"last_cmd_seq": 0,
+		}
+
+	mp_peer_to_token[peer_id] = client_token
 	mp_players[peer_id] = {
 		"id": peer_id,
+		"slot_id": slot_id,
+		"token": client_token,
 		"name": final_nick,
 		"country_id": chosen_cid,
-		"country_name": str(hs.get("country_name", "")),
+		"country_name": chosen_cname,
 		"role": chosen_role,
 		"ready": false,
 		"ping_ms": int(net.call("get_peer_ping_ms", peer_id)) if net.has_method("get_peer_ping_ms") else 1,
@@ -449,34 +764,437 @@ func _host_handle_handshake(peer_id: int, hs: Dictionary) -> void:
 	var ack := {
 		"ok": true,
 		"your_peer_id": peer_id,
+		"slot_id": slot_id,
 		"room_name": active_room_name,
 		"in_match": mp_in_match,
+		"match_id": mp_match_id,
 		"assigned_country_id": chosen_cid,
 		"assigned_role": chosen_role,
 		"nickname": final_nick,
+		"reconnected": is_returning and mp_in_match,
+		"protocol_version": host_proto,
+		"core_build_hash": host_build,
+		"map_checksum": host_map_cs,
 	}
 	net.call("send_lobby_packet_to_peer", peer_id, 13, JSON.stringify(ack).to_utf8_buffer())
 
 	_update_host_beacon_count()
 	host_broadcast_roster()
-	notification_received.emit("network", "Игрок %s подключился к комнате (%d/8)" % [final_nick, mp_players.size()])
+	if is_returning and mp_in_match:
+		notification_received.emit("network", "Игрок %s переподключился за свою страну (%s)" % [final_nick, chosen_cname])
+	else:
+		notification_received.emit("network", "Игрок %s подключился к комнате (%d/8)" % [final_nick, mp_players.size()])
 
-	# Late joiner while match is already running: send MATCH_START + full snapshot right away!
+	# Mid-match reconnect or late join: stream fresh MatchManifest + paced Ch 1 snapshot (Ch 2 paused for this peer!)
 	if mp_in_match and sim != null and sim.call("is_initialized"):
-		if sim.has_method("set_human_countries"):
-			sim.call("set_human_countries", get_all_human_country_ids())
-		var start_cfg := {
-			"random_seed": mp_random_seed,
-			"difficulty": difficulty,
-			"room_name": active_room_name,
-			"players": _serialize_players_list(),
-			"country_owners": _serialize_country_owners(),
-			"late_join": true,
-		}
-		net.call("send_lobby_packet_to_peer", peer_id, 7, JSON.stringify(start_cfg).to_utf8_buffer())
-		var snap: PackedByteArray = sim.call("serialize_world_bytes")
-		if snap.size() > 0:
-			net.call("send_full_snapshot_to_peer", peer_id, snap)
+		sync_co_op_members_to_sim()
+		_host_start_peer_snapshot_sync(peer_id, true)
+
+
+func _host_build_match_manifest(is_reconnect: bool, snap_tick: int, transfer_id: int) -> Dictionary:
+	var slots_arr: Array = []
+	for tk in mp_slots_by_token.keys():
+		var sl: Dictionary = mp_slots_by_token[tk]
+		slots_arr.append({
+			"slot_id": int(sl.get("slot_id", 0)),
+			"peer_id": int(sl.get("peer_id", -1)),
+			"token": str(sl.get("token", "")),
+			"country_id": int(sl.get("country_id", 0)),
+			"country_name": str(sl.get("country_name", "")),
+			"role": str(sl.get("role", "leader")),
+			"display_name": str(sl.get("display_name", "Игрок")),
+			"is_connected": bool(sl.get("is_connected", false)),
+		})
+	slots_arr.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a.get("slot_id", 0)) < int(b.get("slot_id", 0))
+	)
+	return {
+		"protocol_version": get_local_protocol_version(),
+		"core_build_hash": get_local_core_build_hash(),
+		"map_checksum": str(get_local_map_checksum()),
+		"match_id": mp_match_id,
+		"world_seed": mp_random_seed,
+		"difficulty": difficulty,
+		"sim_tick": snap_tick,
+		"game_speed": game_speed,
+		"room_name": active_room_name,
+		"is_reconnect": is_reconnect,
+		"snapshot_transfer_id": transfer_id,
+		"player_slots": slots_arr,
+		"players": _serialize_players_list(),
+		"country_owners": _serialize_country_owners(),
+	}
+
+
+func host_begin_match_sync(seed_val: int, target_speed: int = 1) -> void:
+	if not is_host or sim == null or not sim.call("is_initialized"):
+		return
+	mp_in_match = true
+	mp_random_seed = seed_val
+	mp_match_id = (int(Time.get_unix_time_from_system()) ^ (randi() << 1)) & 0x7FFFFFFF
+	if mp_match_id <= 0:
+		mp_match_id = 1001
+	mp_barrier_target_speed = clampi(target_speed, 1, 5)
+	mp_waiting_ready_peers.clear()
+	mp_peer_snapshot_hashes.clear()
+	mp_peer_pending_reliable_tail.clear()
+	_net_beacon_last_tick = int(sim.call("get_sim_tick"))
+	_net_send_timer = 0.0
+	sim.call("reset_network_delta_trackers")
+	sync_co_op_members_to_sim()
+
+	var snap_tick: int = int(sim.call("get_sim_tick"))
+	var snap_hash: int = int(sim.call("compute_state_hash"))
+	var snap_bytes: PackedByteArray = sim.call("serialize_world_bytes")
+
+	var remote_peers: Array[int] = []
+	for pid_k in mp_players.keys():
+		var pid := int(pid_k)
+		if pid > 0:
+			remote_peers.append(pid)
+
+	if remote_peers.is_empty():
+		mp_manifest = _host_build_match_manifest(false, snap_tick, 0)
+		game_speed = mp_barrier_target_speed
+		_set_net_state(NetState.IN_GAME, "В игре (Хост)")
+		return
+
+	# Pause host simulation at READY_BARRIER until all lobby clients verify snapshot & state_hash!
+	game_speed = 0
+	mp_barrier_start_ms = Time.get_ticks_msec()
+	_set_net_state(NetState.READY_BARRIER, "Ожидание синхронизации игроков...")
+
+	for pid in remote_peers:
+		mp_waiting_ready_peers[pid] = true
+		mp_peer_snapshot_hashes[pid] = {"tick": snap_tick, "hash": snap_hash}
+		if net != null:
+			net.call("set_peer_delta_ready", pid, false)
+			var tid: int = int(net.call("start_snapshot_transfer_to_peer", pid, mp_match_id, snap_tick, snap_bytes))
+			var mf := _host_build_match_manifest(false, snap_tick, tid)
+			mp_manifest = mf
+			net.call("send_lobby_packet_to_peer", pid, 23, JSON.stringify(mf).to_utf8_buffer())
+
+
+func _host_start_peer_snapshot_sync(peer_id: int, is_reconnect: bool) -> void:
+	if not is_host or sim == null or net == null or not sim.call("is_initialized"):
+		return
+	# Flush any pending diffs to already-ready peers FIRST so tail capture starts cleanly from snap_tick!
+	var cur_tick: int = int(sim.call("get_sim_tick"))
+	if net_state == NetState.IN_GAME:
+		_host_drain_ch1_outbox(true)
+		var pre_pkts: Array = sim.call("pop_reliable_sync_packets", true)
+		for rp in pre_pkts:
+			var pb: PackedByteArray = rp
+			if pb.size() > 0:
+				net.call("send_reliable_to_ready_peers", 2, pb)
+				for spid_k in mp_peer_pending_reliable_tail.keys():
+					var spid := int(spid_k)
+					if spid != peer_id and not net.call("is_peer_delta_ready", spid):
+						var arr: Array = mp_peer_pending_reliable_tail[spid]
+						if arr.size() < 2048:
+							arr.append(pb)
+
+	var snap_hash: int = int(sim.call("compute_state_hash"))
+	var snap_bytes: PackedByteArray = sim.call("serialize_world_bytes")
+	if snap_bytes.is_empty():
+		return
+	net.call("set_peer_delta_ready", peer_id, false)
+	mp_peer_snapshot_hashes[peer_id] = {"tick": cur_tick, "hash": snap_hash}
+	mp_peer_pending_reliable_tail[peer_id] = []
+	var tid: int = int(net.call("start_snapshot_transfer_to_peer", peer_id, mp_match_id, cur_tick, snap_bytes))
+	var mf := _host_build_match_manifest(is_reconnect, cur_tick, tid)
+	net.call("send_lobby_packet_to_peer", peer_id, 23, JSON.stringify(mf).to_utf8_buffer())
+
+
+func host_broadcast_paced_resync(_reason: String = "") -> void:
+	if not is_host or sim == null or net == null or not net.call("is_server_running"):
+		return
+	for pid_k in mp_players.keys():
+		var pid := int(pid_k)
+		if pid > 0:
+			_host_start_peer_snapshot_sync(pid, true)
+
+
+func _host_handle_resync_request(peer_id: int, payload: PackedByteArray) -> void:
+	if not is_host or sim == null or not sim.call("is_initialized"):
+		return
+	var reason := "Запрос клиента"
+	if payload.size() > 0:
+		var p = JSON.parse_string(payload.get_string_from_utf8())
+		if p is Dictionary:
+			reason = str(p.get("reason", reason))
+	if net != null and net.call("is_peer_syncing", peer_id):
+		return # Already streaming a fresh snapshot to this peer!
+	notification_received.emit("network", "Повторная синхронизация игрока #%d (%s)..." % [peer_id, reason])
+	_host_start_peer_snapshot_sync(peer_id, true)
+
+
+func _host_handle_client_ready(peer_id: int, rd: Dictionary) -> void:
+	if not is_host or net == null:
+		return
+	var cli_mid := int(rd.get("match_id", 0))
+	var cli_tick := int(rd.get("loaded_tick", -1))
+	var cli_hash := str(rd.get("state_hash", "0"))
+	var is_reconn := bool(rd.get("is_reconnect", false))
+	if cli_mid != mp_match_id:
+		return
+
+	var exp: Dictionary = mp_peer_snapshot_hashes.get(peer_id, {})
+	if not exp.is_empty():
+		var exp_hash := str(int(exp.get("hash", 0)))
+		if cli_hash != exp_hash:
+			push_warning("[Pixel-War MP] Peer #%d snapshot hash mismatch (host=%s cli=%s at tick %d) -> resending snapshot" % [peer_id, exp_hash, cli_hash, cli_tick])
+			_host_start_peer_snapshot_sync(peer_id, is_reconn)
+			return
+	mp_peer_snapshot_hashes.erase(peer_id)
+
+	if mp_waiting_ready_peers.has(peer_id):
+		mp_waiting_ready_peers.erase(peer_id)
+		if mp_waiting_ready_peers.is_empty():
+			_host_release_ready_barrier()
+		return
+
+	# Mid-match reconnect / resync ACK: flush reliable tail on Channel 1 in strict FIFO order, then enable live deltas!
+	if mp_peer_pending_reliable_tail.has(peer_id):
+		var tail: Array = mp_peer_pending_reliable_tail[peer_id]
+		mp_peer_pending_reliable_tail.erase(peer_id)
+		if tail.size() >= 2048:
+			# Snapshot took too long at 5x and tail cap overflowed -> send one fresh snapshot cleanly
+			_host_start_peer_snapshot_sync(peer_id, true)
+			return
+		for pb in tail:
+			net.call("send_reliable_state_to_peer", peer_id, 2, pb)
+
+	net.call("set_peer_delta_ready", peer_id, true)
+	var go_pkt := {
+		"match_id": mp_match_id,
+		"sim_tick": int(sim.call("get_sim_tick")) if sim != null else 0,
+		"game_speed": game_speed,
+		"is_reconnect": true,
+	}
+	net.call("send_reliable_state_to_peer", peer_id, 27, JSON.stringify(go_pkt).to_utf8_buffer())
+	net.call("flush_network")
+
+
+func _host_release_ready_barrier() -> void:
+	if not is_host or net == null:
+		return
+	game_speed = mp_barrier_target_speed
+	_set_net_state(NetState.IN_GAME, "В игре (Хост)")
+	var go_pkt := {
+		"match_id": mp_match_id,
+		"sim_tick": int(sim.call("get_sim_tick")) if sim != null else 0,
+		"game_speed": game_speed,
+		"is_reconnect": false,
+	}
+	var go_raw := JSON.stringify(go_pkt).to_utf8_buffer()
+	for pid_k in mp_players.keys():
+		var pid := int(pid_k)
+		if pid > 0:
+			net.call("set_peer_delta_ready", pid, true)
+			net.call("send_reliable_state_to_peer", pid, 27, go_raw)
+	net.call("flush_network")
+	mp_speed_changed.emit(game_speed, player_nickname)
+	mp_sync_progress.emit(100.0, "Все игроки синхронизированы")
+	notification_received.emit("network", "Все игроки синхронизированы — партия запущена!")
+
+
+func _client_handle_match_manifest(mf: Dictionary) -> void:
+	# 1. Strict client-side verification (NEVER silently launch a local fallback world!)
+	var srv_proto := int(mf.get("protocol_version", -1))
+	var srv_build := str(mf.get("core_build_hash", ""))
+	var srv_map_cs := str(mf.get("map_checksum", "0"))
+	var loc_proto := get_local_protocol_version()
+	var loc_build := get_local_core_build_hash()
+	if srv_proto != loc_proto:
+		_client_abort_sync("Несовместимая версия протокола (сервер: v%d, клиент: v%d)." % [srv_proto, loc_proto])
+		return
+	if srv_build == "" or srv_build != loc_build:
+		_client_abort_sync("Несовместимая сборка ядра libpixelwar_core (сервер: %s, клиент: %s)." % [srv_build, loc_build])
+		return
+	var loc_map_cs := str(get_local_map_checksum())
+	if srv_map_cs != "0" and loc_map_cs != "0" and srv_map_cs != loc_map_cs:
+		_client_abort_sync("Контрольная сумма карты не совпадает с сервером.")
+		return
+
+	mp_manifest = mf
+	mp_match_id = int(mf.get("match_id", 0))
+	mp_random_seed = int(mf.get("world_seed", 20260401))
+	difficulty = int(mf.get("difficulty", 1))
+	game_speed = int(mf.get("game_speed", 1))
+	mp_in_match = true
+	var is_reconn := bool(mf.get("is_reconnect", false))
+
+	# Strictly lock country_id from authoritative MatchManifest player_slots!
+	if mf.has("players"):
+		_client_apply_roster_state(mf)
+	for sl in mf.get("player_slots", []):
+		if sl is Dictionary:
+			var sl_tok := str(sl.get("token", ""))
+			var sl_pid := int(sl.get("peer_id", -1))
+			if (sl_tok != "" and sl_tok == player_token) or (sl_pid == my_peer_id and my_peer_id > 0):
+				var locked_cid := int(sl.get("country_id", 0))
+				if locked_cid > 0:
+					player_country_id = locked_cid
+
+	_pending_manifest_for_snapshot = mf
+	_last_sync_progress_emit = -1.0
+	mp_sync_status = "Синхронизация..."
+	_set_net_state(NetState.RECONNECTING if is_reconn else NetState.LOADING_SNAPSHOT,
+		"Переподключение к партии..." if is_reconn else "Загрузка мира с хоста...")
+	mp_sync_progress.emit(0.0, "Ожидание снимка мира с хоста...")
+
+	# Notify lobby/UI that match start is underway (NEVER runs local load_baked_world!)
+	lobby_match_started.emit(mf)
+
+	# Handle out-of-order arrival if snapshot completed before manifest arrived
+	if _pending_snapshot_bytes.size() > 0:
+		var sb := _pending_snapshot_bytes
+		var st := _pending_snapshot_tick
+		_pending_snapshot_bytes = PackedByteArray()
+		_client_apply_verified_snapshot(sb, st)
+
+
+func _client_handle_snapshot_ready(snapshot_bytes: PackedByteArray, snap_tick: int) -> void:
+	if snapshot_bytes.is_empty():
+		return
+	if _pending_manifest_for_snapshot.is_empty() and mp_manifest.is_empty():
+		# Buffer until MatchManifest arrives on Ch 0 (eliminates cross-channel arrival race!)
+		_pending_snapshot_bytes = snapshot_bytes
+		_pending_snapshot_tick = snap_tick
+		return
+	_client_apply_verified_snapshot(snapshot_bytes, snap_tick)
+
+
+func _client_apply_verified_snapshot(snapshot_bytes: PackedByteArray, snap_tick: int) -> void:
+	if sim == null:
+		return
+	var mf: Dictionary = _pending_manifest_for_snapshot if not _pending_manifest_for_snapshot.is_empty() else mp_manifest
+	var ok_load := bool(sim.call("deserialize_world_bytes", snapshot_bytes))
+	if not ok_load:
+		_client_abort_sync("Не удалось распаковать снимок мира от сервера.")
+		return
+
+	# Verify exact map checksum after deserialization
+	var srv_map_cs := str(mf.get("map_checksum", "0"))
+	var actual_map_cs := str(int(sim.call("get_map_checksum")))
+	if srv_map_cs != "0" and actual_map_cs != srv_map_cs:
+		_client_abort_sync("Несовпадение контрольной суммы карты после загрузки снимка.")
+		return
+
+	if sim.has_method("set_random_seed"):
+		sim.call("set_random_seed", mp_random_seed)
+	sim.call("set_human_country", player_country_id)
+	sync_co_op_members_to_sim()
+
+	var loaded_tick := int(sim.call("get_sim_tick"))
+	var state_hash := int(sim.call("compute_state_hash"))
+	mp_last_host_tick = maxi(loaded_tick, snap_tick)
+	mp_sync_status = "Синхронно"
+	mp_last_desync_subsystem = ""
+	var is_reconn := bool(mf.get("is_reconnect", false))
+	_pending_manifest_for_snapshot.clear()
+
+	_set_net_state(NetState.READY_BARRIER, "Подтверждение готовности...")
+	mp_sync_progress.emit(100.0, "Мир загружен, ожидание старта хоста...")
+
+	var ready_pkt := {
+		"match_id": mp_match_id,
+		"loaded_tick": loaded_tick,
+		"state_hash": str(state_hash),
+		"is_reconnect": is_reconn,
+	}
+	if net != null:
+		net.call("send_lobby_packet_to_server", 26, JSON.stringify(ready_pkt).to_utf8_buffer())
+
+
+func _client_handle_match_go(go_pkt: Dictionary) -> void:
+	if int(go_pkt.get("match_id", 0)) != mp_match_id:
+		return
+	game_speed = clampi(int(go_pkt.get("game_speed", 1)), 0, 5)
+	mp_last_host_tick = maxi(mp_last_host_tick, int(go_pkt.get("sim_tick", 0)))
+	mp_sync_status = "Синхронно"
+	mp_world_ready_pending = true
+	_set_net_state(NetState.IN_GAME, "В игре (Синхронно)")
+	country_context_changed.emit(player_country_id)
+	mp_speed_changed.emit(game_speed, "Сервер")
+	mp_match_ready_to_enter.emit(mp_manifest)
+	notification_received.emit("network", "Синхронизация мира с хостом завершена (тик %d)" % mp_last_host_tick)
+	state_updated.emit()
+
+
+func _client_handle_sync_beacon(bc: Dictionary) -> void:
+	if sim == null or not sim.call("is_initialized") or net_state != NetState.IN_GAME:
+		return
+	if int(bc.get("match_id", 0)) != mp_match_id:
+		return
+	var host_tick := int(bc.get("sim_tick", 0))
+	mp_last_host_tick = maxi(mp_last_host_tick, host_tick)
+	var loc: Dictionary = sim.call("compute_subsystem_hashes")
+	var loc_tick := int(loc.get("sim_tick", 0))
+	var host_hash_s := str(bc.get("state_hash", "0"))
+	var loc_hash_s := str(int(loc.get("state_hash", 0)))
+
+	if host_hash_s == loc_hash_s:
+		mp_sync_status = "Синхронно"
+		mp_last_desync_subsystem = ""
+		mp_sync_beacon_matches += 1
+		return
+
+	# Identify exact first diverging subsystem!
+	var bad_sub := "общее состояние"
+	if str(bc.get("map_hash", "0")) != str(int(loc.get("map_hash", 0))):
+		bad_sub = "карта"
+	elif str(bc.get("units_hash", "0")) != str(int(loc.get("units_hash", 0))):
+		bad_sub = "юниты"
+	elif str(bc.get("eco_hash", "0")) != str(int(loc.get("eco_hash", 0))):
+		bad_sub = "экономика"
+	elif str(bc.get("diplo_hash", "0")) != str(int(loc.get("diplo_hash", 0))):
+		bad_sub = "дипломатия"
+	elif str(bc.get("rng_hash", "0")) != str(int(loc.get("rng_hash", 0))):
+		bad_sub = "RNG/часы"
+
+	mp_sync_status = "Рассинхрон (%s)" % bad_sub
+	mp_last_desync_subsystem = bad_sub
+	push_warning("[Pixel-War MP DESYNC] tick(host=%d, cli=%d) subsystem=%s host_hash=%s local_hash=%s" % [
+		host_tick, loc_tick, bad_sub, host_hash_s, loc_hash_s
+	])
+	mp_desync_detected.emit(bad_sub, int(host_hash_s), int(loc_hash_s))
+	request_manual_resync("Рассинхрон: %s" % bad_sub)
+
+
+func _client_handle_cmd_ack(ca: Dictionary) -> void:
+	if int(ca.get("match_id", 0)) != mp_match_id:
+		return
+	var seq := int(ca.get("cmd_seq", 0))
+	if _pending_cmd_times.has(seq):
+		var rtt: int = maxi(0, Time.get_ticks_msec() - int(_pending_cmd_times[seq]))
+		_pending_cmd_times.erase(seq)
+		mp_last_cmd_rtt_ms = rtt
+		mp_cmd_acked.emit(seq, rtt)
+	mp_last_host_tick = maxi(mp_last_host_tick, int(ca.get("sim_tick", 0)))
+
+
+func request_manual_resync(reason: String = "Ручная синхронизация") -> void:
+	if not is_multiplayer or is_host or net == null or not net.call("is_client_connected"):
+		return
+	var now_ms := Time.get_ticks_msec()
+	if now_ms < _resync_cooldown_until_ms:
+		return
+	_resync_cooldown_until_ms = now_ms + 3000
+	mp_resync_count += 1
+	mp_sync_status = "Синхронизация..."
+	_set_net_state(NetState.RECONNECTING, "Синхронизация с хостом...")
+	var req := {"match_id": mp_match_id, "reason": reason}
+	net.call("send_lobby_packet_to_server", 4, JSON.stringify(req).to_utf8_buffer())
+	notification_received.emit("network", "Запрошена повторная синхронизация с хостом (%s)..." % reason)
+
+
+func _client_abort_sync(reason: String) -> void:
+	push_warning("[Pixel-War MP ABORT] " + reason)
+	reset_multiplayer_session()
+	handshake_rejected.emit(reason)
+	mp_sync_failed.emit(reason)
 
 
 func _is_nick_taken(nick: String, ignore_peer: int) -> bool:
@@ -490,49 +1208,86 @@ func _is_nick_taken(nick: String, ignore_peer: int) -> bool:
 
 func _client_handle_handshake_ack(ack: Dictionary) -> void:
 	if bool(ack.get("ok", false)):
+		var srv_proto := int(ack.get("protocol_version", get_local_protocol_version()))
+		var srv_build := str(ack.get("core_build_hash", get_local_core_build_hash()))
+		if srv_proto != get_local_protocol_version():
+			_client_abort_sync("Несовместимая версия протокола сервера (v%d)." % srv_proto)
+			return
+		if srv_build != get_local_core_build_hash():
+			_client_abort_sync("Несовместимая сборка ядра сервера (%s)." % srv_build)
+			return
 		my_peer_id = int(ack.get("your_peer_id", 1))
 		mp_handshake_done = true
 		active_room_name = str(ack.get("room_name", active_room_name))
 		var assigned_cid := int(ack.get("assigned_country_id", 0))
 		if assigned_cid > 0:
 			player_country_id = assigned_cid
-		handshake_accepted.emit(my_peer_id, active_room_name, bool(ack.get("in_match", false)))
+		var in_m := bool(ack.get("in_match", false))
+		_set_net_state(NetState.RECONNECTING if in_m else NetState.LOBBY,
+			"Переподключение к партии..." if in_m else "В лобби комнаты")
+		handshake_accepted.emit(my_peer_id, active_room_name, in_m)
 	else:
 		mp_handshake_done = false
 		var reason := str(ack.get("reason", "Подключение отклонено сервером"))
 		if net != null:
 			net.call("disconnect_all")
+		_set_net_state(NetState.OFFLINE, "Отклонено")
 		handshake_rejected.emit(reason)
+		mp_sync_failed.emit(reason)
 
 
 func _host_handle_peer_disconnected(peer_id: int) -> void:
+	mp_waiting_ready_peers.erase(peer_id)
+	mp_peer_snapshot_hashes.erase(peer_id)
+	mp_peer_pending_reliable_tail.erase(peer_id)
+	coop_cursors.erase(peer_id)
+	if net != null:
+		net.call("cancel_peer_snapshot_transfer", peer_id)
+		net.call("set_peer_delta_ready", peer_id, false)
+
 	if not mp_players.has(peer_id):
+		if mp_waiting_ready_peers.is_empty() and net_state == NetState.READY_BARRIER:
+			_host_release_ready_barrier()
 		return
 	var p: Dictionary = mp_players[peer_id]
 	var pname := str(p.get("name", "Игрок"))
 	var old_cid := int(p.get("country_id", 0))
+	var ptok := str(mp_peer_to_token.get(peer_id, ""))
 	mp_players.erase(peer_id)
-	coop_cursors.erase(peer_id)
+	mp_peer_to_token.erase(peer_id)
 
-	# If disconnecting peer was Leader of a country, promote first remaining co-ruler (if any), else free the country!
-	if old_cid > 0 and int(mp_country_owners.get(old_cid, -1)) == peer_id:
-		var promoted := -1
-		for k in mp_players.keys():
-			var op: Dictionary = mp_players[k]
-			if int(op.get("country_id", 0)) == old_cid:
-				promoted = int(k)
-				op["role"] = "leader"
-				break
-		if promoted >= 0:
-			mp_country_owners[old_cid] = promoted
-		else:
-			mp_country_owners.erase(old_cid)
+	if mp_in_match and ptok != "" and mp_slots_by_token.has(ptok):
+		# Mid-match disconnect: KEEP country slot RESERVED by player_token so friend returns straight to their exact country!
+		mp_slots_by_token[ptok]["is_connected"] = false
+		mp_slots_by_token[ptok]["peer_id"] = -1
+		if old_cid > 0 and int(mp_country_owners.get(old_cid, -1)) == peer_id:
+			mp_country_owners[old_cid] = -1 # Reserved for disconnected leader
+		notification_received.emit("network", "Игрок %s отключился (слот страны сохранён для переподключения)" % pname)
+	else:
+		# Lobby disconnect: free slot cleanly
+		if ptok != "":
+			mp_slots_by_token.erase(ptok)
+		if old_cid > 0 and int(mp_country_owners.get(old_cid, -1)) == peer_id:
+			var promoted := -1
+			for k in mp_players.keys():
+				var op: Dictionary = mp_players[k]
+				if int(op.get("country_id", 0)) == old_cid:
+					promoted = int(k)
+					op["role"] = "leader"
+					break
+			if promoted >= 0:
+				mp_country_owners[old_cid] = promoted
+			else:
+				mp_country_owners.erase(old_cid)
+		notification_received.emit("network", "Игрок %s покинул комнату" % pname)
+
+	if mp_waiting_ready_peers.is_empty() and net_state == NetState.READY_BARRIER:
+		_host_release_ready_barrier()
 
 	if mp_in_match and sim != null and sim.call("is_initialized") and sim.has_method("set_human_countries"):
 		sim.call("set_human_countries", get_all_human_country_ids())
 	_update_host_beacon_count()
 	host_broadcast_roster()
-	notification_received.emit("network", "Игрок %s покинул комнату" % pname)
 
 
 func _host_handle_client_update(peer_id: int, update: Dictionary) -> void:
@@ -549,7 +1304,6 @@ func _host_handle_client_update(peer_id: int, update: Dictionary) -> void:
 
 	var cur_cid := int(p.get("country_id", 0))
 	if req_cid > 0 and req_cid != cur_cid:
-		# Client can ONLY directly claim an UNOCCUPIED country; occupied countries require Co-op request!
 		if not mp_country_owners.has(req_cid):
 			_release_player_country_slot(peer_id)
 			p["country_id"] = req_cid
@@ -558,6 +1312,14 @@ func _host_handle_client_update(peer_id: int, update: Dictionary) -> void:
 			mp_country_owners[req_cid] = peer_id
 	elif req_cid == cur_cid and req_cname != "":
 		p["country_name"] = req_cname
+
+	# Mirror updated lobby choice into persistent token slot
+	var ptok := str(mp_peer_to_token.get(peer_id, ""))
+	if ptok != "" and mp_slots_by_token.has(ptok):
+		mp_slots_by_token[ptok]["country_id"] = int(p.get("country_id", 0))
+		mp_slots_by_token[ptok]["country_name"] = str(p.get("country_name", ""))
+		mp_slots_by_token[ptok]["role"] = str(p.get("role", "leader"))
+		mp_slots_by_token[ptok]["display_name"] = str(p.get("name", "Игрок"))
 
 	host_broadcast_roster()
 
@@ -593,10 +1355,30 @@ func host_init_lobby_state(room_name: String, password: String, country_id: int,
 	player_country_id = country_id
 	mp_players.clear()
 	mp_country_owners.clear()
+	mp_slots_by_token.clear()
+	mp_peer_to_token.clear()
+	mp_next_slot_id = 1
+	mp_waiting_ready_peers.clear()
+	mp_peer_snapshot_hashes.clear()
+	mp_peer_pending_reliable_tail.clear()
 	coop_cursors.clear()
 
+	mp_slots_by_token[player_token] = {
+		"slot_id": 0,
+		"peer_id": 0,
+		"token": player_token,
+		"country_id": country_id,
+		"country_name": country_name,
+		"role": "leader",
+		"display_name": player_nickname,
+		"is_connected": true,
+		"last_cmd_seq": 0,
+	}
+	mp_peer_to_token[0] = player_token
 	mp_players[0] = {
 		"id": 0,
+		"slot_id": 0,
+		"token": player_token,
 		"name": player_nickname,
 		"country_id": country_id,
 		"country_name": country_name,
@@ -605,6 +1387,7 @@ func host_init_lobby_state(room_name: String, password: String, country_id: int,
 		"ping_ms": 0,
 	}
 	mp_country_owners[country_id] = 0
+	_set_net_state(NetState.LOBBY, "Лобби (Хост)")
 
 
 func host_select_country(country_id: int, country_name: String) -> bool:
@@ -618,6 +1401,10 @@ func host_select_country(country_id: int, country_name: String) -> bool:
 	mp_players[0]["country_id"] = country_id
 	mp_players[0]["country_name"] = country_name
 	mp_players[0]["role"] = "leader"
+	if mp_slots_by_token.has(player_token):
+		mp_slots_by_token[player_token]["country_id"] = country_id
+		mp_slots_by_token[player_token]["country_name"] = country_name
+		mp_slots_by_token[player_token]["role"] = "leader"
 	mp_country_owners[country_id] = 0
 	_update_host_beacon_count()
 	host_broadcast_roster()
@@ -1067,9 +1854,7 @@ func propose_territory_deal(deal: Dictionary) -> Dictionary:
 		return {"ok": true, "pending_mp": true, "message": "Предложение отправлено хосту..."}
 	var res: Dictionary = sim.call("cmd_execute_territory_deal", deal, false)
 	if bool(res.get("ok", false)) and is_multiplayer and is_host and net != null and net.call("is_server_running"):
-		var snap: PackedByteArray = sim.call("serialize_world_bytes")
-		if snap.size() > 0:
-			net.call("broadcast_full_snapshot", snap)
+		host_broadcast_paced_resync("Обмен территориями")
 	territory_deal_resolved.emit(bool(res.get("ok", false)), str(res.get("message", "")))
 	state_updated.emit()
 	return res
@@ -1083,9 +1868,7 @@ func respond_territory_deal(deal: Dictionary, accepted: bool) -> void:
 			if accepted and sim != null:
 				var res: Dictionary = sim.call("cmd_execute_territory_deal", deal, true)
 				if bool(res.get("ok", false)) and net.call("is_server_running"):
-					var snap: PackedByteArray = sim.call("serialize_world_bytes")
-					if snap.size() > 0:
-						net.call("broadcast_full_snapshot", snap)
+					host_broadcast_paced_resync("Обмен территориями")
 				if net.has_method("broadcast_lobby_packet"):
 					net.call("broadcast_lobby_packet", 9, JSON.stringify({"done": true, "ok": bool(res.get("ok", false)), "message": str(res.get("message", ""))}).to_utf8_buffer())
 				territory_deal_resolved.emit(bool(res.get("ok", false)), str(res.get("message", "")))
@@ -1106,6 +1889,13 @@ func submit_command(cmd: Dictionary) -> void:
 		return
 	cmd["country_id"] = cmd.get("country_id", player_country_id)
 	if is_multiplayer and not is_host and net != null:
+		if net_state != NetState.IN_GAME:
+			notification_received.emit("info_toast", "Ожидание синхронизации с хостом...")
+			return
+		_client_cmd_seq += 1
+		cmd["match_id"] = mp_match_id
+		cmd["cmd_seq"] = _client_cmd_seq
+		_pending_cmd_times[_client_cmd_seq] = Time.get_ticks_msec()
 		var raw := JSON.stringify(cmd).to_utf8_buffer()
 		net.call("send_command_to_server", raw)
 	else:
@@ -1117,13 +1907,23 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 		return
 	var action: String = str(cmd.get("action", ""))
 	var cid: int = int(cmd.get("country_id", player_country_id))
+	var cmd_seq: int = int(cmd.get("cmd_seq", 0))
 
-	# Server-side multiplayer validation via C++20 country.has_co_op_member(peer_id) (Owner OR approved Co-ruler!)
+	# Server-side multiplayer validation: match_id, replay/duplicate cmd_seq & country authority!
 	var by_nick := player_nickname if peer_id == 0 else ""
 	if is_multiplayer and is_host:
 		if peer_id > 0:
 			if not mp_players.has(peer_id):
 				return
+			var cmd_mid := int(cmd.get("match_id", mp_match_id))
+			if mp_match_id > 0 and cmd_mid != mp_match_id:
+				return # Stale command from previous match!
+			var ptok := str(mp_peer_to_token.get(peer_id, ""))
+			if ptok != "" and mp_slots_by_token.has(ptok) and cmd_seq > 0:
+				var last_seq := int(mp_slots_by_token[ptok].get("last_cmd_seq", 0))
+				if cmd_seq <= last_seq:
+					return # Duplicate or stale pre-reconnect command!
+				mp_slots_by_token[ptok]["last_cmd_seq"] = cmd_seq
 			var sender_p: Dictionary = mp_players[peer_id]
 			var sender_role := str(sender_p.get("role", ""))
 			var sender_cid := int(sender_p.get("country_id", 0))
@@ -1269,17 +2069,13 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 		"sign_peace_treaty":
 			var pres: Dictionary = sim.call("cmd_sign_peace_treaty", cid, int(cmd.get("target_id", 0)), str(cmd.get("treaty_type", "keep_occupied")))
 			if bool(pres.get("ok", false)) and is_multiplayer and is_host and net != null and net.call("is_server_running"):
-				var snap_p: PackedByteArray = sim.call("serialize_world_bytes")
-				if snap_p.size() > 0:
-					net.call("broadcast_full_snapshot", snap_p)
+				host_broadcast_paced_resync("Мирный договор")
 			if str(pres.get("message", "")) != "":
 				notification_received.emit("peace" if bool(pres.get("ok", false)) else "info_toast", str(pres.get("message", "")))
 		"sign_peace_treaty_ex":
 			var pres_ex: Dictionary = sim.call("cmd_sign_peace_treaty_ex", cid, int(cmd.get("target_id", 0)), str(cmd.get("treaty_type", "keep_occupied")), cmd.get("clauses", {}))
 			if bool(pres_ex.get("ok", false)) and is_multiplayer and is_host and net != null and net.call("is_server_running"):
-				var snap_pex: PackedByteArray = sim.call("serialize_world_bytes")
-				if snap_pex.size() > 0:
-					net.call("broadcast_full_snapshot", snap_pex)
+				host_broadcast_paced_resync("Мирный договор")
 			if str(pres_ex.get("message", "")) != "":
 				notification_received.emit("peace" if bool(pres_ex.get("ok", false)) else "info_toast", str(pres_ex.get("message", "")))
 				geo_action_feedback.emit(bool(pres_ex.get("ok", false)), str(pres_ex.get("message", "")))
@@ -1385,15 +2181,15 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 		"execute_territory_deal":
 			var dres: Dictionary = sim.call("cmd_execute_territory_deal", cmd.get("deal", {}), bool(cmd.get("force_accept", false)))
 			if bool(dres.get("ok", false)) and is_multiplayer and is_host and net != null and net.call("is_server_running"):
-				var snap_td: PackedByteArray = sim.call("serialize_world_bytes")
-				if snap_td.size() > 0:
-					net.call("broadcast_full_snapshot", snap_td)
+				host_broadcast_paced_resync("Обмен территориями")
 			territory_deal_resolved.emit(bool(dres.get("ok", false)), str(dres.get("message", "")))
 
 	_delta_push_pending = true
 	if is_multiplayer and is_host and net != null and net.call("is_server_running"):
-		var imm_delta: PackedByteArray = sim.call("pop_network_delta")
-		if imm_delta.size() > 0:
-			net.call("broadcast_state_delta", imm_delta)
+		if net_state == NetState.IN_GAME:
+			_host_pump_network_sync(false, false)
+		if peer_id > 0 and cmd_seq > 0:
+			var ack_c := {"match_id": mp_match_id, "cmd_seq": cmd_seq, "sim_tick": int(sim.call("get_sim_tick"))}
+			net.call("send_lobby_packet_to_peer", peer_id, 29, JSON.stringify(ack_c).to_utf8_buffer())
 		_delta_push_pending = false
 	state_updated.emit()

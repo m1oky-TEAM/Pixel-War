@@ -1544,14 +1544,8 @@ func _on_launch_pressed() -> void:
 	AudioSynth.play_confirm()
 	if _mp_lobby_active and _pending_mp_mode == "host_lobby":
 		var seed_val := int(Time.get_unix_time_from_system()) & 0x7FFFFFFF
+		GameBridge.mp_random_seed = seed_val
 		GameBridge.difficulty = _diff_opt.selected
-		var cfg := {
-			"random_seed": seed_val,
-			"difficulty": _diff_opt.selected,
-			"save_path": _pending_save_path,
-			"room_name": GameBridge.active_room_name,
-		}
-		GameBridge.broadcast_lobby_start(cfg)
 		_mp_lobby_active = false
 		_coop_modal.visible = false
 		start_modern_world.emit(GameBridge.player_country_id, _diff_opt.selected, "host_lobby", _pending_host_ip, GAME_PORT, _pending_save_path)
@@ -1585,19 +1579,28 @@ func _on_lobby_peer_connected(_peer_id: int) -> void:
 		_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_BLUE)
 
 
-func _on_handshake_accepted(_assigned_peer_id: int, room_name: String, _in_match: bool) -> void:
+func _on_handshake_accepted(_assigned_peer_id: int, room_name: String, in_match: bool) -> void:
 	if not _mp_lobby_active or _pending_mp_mode != "client_lobby":
 		return
 	_mp_room_hdr_lbl.text = "КОМНАТА «%s»  |  Подключено" % room_name
-	_mp_status_lbl.text = "Вы в комнате. Выберите свободную страну или запросите совместную игру за занятую."
-	_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN)
-	_mp_ready_btn.disabled = false
-	_launch_btn.text = "Ожидание запуска от хоста..."
+	_mp_status_lbl.text = "Переподключение к активной партии..." if in_match else "Вы в комнате. Выберите свободную страну или запросите совместную игру за занятую."
+	_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_AMBER if in_match else DesignTokens.ACCENT_GREEN)
+	_mp_ready_btn.disabled = in_match
+	_launch_btn.text = "Загрузка партии с хоста..." if in_match else "Ожидание запуска от хоста..."
 	_selected_country_id = GameBridge.player_country_id
 	_inspected_country_id = _selected_country_id
-	_sync_local_lobby_selection()
+	if not in_match:
+		_sync_local_lobby_selection()
 	_rebuild_mp_roster()
 	AudioSynth.play_confirm()
+
+
+func show_mp_error(reason: String) -> void:
+	_mp_lobby_active = false
+	_show_screen("mp")
+	if _mp_err_lbl != null:
+		_mp_err_lbl.text = reason
+		_mp_err_lbl.visible = true
 
 
 func _on_handshake_rejected(reason: String) -> void:

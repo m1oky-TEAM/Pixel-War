@@ -7,13 +7,77 @@
 
 #include <godot_cpp/core/class_db.hpp>
 
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 
 namespace godot {
 
-static constexpr size_t PW_ENET_CHANNELS = 4; // Ch 0: reliable lobby/cmd, Ch 1: delta, Ch 2: snapshot, Ch 3: unreliable cursors
-
 bool PixelWarNet::enet_global_init = false;
+
+namespace {
+
+inline void put_u16_le(uint8_t *dst, uint16_t v) {
+    dst[0] = static_cast<uint8_t>(v & 0xFFu);
+    dst[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+}
+
+inline void put_u32_le(uint8_t *dst, uint32_t v) {
+    dst[0] = static_cast<uint8_t>(v & 0xFFu);
+    dst[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    dst[2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+    dst[3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+}
+
+inline void put_u64_le(uint8_t *dst, uint64_t v) {
+    put_u32_le(dst, static_cast<uint32_t>(v & 0xFFFFFFFFULL));
+    put_u32_le(dst + 4, static_cast<uint32_t>((v >> 32) & 0xFFFFFFFFULL));
+}
+
+inline uint16_t get_u16_le(const uint8_t *src) {
+    return static_cast<uint16_t>(src[0]) | (static_cast<uint16_t>(src[1]) << 8);
+}
+
+inline uint32_t get_u32_le(const uint8_t *src) {
+    return static_cast<uint32_t>(src[0]) |
+           (static_cast<uint32_t>(src[1]) << 8) |
+           (static_cast<uint32_t>(src[2]) << 16) |
+           (static_cast<uint32_t>(src[3]) << 24);
+}
+
+inline uint64_t get_u64_le(const uint8_t *src) {
+    return static_cast<uint64_t>(get_u32_le(src)) |
+           (static_cast<uint64_t>(get_u32_le(src + 4)) << 32);
+}
+
+static constexpr size_t CHUNK_HDR_BYTES = 28; // after 1B pkt_type: 4+4+8+4+4+2+2 = 28B
+
+} // namespace
+
+uint32_t PixelWarNet::compute_crc32(const uint8_t *data, size_t len) {
+    static uint32_t table[256];
+    static bool init = false;
+    if (!init) {
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int j = 0; j < 8; ++j) {
+                c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            }
+            table[i] = c;
+        }
+        init = true;
+    }
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        crc = table[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
+uint64_t PixelWarNet::now_msec() {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
 
 PixelWarNet::PixelWarNet() {
     if (!enet_global_init) {
@@ -21,6 +85,7 @@ PixelWarNet::PixelWarNet() {
             enet_global_init = true;
         }
     }
+    bw_window_start_ms = now_msec();
 }
 
 PixelWarNet::~PixelWarNet() {
@@ -31,26 +96,55 @@ void PixelWarNet::_bind_methods() {
     ClassDB::bind_method(D_METHOD("start_server", "bind_ip", "port", "max_clients"), &PixelWarNet::start_server);
     ClassDB::bind_method(D_METHOD("connect_to_host", "host_ip", "port"), &PixelWarNet::connect_to_host);
     ClassDB::bind_method(D_METHOD("disconnect_peer", "peer_id", "reason_code"), &PixelWarNet::disconnect_peer, DEFVAL(0));
+    ClassDB::bind_method(D_METHOD("force_disconnect_peer_now", "peer_id"), &PixelWarNet::force_disconnect_peer_now);
     ClassDB::bind_method(D_METHOD("disconnect_all"), &PixelWarNet::disconnect_all);
     ClassDB::bind_method(D_METHOD("poll_network"), &PixelWarNet::poll_network);
+    ClassDB::bind_method(D_METHOD("flush_network"), &PixelWarNet::flush_network);
+
     ClassDB::bind_method(D_METHOD("send_command_to_server", "payload"), &PixelWarNet::send_command_to_server);
-    ClassDB::bind_method(D_METHOD("broadcast_state_delta", "delta_bytes"), &PixelWarNet::broadcast_state_delta);
-    ClassDB::bind_method(D_METHOD("send_full_snapshot_to_peer", "peer_id", "snapshot_bytes"),
-                         &PixelWarNet::send_full_snapshot_to_peer);
-    ClassDB::bind_method(D_METHOD("broadcast_full_snapshot", "snapshot_bytes"), &PixelWarNet::broadcast_full_snapshot);
-    ClassDB::bind_method(D_METHOD("request_full_snapshot"), &PixelWarNet::request_full_snapshot);
     ClassDB::bind_method(D_METHOD("send_lobby_packet_to_server", "pkt_type", "payload"),
                          &PixelWarNet::send_lobby_packet_to_server);
     ClassDB::bind_method(D_METHOD("broadcast_lobby_packet", "pkt_type", "payload"),
                          &PixelWarNet::broadcast_lobby_packet);
     ClassDB::bind_method(D_METHOD("send_lobby_packet_to_peer", "peer_id", "pkt_type", "payload"),
                          &PixelWarNet::send_lobby_packet_to_peer);
+    ClassDB::bind_method(D_METHOD("send_reliable_to_ready_peers", "pkt_type", "payload"),
+                         &PixelWarNet::send_reliable_to_ready_peers);
+    ClassDB::bind_method(D_METHOD("send_reliable_state_to_peer", "peer_id", "pkt_type", "payload"),
+                         &PixelWarNet::send_reliable_state_to_peer);
+
+    ClassDB::bind_method(D_METHOD("start_snapshot_transfer_to_peer", "peer_id", "match_id", "snapshot_tick", "snapshot_bytes"),
+                         &PixelWarNet::start_snapshot_transfer_to_peer);
+    ClassDB::bind_method(D_METHOD("broadcast_snapshot_transfer", "match_id", "snapshot_tick", "snapshot_bytes"),
+                         &PixelWarNet::broadcast_snapshot_transfer);
+    ClassDB::bind_method(D_METHOD("cancel_peer_snapshot_transfer", "peer_id"),
+                         &PixelWarNet::cancel_peer_snapshot_transfer);
+    ClassDB::bind_method(D_METHOD("reset_client_snapshot_rx"), &PixelWarNet::reset_client_snapshot_rx);
+    ClassDB::bind_method(D_METHOD("is_peer_syncing", "peer_id"), &PixelWarNet::is_peer_syncing);
+    ClassDB::bind_method(D_METHOD("get_peer_snapshot_progress", "peer_id"), &PixelWarNet::get_peer_snapshot_progress);
+    ClassDB::bind_method(D_METHOD("get_client_snapshot_progress"), &PixelWarNet::get_client_snapshot_progress);
+
+    ClassDB::bind_method(D_METHOD("broadcast_state_delta", "delta_bytes"), &PixelWarNet::broadcast_state_delta);
+    ClassDB::bind_method(D_METHOD("send_full_snapshot_to_peer", "peer_id", "snapshot_bytes"),
+                         &PixelWarNet::send_full_snapshot_to_peer);
+    ClassDB::bind_method(D_METHOD("broadcast_full_snapshot", "snapshot_bytes"), &PixelWarNet::broadcast_full_snapshot);
+    ClassDB::bind_method(D_METHOD("request_full_snapshot"), &PixelWarNet::request_full_snapshot);
+
+    ClassDB::bind_method(D_METHOD("set_peer_delta_ready", "peer_id", "ready"), &PixelWarNet::set_peer_delta_ready);
+    ClassDB::bind_method(D_METHOD("is_peer_delta_ready", "peer_id"), &PixelWarNet::is_peer_delta_ready);
+    ClassDB::bind_method(D_METHOD("can_send_delta_to_peer", "peer_id"), &PixelWarNet::can_send_delta_to_peer);
+    ClassDB::bind_method(D_METHOD("begin_unreliable_delta_batch"), &PixelWarNet::begin_unreliable_delta_batch);
+    ClassDB::bind_method(D_METHOD("send_unreliable_delta_slice_to_peer", "peer_id", "seq_id", "slice_bytes"),
+                         &PixelWarNet::send_unreliable_delta_slice_to_peer);
+    ClassDB::bind_method(D_METHOD("broadcast_unreliable_delta_slices", "slices"),
+                         &PixelWarNet::broadcast_unreliable_delta_slices);
     ClassDB::bind_method(D_METHOD("send_unreliable_to_server", "pkt_type", "payload"),
                          &PixelWarNet::send_unreliable_to_server);
     ClassDB::bind_method(D_METHOD("broadcast_unreliable", "pkt_type", "payload", "exclude_peer_id"),
                          &PixelWarNet::broadcast_unreliable, DEFVAL(-1));
     ClassDB::bind_method(D_METHOD("send_unreliable_to_peer", "peer_id", "pkt_type", "payload"),
                          &PixelWarNet::send_unreliable_to_peer);
+
     ClassDB::bind_method(D_METHOD("pop_received_packets"), &PixelWarNet::pop_received_packets);
     ClassDB::bind_method(D_METHOD("is_server_running"), &PixelWarNet::is_server_running);
     ClassDB::bind_method(D_METHOD("is_client_connected"), &PixelWarNet::is_client_connected);
@@ -59,7 +153,26 @@ void PixelWarNet::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_ping_ms"), &PixelWarNet::get_ping_ms);
     ClassDB::bind_method(D_METHOD("get_peer_ping_ms", "peer_id"), &PixelWarNet::get_peer_ping_ms);
     ClassDB::bind_method(D_METHOD("get_connected_peers"), &PixelWarNet::get_connected_peers);
+    ClassDB::bind_method(D_METHOD("get_network_stats"), &PixelWarNet::get_network_stats);
+    ClassDB::bind_method(D_METHOD("get_peer_network_stats", "peer_id"), &PixelWarNet::get_peer_network_stats);
     ClassDB::bind_method(D_METHOD("get_connection_status"), &PixelWarNet::get_connection_status);
+}
+
+void PixelWarNet::update_bandwidth_window() {
+    uint64_t now = now_msec();
+    if (bw_window_start_ms == 0) {
+        bw_window_start_ms = now;
+        return;
+    }
+    uint64_t elapsed = now - bw_window_start_ms;
+    if (elapsed >= 1000ULL) {
+        double secs = static_cast<double>(elapsed) / 1000.0;
+        bw_tx_kbps = (static_cast<double>(bw_tx_bytes_cur) / 1024.0) / secs;
+        bw_rx_kbps = (static_cast<double>(bw_rx_bytes_cur) / 1024.0) / secs;
+        bw_tx_bytes_cur = 0;
+        bw_rx_bytes_cur = 0;
+        bw_window_start_ms = now;
+    }
 }
 
 bool PixelWarNet::start_server(const String &bind_ip, int port, int max_clients) {
@@ -82,11 +195,25 @@ bool PixelWarNet::start_server(const String &bind_ip, int port, int max_clients)
         status_text = "Failed to bind server port";
         return false;
     }
+    // Enforce VPN-safe MTU on ENet host so NO UDP datagram ever exceeds ~1140B (eliminates VPN MTU blackholes!)
+    host->mtu = PW_VPN_MTU;
     enet_host_compress_with_range_coder(host);
+
     hosting = true;
     connected = true;
     connecting = false;
     next_peer_id = 1;
+    next_transfer_id = 1;
+    next_delta_seq = 1;
+    max_pkt_bytes_sent = 0;
+    dropped_stale_deltas = 0;
+    total_tx_packets = 0;
+    total_rx_packets = 0;
+    bw_window_start_ms = now_msec();
+    bw_tx_bytes_cur = 0;
+    bw_rx_bytes_cur = 0;
+    bw_tx_kbps = 0.0;
+    bw_rx_kbps = 0.0;
     status_text = "Hosting";
     return true;
 }
@@ -100,6 +227,7 @@ bool PixelWarNet::connect_to_host(const String &host_ip, int port) {
         status_text = "Failed to create client";
         return false;
     }
+    host->mtu = PW_VPN_MTU;
     enet_host_compress_with_range_coder(host);
 
     ENetAddress address{};
@@ -119,25 +247,59 @@ bool PixelWarNet::connect_to_host(const String &host_ip, int port) {
         status_text = "Failed to initiate connect";
         return false;
     }
-    // Faster handshake detection while still tolerant of brief VPN jitter
-    enet_peer_timeout(server_peer, 16, 4000, 12000);
-    enet_peer_ping_interval(server_peer, 500);
-    enet_host_flush(host); // Immediately transmit ENet SYN packet without waiting for next tick!
+    server_peer->mtu = PW_VPN_MTU;
+    // VPN-tuned timeouts: fast dead-peer detection without dropping brief 1-3s VPN spikes
+    // Note: enet_peer_throttle_configure MUST only be called AFTER ENET_EVENT_TYPE_CONNECT (ENet verifies throttle params in VERIFY_CONNECT!)
+    enet_peer_timeout(server_peer, 16, 4500, 12000);
+    enet_peer_ping_interval(server_peer, 350);
+    enet_host_flush(host); // Immediately transmit ENet SYN
 
     hosting = false;
     connected = false;
     connecting = true;
+    client_link = PeerLinkState{};
+    reset_client_snapshot_rx();
+    max_pkt_bytes_sent = 0;
+    dropped_stale_deltas = 0;
+    total_tx_packets = 0;
+    total_rx_packets = 0;
+    bw_window_start_ms = now_msec();
+    bw_tx_bytes_cur = 0;
+    bw_rx_bytes_cur = 0;
+    bw_tx_kbps = 0.0;
+    bw_rx_kbps = 0.0;
     status_text = "Connecting";
     return true;
+}
+
+void PixelWarNet::purge_peer_state(int peer_id) {
+    snapshot_tx_by_peer.erase(peer_id);
+    peer_links.erase(peer_id);
 }
 
 void PixelWarNet::disconnect_peer(int peer_id, int reason_code) {
     if (!hosting || !host) return;
     auto it = peers_by_id.find(peer_id);
     if (it != peers_by_id.end() && it->second) {
-        enet_host_flush(host); // Flush any pending reject/kick message first!
+        purge_peer_state(peer_id);
+        enet_host_flush(host);
         enet_peer_disconnect_later(it->second, static_cast<enet_uint32>(reason_code));
         enet_host_flush(host);
+    }
+}
+
+void PixelWarNet::force_disconnect_peer_now(int peer_id) {
+    if (!hosting || !host) return;
+    auto it = peers_by_id.find(peer_id);
+    if (it != peers_by_id.end() && it->second) {
+        _ENetPeer *p = it->second;
+        purge_peer_state(peer_id);
+        ids_by_peer.erase(p);
+        peers_by_id.erase(it);
+        enet_peer_disconnect_now(p, 99);
+        enet_peer_reset(p);
+        enet_host_flush(host);
+        status_text = "Hosting (" + std::to_string(peers_by_id.size()) + ")";
     }
 }
 
@@ -148,7 +310,9 @@ void PixelWarNet::disconnect_all() {
             server_peer = nullptr;
         }
         for (auto &kv : peers_by_id) {
-            enet_peer_disconnect_now(kv.second, 0);
+            if (kv.second) {
+                enet_peer_disconnect_now(kv.second, 0);
+            }
         }
         enet_host_flush(host);
         enet_host_destroy(host);
@@ -156,11 +320,37 @@ void PixelWarNet::disconnect_all() {
     }
     peers_by_id.clear();
     ids_by_peer.clear();
+    snapshot_tx_by_peer.clear();
+    peer_links.clear();
+    reset_client_snapshot_rx();
+    client_link = PeerLinkState{};
     incoming_queue.clear();
     hosting = false;
     connected = false;
     connecting = false;
     status_text = "Offline";
+}
+
+void PixelWarNet::flush_network() {
+    if (host) {
+        enet_host_flush(host);
+    }
+}
+
+void PixelWarNet::send_raw_to_peer(_ENetPeer *peer, const uint8_t *buf, size_t len, uint8_t channel, uint32_t enet_flags) {
+    if (!host || !peer || !buf || len == 0) return;
+    ENetPacket *pkt = enet_packet_create(buf, len, enet_flags);
+    if (pkt) {
+        if (enet_peer_send(peer, channel, pkt) == 0) {
+            bw_tx_bytes_cur += len;
+            total_tx_packets++;
+            if (len > max_pkt_bytes_sent) {
+                max_pkt_bytes_sent = static_cast<uint32_t>(len);
+            }
+        } else {
+            enet_packet_destroy(pkt);
+        }
+    }
 }
 
 void PixelWarNet::send_packet_to_peer(_ENetPeer *peer, uint8_t pkt_type, const PackedByteArray &payload,
@@ -172,59 +362,25 @@ void PixelWarNet::send_packet_to_peer(_ENetPeer *peer, uint8_t pkt_type, const P
     if (sz > 0) {
         std::memcpy(framed.data() + 1, payload.ptr(), sz);
     }
-    enet_uint32 flags = reliable ? ENET_PACKET_FLAG_RELIABLE : ENET_PACKET_FLAG_UNSEQUENCED;
-    ENetPacket *pkt = enet_packet_create(framed.data(), framed.size(), flags);
-    if (pkt) {
-        enet_peer_send(peer, channel, pkt);
-        enet_host_flush(host);
-    }
+    uint32_t flags = reliable ? ENET_PACKET_FLAG_RELIABLE : ENET_PACKET_FLAG_UNSEQUENCED;
+    send_raw_to_peer(peer, framed.data(), framed.size(), channel, flags);
 }
+
+// =========================================================================
+// CHANNEL 0 (RELIABLE): CONTROL, COMMANDS, MANIFEST, RELIABLE SMALL DELTAS
+// =========================================================================
 
 void PixelWarNet::send_command_to_server(const PackedByteArray &payload) {
     if (!hosting && connected && server_peer) {
         send_packet_to_peer(server_peer, 1, payload, 0, true);
-    }
-}
-
-void PixelWarNet::broadcast_state_delta(const PackedByteArray &delta_bytes) {
-    if (!hosting || !host || peers_by_id.empty()) return;
-    size_t sz = static_cast<size_t>(delta_bytes.size());
-    std::vector<uint8_t> framed(sz + 1);
-    framed[0] = 2;
-    if (sz > 0) {
-        std::memcpy(framed.data() + 1, delta_bytes.ptr(), sz);
-    }
-    ENetPacket *pkt = enet_packet_create(framed.data(), framed.size(), ENET_PACKET_FLAG_RELIABLE);
-    if (pkt) {
-        enet_host_broadcast(host, 1, pkt);
-        enet_host_flush(host);
-    }
-}
-
-void PixelWarNet::send_full_snapshot_to_peer(int peer_id, const PackedByteArray &snapshot_bytes) {
-    auto it = peers_by_id.find(peer_id);
-    if (it != peers_by_id.end()) {
-        send_packet_to_peer(it->second, 3, snapshot_bytes, 2, true);
-    }
-}
-
-void PixelWarNet::broadcast_full_snapshot(const PackedByteArray &snapshot_bytes) {
-    if (!hosting || !host) return;
-    for (auto &kv : peers_by_id) {
-        send_packet_to_peer(kv.second, 3, snapshot_bytes, 2, true);
-    }
-}
-
-void PixelWarNet::request_full_snapshot() {
-    if (!hosting && connected && server_peer) {
-        PackedByteArray empty;
-        send_packet_to_peer(server_peer, 4, empty, 0, true);
+        enet_host_flush(host); // Immediate low-latency dispatch for player commands!
     }
 }
 
 void PixelWarNet::send_lobby_packet_to_server(int pkt_type, const PackedByteArray &payload) {
     if (!hosting && connected && server_peer) {
         send_packet_to_peer(server_peer, static_cast<uint8_t>(pkt_type), payload, 0, true);
+        enet_host_flush(host);
     }
 }
 
@@ -233,49 +389,451 @@ void PixelWarNet::broadcast_lobby_packet(int pkt_type, const PackedByteArray &pa
     for (auto &kv : peers_by_id) {
         send_packet_to_peer(kv.second, static_cast<uint8_t>(pkt_type), payload, 0, true);
     }
+    enet_host_flush(host);
 }
 
 void PixelWarNet::send_lobby_packet_to_peer(int peer_id, int pkt_type, const PackedByteArray &payload) {
     auto it = peers_by_id.find(peer_id);
     if (it != peers_by_id.end()) {
         send_packet_to_peer(it->second, static_cast<uint8_t>(pkt_type), payload, 0, true);
+        enet_host_flush(host);
+    }
+}
+
+void PixelWarNet::send_reliable_to_ready_peers(int pkt_type, const PackedByteArray &payload) {
+    if (!hosting || !host) return;
+    for (auto &kv : peers_by_id) {
+        int pid = kv.first;
+        if (!is_peer_delta_ready(pid) || is_peer_syncing(pid)) continue;
+        // Channel 1 isolates bulk structural deltas & SyncBeacon from Channel 0 low-latency command ACKs!
+        send_packet_to_peer(kv.second, static_cast<uint8_t>(pkt_type), payload, 1, true);
+    }
+}
+
+void PixelWarNet::send_reliable_state_to_peer(int peer_id, int pkt_type, const PackedByteArray &payload) {
+    if (!hosting || !host) return;
+    auto it = peers_by_id.find(peer_id);
+    if (it != peers_by_id.end() && it->second) {
+        send_packet_to_peer(it->second, static_cast<uint8_t>(pkt_type), payload, 1, true);
+    }
+}
+
+// =========================================================================
+// CHANNEL 1 (RELIABLE, PACED MTU CHUNKS <= 1024B): SNAPSHOTS & RESYNC
+// =========================================================================
+
+int PixelWarNet::start_snapshot_transfer_to_peer(int peer_id, int match_id, int64_t snapshot_tick,
+                                                 const PackedByteArray &snapshot_bytes) {
+    if (!hosting || !host) return 0;
+    auto pit = peers_by_id.find(peer_id);
+    if (pit == peers_by_id.end() || !pit->second) return 0;
+    size_t sz = static_cast<size_t>(snapshot_bytes.size());
+    if (sz == 0 || sz > PW_MAX_SNAPSHOT_BYTES) return 0;
+
+    // Immediately pause delta traffic to this peer while full snapshot streams on Channel 1!
+    peer_links[peer_id].delta_ready = false;
+
+    PeerSnapshotTx tx;
+    tx.transfer_id = next_transfer_id++;
+    tx.match_id = static_cast<uint32_t>(match_id);
+    tx.snapshot_tick = static_cast<uint64_t>(std::max<int64_t>(0, snapshot_tick));
+    tx.data.assign(snapshot_bytes.ptr(), snapshot_bytes.ptr() + sz);
+    tx.crc32 = compute_crc32(tx.data.data(), tx.data.size());
+    size_t num_chunks = (sz + PW_MAX_CHUNK_PAYLOAD - 1) / PW_MAX_CHUNK_PAYLOAD;
+    if (num_chunks == 0 || num_chunks > 65000) return 0;
+    tx.total_chunks = static_cast<uint16_t>(num_chunks);
+    tx.next_chunk = 0;
+    tx.acked_chunks = 0;
+    tx.active = true;
+    tx.completed = false;
+
+    uint32_t tid = tx.transfer_id;
+    snapshot_tx_by_peer[peer_id] = std::move(tx);
+    pump_snapshot_transfers();
+    enet_host_flush(host);
+    return static_cast<int>(tid);
+}
+
+void PixelWarNet::broadcast_snapshot_transfer(int match_id, int64_t snapshot_tick, const PackedByteArray &snapshot_bytes) {
+    if (!hosting || !host) return;
+    for (auto &kv : peers_by_id) {
+        start_snapshot_transfer_to_peer(kv.first, match_id, snapshot_tick, snapshot_bytes);
+    }
+}
+
+void PixelWarNet::cancel_peer_snapshot_transfer(int peer_id) {
+    snapshot_tx_by_peer.erase(peer_id);
+}
+
+void PixelWarNet::reset_client_snapshot_rx() {
+    snapshot_rx = SnapshotRxState{};
+}
+
+bool PixelWarNet::is_peer_syncing(int peer_id) const {
+    auto it = snapshot_tx_by_peer.find(peer_id);
+    return it != snapshot_tx_by_peer.end() && it->second.active && !it->second.completed;
+}
+
+double PixelWarNet::get_peer_snapshot_progress(int peer_id) const {
+    auto it = snapshot_tx_by_peer.find(peer_id);
+    if (it == snapshot_tx_by_peer.end() || it->second.total_chunks == 0) return 1.0;
+    if (it->second.completed) return 1.0;
+    uint16_t progressed = std::max(it->second.acked_chunks, static_cast<uint16_t>(it->second.next_chunk / 2));
+    return std::clamp(static_cast<double>(progressed) / static_cast<double>(it->second.total_chunks), 0.0, 1.0);
+}
+
+double PixelWarNet::get_client_snapshot_progress() const {
+    if (!snapshot_rx.active || snapshot_rx.total_chunks == 0) return 0.0;
+    return std::clamp(static_cast<double>(snapshot_rx.received_chunks) / static_cast<double>(snapshot_rx.total_chunks), 0.0, 1.0);
+}
+
+void PixelWarNet::pump_snapshot_transfers() {
+    if (!hosting || !host || snapshot_tx_by_peer.empty()) return;
+
+    std::vector<uint8_t> pkt_buf;
+    pkt_buf.reserve(1 + CHUNK_HDR_BYTES + PW_MAX_CHUNK_PAYLOAD);
+
+    for (auto &kv : snapshot_tx_by_peer) {
+        int pid = kv.first;
+        PeerSnapshotTx &tx = kv.second;
+        if (!tx.active || tx.completed || tx.next_chunk >= tx.total_chunks) continue;
+        auto pit = peers_by_id.find(pid);
+        if (pit == peers_by_id.end() || !pit->second) continue;
+        _ENetPeer *peer = pit->second;
+
+        // Adaptive congestion-aware pacing window so Ch 1 NEVER saturates VPN or blocks Ch 0 pings/commands!
+        double loss_ratio = static_cast<double>(peer->packetLoss) / static_cast<double>(ENET_PEER_PACKET_LOSS_SCALE);
+        uint32_t transit_cap = (loss_ratio > 0.10 || peer->roundTripTime > 320) ? 14336u :
+                               (loss_ratio > 0.04 || peer->roundTripTime > 150) ? 22528u : 32768u;
+        int max_chunks_this_frame = (loss_ratio > 0.10) ? 6 : (loss_ratio > 0.04 ? 10 : 16);
+        int sent_now = 0;
+
+        while (tx.next_chunk < tx.total_chunks && sent_now < max_chunks_this_frame) {
+            if (peer->reliableDataInTransit >= transit_cap) break;
+
+            uint16_t cidx = tx.next_chunk;
+            size_t offset = static_cast<size_t>(cidx) * PW_MAX_CHUNK_PAYLOAD;
+            size_t chunk_len = std::min<size_t>(PW_MAX_CHUNK_PAYLOAD, tx.data.size() - offset);
+
+            pkt_buf.resize(1 + CHUNK_HDR_BYTES + chunk_len);
+            pkt_buf[0] = PW_PKT_SNAPSHOT_CHUNK;
+            put_u32_le(pkt_buf.data() + 1, tx.transfer_id);
+            put_u32_le(pkt_buf.data() + 5, tx.match_id);
+            put_u64_le(pkt_buf.data() + 9, tx.snapshot_tick);
+            put_u32_le(pkt_buf.data() + 17, static_cast<uint32_t>(tx.data.size()));
+            put_u32_le(pkt_buf.data() + 21, tx.crc32);
+            put_u16_le(pkt_buf.data() + 25, cidx);
+            put_u16_le(pkt_buf.data() + 27, tx.total_chunks);
+            std::memcpy(pkt_buf.data() + 1 + CHUNK_HDR_BYTES, tx.data.data() + offset, chunk_len);
+
+            send_raw_to_peer(peer, pkt_buf.data(), pkt_buf.size(), 1, ENET_PACKET_FLAG_RELIABLE);
+            tx.next_chunk++;
+            sent_now++;
+        }
+    }
+}
+
+void PixelWarNet::handle_snapshot_chunk_rx(const uint8_t *data, size_t len) {
+    if (hosting || len < CHUNK_HDR_BYTES) return;
+    uint32_t transfer_id = get_u32_le(data + 0);
+    uint32_t match_id = get_u32_le(data + 4);
+    uint64_t snap_tick = get_u64_le(data + 8);
+    uint32_t total_size = get_u32_le(data + 16);
+    uint32_t expected_crc = get_u32_le(data + 20);
+    uint16_t chunk_idx = get_u16_le(data + 24);
+    uint16_t total_chunks = get_u16_le(data + 26);
+
+    // Strict validation against malformed / untrusted packets
+    if (total_size == 0 || total_size > PW_MAX_SNAPSHOT_BYTES || total_chunks == 0 || chunk_idx >= total_chunks) {
+        return;
+    }
+    size_t expected_chunks = (static_cast<size_t>(total_size) + PW_MAX_CHUNK_PAYLOAD - 1) / PW_MAX_CHUNK_PAYLOAD;
+    if (static_cast<size_t>(total_chunks) != expected_chunks) return;
+
+    size_t payload_len = len - CHUNK_HDR_BYTES;
+    size_t offset = static_cast<size_t>(chunk_idx) * PW_MAX_CHUNK_PAYLOAD;
+    if (offset >= total_size || payload_len == 0 || offset + payload_len > total_size) return;
+
+    // Start new transfer if transfer_id changed
+    if (!snapshot_rx.active || snapshot_rx.transfer_id != transfer_id) {
+        snapshot_rx.transfer_id = transfer_id;
+        snapshot_rx.match_id = match_id;
+        snapshot_rx.snapshot_tick = snap_tick;
+        snapshot_rx.total_size = total_size;
+        snapshot_rx.expected_crc32 = expected_crc;
+        snapshot_rx.total_chunks = total_chunks;
+        snapshot_rx.received_chunks = 0;
+        snapshot_rx.chunks_since_ack = 0;
+        snapshot_rx.active = true;
+        snapshot_rx.buffer.assign(total_size, 0);
+        snapshot_rx.received_mask.assign(total_chunks, 0);
+    }
+
+    if (snapshot_rx.received_mask[chunk_idx] == 0) {
+        std::memcpy(snapshot_rx.buffer.data() + offset, data + CHUNK_HDR_BYTES, payload_len);
+        snapshot_rx.received_mask[chunk_idx] = 1;
+        snapshot_rx.received_chunks++;
+        snapshot_rx.chunks_since_ack++;
+    }
+
+    bool complete = (snapshot_rx.received_chunks == snapshot_rx.total_chunks);
+    if (complete || snapshot_rx.chunks_since_ack >= 8) {
+        snapshot_rx.chunks_since_ack = 0;
+        if (server_peer) {
+            uint8_t ack[10];
+            ack[0] = PW_PKT_SNAPSHOT_ACK;
+            put_u32_le(ack + 1, snapshot_rx.transfer_id);
+            put_u16_le(ack + 5, snapshot_rx.received_chunks);
+            put_u16_le(ack + 7, snapshot_rx.total_chunks);
+            ack[9] = complete ? 1u : 0u;
+            send_raw_to_peer(server_peer, ack, sizeof(ack), 0, ENET_PACKET_FLAG_RELIABLE);
+        }
+    }
+
+    if (complete) {
+        uint32_t actual_crc = compute_crc32(snapshot_rx.buffer.data(), snapshot_rx.buffer.size());
+        if (actual_crc != snapshot_rx.expected_crc32) {
+            QueuedNetPacket err_pkt;
+            err_pkt.peer_id = 0;
+            err_pkt.type = PW_PKT_SNAPSHOT_CORRUPT;
+            err_pkt.meta_u32 = snapshot_rx.transfer_id;
+            err_pkt.meta_u64 = snapshot_rx.snapshot_tick;
+            incoming_queue.push_back(std::move(err_pkt));
+            reset_client_snapshot_rx();
+            return;
+        }
+        // Emit reassembled verified snapshot as type 3 (FULL_SNAPSHOT) to GameBridge!
+        QueuedNetPacket q;
+        q.peer_id = 0;
+        q.type = 3;
+        q.meta_u32 = snapshot_rx.match_id;
+        q.meta_u64 = snapshot_rx.snapshot_tick;
+        q.data = std::move(snapshot_rx.buffer);
+        incoming_queue.push_back(std::move(q));
+        reset_client_snapshot_rx();
+    }
+}
+
+void PixelWarNet::handle_snapshot_ack_rx(int peer_id, const uint8_t *data, size_t len) {
+    if (!hosting || len < 9) return;
+    uint32_t tid = get_u32_le(data + 0);
+    uint16_t recvd = get_u16_le(data + 4);
+    uint8_t is_complete = data[8];
+
+    auto it = snapshot_tx_by_peer.find(peer_id);
+    if (it != snapshot_tx_by_peer.end() && it->second.transfer_id == tid) {
+        it->second.acked_chunks = std::max(it->second.acked_chunks, recvd);
+        if (is_complete != 0u) {
+            it->second.completed = true;
+            it->second.active = false;
+            it->second.data.clear();
+            it->second.data.shrink_to_fit();
+        }
+    }
+}
+
+// =========================================================================
+// LEGACY WRAPPERS (SAFELY ROUTED THROUGH MTU-SAFE CHUNKER / CH 2)
+// =========================================================================
+
+void PixelWarNet::broadcast_state_delta(const PackedByteArray &delta_bytes) {
+    if (!hosting || !host || peers_by_id.empty()) return;
+    // Route small deltas to ready peers over Ch 0 reliable (backward compatibility for tests/callers)
+    for (auto &kv : peers_by_id) {
+        if (is_peer_syncing(kv.first)) continue;
+        send_packet_to_peer(kv.second, 2, delta_bytes, 0, true);
+    }
+    enet_host_flush(host);
+}
+
+void PixelWarNet::send_full_snapshot_to_peer(int peer_id, const PackedByteArray &snapshot_bytes) {
+    start_snapshot_transfer_to_peer(peer_id, 0, 0, snapshot_bytes);
+}
+
+void PixelWarNet::broadcast_full_snapshot(const PackedByteArray &snapshot_bytes) {
+    broadcast_snapshot_transfer(0, 0, snapshot_bytes);
+}
+
+void PixelWarNet::request_full_snapshot() {
+    if (!hosting && connected && server_peer) {
+        PackedByteArray empty;
+        send_packet_to_peer(server_peer, 4, empty, 0, true);
+        enet_host_flush(host);
+    }
+}
+
+// =========================================================================
+// CHANNEL 2 (UNRELIABLE WITH SEQ_ID + BACKPRESSURE): EPHEMERAL STATE DELTAS
+// =========================================================================
+
+void PixelWarNet::set_peer_delta_ready(int peer_id, bool ready) {
+    auto &lk = peer_links[peer_id];
+    lk.delta_ready = ready;
+    if (ready) {
+        lk.last_sent_delta_seq = next_delta_seq;
+        lk.last_acked_delta_seq = next_delta_seq;
+        lk.last_send_ms = 0;
+    }
+}
+
+bool PixelWarNet::is_peer_delta_ready(int peer_id) const {
+    auto it = peer_links.find(peer_id);
+    return it != peer_links.end() && it->second.delta_ready;
+}
+
+bool PixelWarNet::can_send_delta_to_peer(int peer_id) const {
+    if (!hosting || !host) return false;
+    auto pit = peers_by_id.find(peer_id);
+    if (pit == peers_by_id.end() || !pit->second) return false;
+    if (!is_peer_delta_ready(peer_id) || is_peer_syncing(peer_id)) return false;
+
+    const _ENetPeer *peer = pit->second;
+    if (peer->reliableDataInTransit > 24576u) return false;
+
+    auto lit = peer_links.find(peer_id);
+    if (lit != peer_links.end()) {
+        const PeerLinkState &lk = lit->second;
+        uint32_t in_flight = (lk.last_sent_delta_seq >= lk.last_acked_delta_seq)
+            ? (lk.last_sent_delta_seq - lk.last_acked_delta_seq) : 0u;
+        if (in_flight > 2u) {
+            uint64_t age = now_msec() - lk.last_send_ms;
+            uint64_t rtt_release = std::clamp<uint64_t>(static_cast<uint64_t>(peer->roundTripTime) * 2ULL, 180ULL, 550ULL);
+            if (age < rtt_release) return false;
+        }
+    }
+    return true;
+}
+
+int PixelWarNet::begin_unreliable_delta_batch() {
+    uint32_t s = next_delta_seq++;
+    if (next_delta_seq == 0) next_delta_seq = 1;
+    return static_cast<int>(s);
+}
+
+bool PixelWarNet::send_unreliable_delta_slice_to_peer(int peer_id, int seq_id, const PackedByteArray &slice_bytes) {
+    if (!hosting || !host) return false;
+    auto pit = peers_by_id.find(peer_id);
+    if (pit == peers_by_id.end() || !pit->second) return false;
+    size_t sz = static_cast<size_t>(slice_bytes.size());
+    // Hard MTU safety cap: never let an unreliable slice exceed VPN MTU or upgrade to reliable!
+    if (sz == 0 || sz > PW_MAX_UNRELIABLE_BODY) return false;
+
+    std::vector<uint8_t> framed(1 + 4 + sz);
+    framed[0] = PW_PKT_DELTA_UNRELIABLE;
+    put_u32_le(framed.data() + 1, static_cast<uint32_t>(seq_id));
+    std::memcpy(framed.data() + 5, slice_bytes.ptr(), sz);
+
+    send_raw_to_peer(pit->second, framed.data(), framed.size(), 2, ENET_PACKET_FLAG_UNSEQUENCED);
+    auto &lk = peer_links[peer_id];
+    lk.last_sent_delta_seq = static_cast<uint32_t>(seq_id);
+    lk.last_send_ms = now_msec();
+    return true;
+}
+
+void PixelWarNet::broadcast_unreliable_delta_slices(const Array &slices) {
+    if (!hosting || !host || peers_by_id.empty() || slices.is_empty()) return;
+    int seq_id = begin_unreliable_delta_batch();
+    for (auto &kv : peers_by_id) {
+        int pid = kv.first;
+        if (!can_send_delta_to_peer(pid)) continue;
+        for (int i = 0; i < slices.size(); ++i) {
+            PackedByteArray sb = slices[i];
+            if (sb.size() > 0 && static_cast<size_t>(sb.size()) <= PW_MAX_UNRELIABLE_BODY) {
+                send_unreliable_delta_slice_to_peer(pid, seq_id, sb);
+            }
+        }
+    }
+}
+
+void PixelWarNet::handle_unreliable_delta_rx(const uint8_t *data, size_t len) {
+    if (hosting || len < 5) return;
+    uint32_t seq_id = get_u32_le(data);
+    // Drop strictly stale batches immediately (multiple slices within same batch share seq_id!)
+    if (seq_id < client_link.last_rx_delta_seq) {
+        dropped_stale_deltas++;
+        return;
+    }
+    bool new_batch = (seq_id > client_link.last_rx_delta_seq);
+    if (new_batch) {
+        client_link.last_rx_delta_seq = seq_id;
+        // Send compact 5-byte unreliable ACK back on Ch 2 so host tracks in-flight window
+        if (server_peer) {
+            uint8_t ack[5];
+            ack[0] = PW_PKT_DELTA_ACK;
+            put_u32_le(ack + 1, seq_id);
+            send_raw_to_peer(server_peer, ack, sizeof(ack), 2, ENET_PACKET_FLAG_UNSEQUENCED);
+        }
+    }
+
+    QueuedNetPacket q;
+    q.peer_id = 0;
+    q.type = PW_PKT_DELTA_UNRELIABLE;
+    q.meta_u32 = seq_id;
+    q.data.assign(data + 4, data + len);
+    incoming_queue.push_back(std::move(q));
+}
+
+void PixelWarNet::handle_delta_ack_rx(int peer_id, const uint8_t *data, size_t len) {
+    if (!hosting || len < 4) return;
+    uint32_t ack_seq = get_u32_le(data);
+    auto it = peer_links.find(peer_id);
+    if (it != peer_links.end() && ack_seq > it->second.last_acked_delta_seq) {
+        it->second.last_acked_delta_seq = ack_seq;
     }
 }
 
 void PixelWarNet::send_unreliable_to_server(int pkt_type, const PackedByteArray &payload) {
     if (!hosting && connected && server_peer) {
-        send_packet_to_peer(server_peer, static_cast<uint8_t>(pkt_type), payload, 3, false);
+        if (static_cast<size_t>(payload.size()) <= PW_MAX_UNRELIABLE_BODY) {
+            send_packet_to_peer(server_peer, static_cast<uint8_t>(pkt_type), payload, 2, false);
+        }
     }
 }
 
 void PixelWarNet::broadcast_unreliable(int pkt_type, const PackedByteArray &payload, int exclude_peer_id) {
     if (!hosting || !host) return;
+    if (static_cast<size_t>(payload.size()) > PW_MAX_UNRELIABLE_BODY) return;
     for (auto &kv : peers_by_id) {
         if (kv.first == exclude_peer_id) continue;
-        send_packet_to_peer(kv.second, static_cast<uint8_t>(pkt_type), payload, 3, false);
+        send_packet_to_peer(kv.second, static_cast<uint8_t>(pkt_type), payload, 2, false);
     }
 }
 
 void PixelWarNet::send_unreliable_to_peer(int peer_id, int pkt_type, const PackedByteArray &payload) {
+    if (static_cast<size_t>(payload.size()) > PW_MAX_UNRELIABLE_BODY) return;
     auto it = peers_by_id.find(peer_id);
     if (it != peers_by_id.end()) {
-        send_packet_to_peer(it->second, static_cast<uint8_t>(pkt_type), payload, 3, false);
+        send_packet_to_peer(it->second, static_cast<uint8_t>(pkt_type), payload, 2, false);
     }
 }
 
+// =========================================================================
+// MAIN POLL LOOP
+// =========================================================================
+
 void PixelWarNet::poll_network() {
     if (!host) return;
+    update_bandwidth_window();
+    if (hosting) {
+        pump_snapshot_transfers();
+    }
+
     ENetEvent event{};
-    int budget = 128;
+    int budget = 256;
     while (budget-- > 0 && enet_host_service(host, &event, 0) > 0) {
         switch (event.type) {
             case ENET_EVENT_TYPE_CONNECT: {
+                if (event.peer) {
+                    event.peer->mtu = PW_VPN_MTU;
+                    enet_peer_timeout(event.peer, 16, 4500, 12000);
+                    enet_peer_ping_interval(event.peer, 350);
+                    enet_peer_throttle_configure(event.peer, 2000, 2, 2);
+                }
                 if (hosting) {
                     int pid = next_peer_id++;
                     peers_by_id[pid] = event.peer;
                     ids_by_peer[event.peer] = pid;
-                    enet_peer_timeout(event.peer, 24, 6000, 20000);
-                    enet_peer_ping_interval(event.peer, 500);
+                    peer_links[pid] = PeerLinkState{};
                     QueuedNetPacket q_conn;
                     q_conn.peer_id = pid;
                     q_conn.type = 10; // PEER_CONNECTED
@@ -284,6 +842,8 @@ void PixelWarNet::poll_network() {
                 } else {
                     connected = true;
                     connecting = false;
+                    client_link = PeerLinkState{};
+                    reset_client_snapshot_rx();
                     status_text = "Connected";
                     QueuedNetPacket q_conn;
                     q_conn.peer_id = 0;
@@ -294,13 +854,30 @@ void PixelWarNet::poll_network() {
             }
             case ENET_EVENT_TYPE_RECEIVE: {
                 if (event.packet && event.packet->dataLength >= 1) {
-                    QueuedNetPacket q;
-                    q.peer_id = ids_by_peer.count(event.peer) ? ids_by_peer[event.peer] : 0;
-                    q.type = event.packet->data[0];
-                    if (event.packet->dataLength > 1) {
-                        q.data.assign(event.packet->data + 1, event.packet->data + event.packet->dataLength);
+                    bw_rx_bytes_cur += event.packet->dataLength;
+                    total_rx_packets++;
+                    int pid = ids_by_peer.count(event.peer) ? ids_by_peer[event.peer] : 0;
+                    uint8_t ptype = event.packet->data[0];
+                    const uint8_t *body = event.packet->data + 1;
+                    size_t body_len = event.packet->dataLength - 1;
+
+                    if (ptype == PW_PKT_SNAPSHOT_CHUNK && !hosting) {
+                        handle_snapshot_chunk_rx(body, body_len);
+                    } else if (ptype == PW_PKT_SNAPSHOT_ACK && hosting) {
+                        handle_snapshot_ack_rx(pid, body, body_len);
+                    } else if (ptype == PW_PKT_DELTA_UNRELIABLE && !hosting) {
+                        handle_unreliable_delta_rx(body, body_len);
+                    } else if (ptype == PW_PKT_DELTA_ACK && hosting) {
+                        handle_delta_ack_rx(pid, body, body_len);
+                    } else {
+                        QueuedNetPacket q;
+                        q.peer_id = pid;
+                        q.type = ptype;
+                        if (body_len > 0) {
+                            q.data.assign(body, body + body_len);
+                        }
+                        incoming_queue.push_back(std::move(q));
                     }
-                    incoming_queue.push_back(std::move(q));
                 }
                 if (event.packet) {
                     enet_packet_destroy(event.packet);
@@ -312,6 +889,7 @@ void PixelWarNet::poll_network() {
                     auto it = ids_by_peer.find(event.peer);
                     if (it != ids_by_peer.end()) {
                         int dpid = it->second;
+                        purge_peer_state(dpid);
                         peers_by_id.erase(dpid);
                         ids_by_peer.erase(it);
                         QueuedNetPacket q_disc;
@@ -324,6 +902,8 @@ void PixelWarNet::poll_network() {
                     connected = false;
                     connecting = false;
                     server_peer = nullptr;
+                    reset_client_snapshot_rx();
+                    client_link = PeerLinkState{};
                     QueuedNetPacket q_disc;
                     q_disc.peer_id = 0;
                     q_disc.type = 11; // DISCONNECTED_FROM_HOST
@@ -336,6 +916,10 @@ void PixelWarNet::poll_network() {
                 break;
         }
     }
+    if (hosting) {
+        pump_snapshot_transfers();
+    }
+    enet_host_flush(host);
 }
 
 Array PixelWarNet::pop_received_packets() {
@@ -346,6 +930,8 @@ Array PixelWarNet::pop_received_packets() {
         Dictionary d;
         d["peer_id"] = q.peer_id;
         d["type"] = static_cast<int>(q.type);
+        if (q.meta_u32 != 0) d["meta_u32"] = static_cast<int64_t>(q.meta_u32);
+        if (q.meta_u64 != 0) d["meta_u64"] = static_cast<int64_t>(q.meta_u64);
         PackedByteArray bytes;
         if (!q.data.empty()) {
             bytes.resize(static_cast<int64_t>(q.data.size()));
@@ -356,6 +942,10 @@ Array PixelWarNet::pop_received_packets() {
     }
     return arr;
 }
+
+// =========================================================================
+// TELEMETRY & DIAGNOSTICS
+// =========================================================================
 
 int PixelWarNet::get_ping_ms() const {
     if (!hosting && connected && server_peer) {
@@ -390,6 +980,92 @@ Array PixelWarNet::get_connected_peers() const {
         arr.append(d);
     }
     return arr;
+}
+
+Dictionary PixelWarNet::get_peer_network_stats(int peer_id) const {
+    Dictionary d;
+    auto it = peers_by_id.find(peer_id);
+    if (it == peers_by_id.end() || !it->second) return d;
+    const _ENetPeer *p = it->second;
+    d["peer_id"] = peer_id;
+    d["rtt_ms"] = static_cast<int>(p->roundTripTime);
+    d["jitter_ms"] = static_cast<int>(p->roundTripTimeVariance);
+    d["packet_loss_pct"] = 100.0 * static_cast<double>(p->packetLoss) / static_cast<double>(ENET_PEER_PACKET_LOSS_SCALE);
+    d["reliable_in_transit"] = static_cast<int>(p->reliableDataInTransit);
+    d["mtu"] = static_cast<int>(p->mtu);
+    d["syncing"] = is_peer_syncing(peer_id);
+    d["delta_ready"] = is_peer_delta_ready(peer_id);
+    d["snapshot_progress_pct"] = get_peer_snapshot_progress(peer_id) * 100.0;
+    auto txit = snapshot_tx_by_peer.find(peer_id);
+    int chunks_rem = 0;
+    if (txit != snapshot_tx_by_peer.end() && txit->second.active) {
+        chunks_rem = static_cast<int>(txit->second.total_chunks - txit->second.next_chunk);
+    }
+    d["chunks_pending"] = chunks_rem;
+    return d;
+}
+
+Dictionary PixelWarNet::get_network_stats() const {
+    Dictionary d;
+    d["hosting"] = hosting;
+    d["connected"] = connected;
+    d["peer_count"] = static_cast<int>(peers_by_id.size());
+    d["tx_kbps"] = bw_tx_kbps;
+    d["rx_kbps"] = bw_rx_kbps;
+    d["max_pkt_bytes"] = static_cast<int>(max_pkt_bytes_sent);
+    d["mtu"] = static_cast<int>(host ? host->mtu : PW_VPN_MTU);
+    d["dropped_stale_deltas"] = static_cast<int64_t>(dropped_stale_deltas);
+    d["total_tx_packets"] = static_cast<int64_t>(total_tx_packets);
+    d["total_rx_packets"] = static_cast<int64_t>(total_rx_packets);
+
+    if (!hosting && server_peer) {
+        d["rtt_ms"] = static_cast<int>(server_peer->roundTripTime);
+        d["jitter_ms"] = static_cast<int>(server_peer->roundTripTimeVariance);
+        d["packet_loss_pct"] = 100.0 * static_cast<double>(server_peer->packetLoss) / static_cast<double>(ENET_PEER_PACKET_LOSS_SCALE);
+        d["reliable_in_transit"] = static_cast<int>(server_peer->reliableDataInTransit);
+        d["chunks_pending"] = snapshot_rx.active ? static_cast<int>(snapshot_rx.total_chunks - snapshot_rx.received_chunks) : 0;
+        d["snapshot_rx_active"] = snapshot_rx.active;
+        d["snapshot_progress_pct"] = snapshot_rx.active ? (get_client_snapshot_progress() * 100.0) : 100.0;
+        d["delta_seq_rx"] = static_cast<int64_t>(client_link.last_rx_delta_seq);
+    } else if (hosting) {
+        int max_rtt = 0, max_jit = 0, total_transit = 0, total_chunks_pend = 0;
+        double max_loss = 0.0;
+        double min_prog = 1.0;
+        bool any_sync = false;
+        for (const auto &kv : peers_by_id) {
+            const _ENetPeer *p = kv.second;
+            if (!p) continue;
+            max_rtt = std::max(max_rtt, static_cast<int>(p->roundTripTime));
+            max_jit = std::max(max_jit, static_cast<int>(p->roundTripTimeVariance));
+            max_loss = std::max(max_loss, 100.0 * static_cast<double>(p->packetLoss) / static_cast<double>(ENET_PEER_PACKET_LOSS_SCALE));
+            total_transit += static_cast<int>(p->reliableDataInTransit);
+            if (is_peer_syncing(kv.first)) {
+                any_sync = true;
+                min_prog = std::min(min_prog, get_peer_snapshot_progress(kv.first));
+                auto txit = snapshot_tx_by_peer.find(kv.first);
+                if (txit != snapshot_tx_by_peer.end()) {
+                    total_chunks_pend += static_cast<int>(txit->second.total_chunks - txit->second.next_chunk);
+                }
+            }
+        }
+        d["rtt_ms"] = max_rtt;
+        d["jitter_ms"] = max_jit;
+        d["packet_loss_pct"] = max_loss;
+        d["reliable_in_transit"] = total_transit;
+        d["chunks_pending"] = total_chunks_pend;
+        d["snapshot_rx_active"] = any_sync;
+        d["snapshot_progress_pct"] = min_prog * 100.0;
+        d["delta_seq_tx"] = static_cast<int64_t>(next_delta_seq);
+    } else {
+        d["rtt_ms"] = 0;
+        d["jitter_ms"] = 0;
+        d["packet_loss_pct"] = 0.0;
+        d["reliable_in_transit"] = 0;
+        d["chunks_pending"] = 0;
+        d["snapshot_rx_active"] = false;
+        d["snapshot_progress_pct"] = 0.0;
+    }
+    return d;
 }
 
 } // namespace godot

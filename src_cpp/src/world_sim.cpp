@@ -581,6 +581,19 @@ void PixelWarSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_show_trade_routes_layer"), &PixelWarSim::get_show_trade_routes_layer);
     ClassDB::bind_method(D_METHOD("verify_ledger_conservation"), &PixelWarSim::verify_ledger_conservation);
     ClassDB::bind_method(D_METHOD("compute_state_hash"), &PixelWarSim::compute_state_hash);
+
+    ClassDB::bind_method(D_METHOD("get_protocol_version"), &PixelWarSim::get_protocol_version);
+    ClassDB::bind_method(D_METHOD("get_core_build_hash"), &PixelWarSim::get_core_build_hash);
+    ClassDB::bind_method(D_METHOD("set_debug_build_hash_override", "override_hash"), &PixelWarSim::set_debug_build_hash_override);
+    ClassDB::bind_method(D_METHOD("get_map_checksum"), &PixelWarSim::get_map_checksum);
+    ClassDB::bind_method(D_METHOD("compute_baked_map_checksum", "regions_png_path", "terrain_png_path"), &PixelWarSim::compute_baked_map_checksum);
+    ClassDB::bind_method(D_METHOD("get_random_seed"), &PixelWarSim::get_random_seed);
+    ClassDB::bind_method(D_METHOD("reset_network_delta_trackers"), &PixelWarSim::reset_network_delta_trackers);
+    ClassDB::bind_method(D_METHOD("pop_reliable_sync_packets", "force_geo_if_dirty"), &PixelWarSim::pop_reliable_sync_packets, DEFVAL(false));
+    ClassDB::bind_method(D_METHOD("apply_reliable_sync_packet", "bytes"), &PixelWarSim::apply_reliable_sync_packet);
+    ClassDB::bind_method(D_METHOD("build_unreliable_unit_slices", "max_slice_bytes"), &PixelWarSim::build_unreliable_unit_slices, DEFVAL(960));
+    ClassDB::bind_method(D_METHOD("apply_unreliable_unit_slice", "bytes"), &PixelWarSim::apply_unreliable_unit_slice);
+    ClassDB::bind_method(D_METHOD("compute_subsystem_hashes"), &PixelWarSim::compute_subsystem_hashes);
 }
 
 void PixelWarSim::set_human_country(int32_t cid) {
@@ -627,6 +640,7 @@ bool PixelWarSim::is_peer_authorized_for_country(int32_t country_id, int32_t pee
 }
 
 void PixelWarSim::set_random_seed(int32_t seed) {
+    active_random_seed = seed;
     rng.seed(static_cast<uint32_t>(seed));
 }
 
@@ -2926,6 +2940,8 @@ bool PixelWarSim::load_baked_world(const String &ownership_png_path, const Strin
     recompute_supply_encirclements();
 
     initialized = true;
+    recompute_map_checksum();
+    reset_network_delta_trackers();
     mark_all_chunks_dirty(true);
     rebuild_nav_grid_full();
     palette_dirty = true;
@@ -3139,6 +3155,9 @@ bool PixelWarSim::generate_procedural_world(int32_t seed, int32_t width, int32_t
     spawn_starting_forces();
     recompute_supply_encirclements();
     initialized = true;
+    active_random_seed = seed;
+    recompute_map_checksum();
+    reset_network_delta_trackers();
     mark_all_chunks_dirty(true);
     rebuild_nav_grid_full();
     palette_dirty = true;
@@ -16477,6 +16496,10 @@ bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
     }
     recompute_supply_encirclements();
     initialized = true;
+    net_last_snapshot_tick = sim_tick;
+    net_last_applied_unreliable_tick = sim_tick;
+    recompute_map_checksum();
+    reset_network_delta_trackers();
     mark_all_chunks_dirty(true);
     rebuild_nav_grid_full();
     palette_dirty = true;
