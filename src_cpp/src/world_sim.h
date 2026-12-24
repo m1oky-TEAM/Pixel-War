@@ -957,6 +957,7 @@ private:
         int32_t civ = 0, mil = 0, infra = 0, pow = 0, oil = 0, steel = 0, tung = 0, uran = 0, farm = 0;
         int32_t unit_cnt = 0;
         int64_t pop = 0, house = 0, active_army = 0;
+        int64_t core_pop = 0, tax_pop = 0;
         double upkeep = 0.0;
         double oil_upkeep = 0.0;
     };
@@ -1007,6 +1008,8 @@ private:
         uint32_t last_cells_snapshot = 0;
         bool under_invasion = false;
         uint64_t last_eval_tick = 0;
+        int32_t last_mob_day = -1000;
+        uint64_t last_train_tick = 0;
     };
 
     std::vector<uint32_t> scratch_warring_dense;
@@ -1274,9 +1277,14 @@ private:
     uint64_t net_last_diplo_ledger_seq = 0;
     uint64_t net_last_market_hash = 0;
     uint64_t net_last_queues_hash = 0;
+    uint64_t net_last_human_queues_hash = 0;
+    uint64_t net_last_wars_alliances_hash = 0;
     uint64_t net_last_bases_hash = 0;
     uint64_t net_last_lassos_hash = 0;
     uint64_t net_last_routes_hash = 0;
+    std::unordered_map<uint64_t, uint64_t> truce_until_tick; // packed(min(a,b), max(a,b)) -> sim_tick
+    String last_train_error_msg;
+    String last_diplo_error_msg;
     uint64_t net_last_geo_version = UINT64_MAX;
     int32_t net_last_geo_day = -1;
     uint32_t net_unit_rr_cursor = 0;
@@ -1338,6 +1346,38 @@ private:
     inline CountryData *get_country_ptr(int32_t cid) const {
         return (cid > 0 && static_cast<size_t>(cid) < country_by_id.size()) ? country_by_id[static_cast<size_t>(cid)] : nullptr;
     }
+    inline bool is_human_controlled(int32_t cid) const {
+        if (cid <= 0) return false;
+        if (cid == human_country_id) return true;
+        const CountryData *cp = get_country_ptr(cid);
+        return cp && !cp->is_ai;
+    }
+    inline uint64_t pack_country_pair(int32_t a, int32_t b) const {
+        uint32_t lo = static_cast<uint32_t>(std::min(a, b));
+        uint32_t hi = static_cast<uint32_t>(std::max(a, b));
+        return (static_cast<uint64_t>(lo) << 32) | static_cast<uint64_t>(hi);
+    }
+    inline bool is_unit_hostile_to_country(const UnitData &u, int32_t target_cid) const {
+        if (target_cid <= 0 || target_cid == u.country_id) return false;
+        if (are_at_war(u.country_id, target_cid)) return true;
+        if (u.expeditionary_host_id > 0 && target_cid != u.expeditionary_host_id &&
+            !are_allies(u.country_id, target_cid) &&
+            are_at_war(u.expeditionary_host_id, target_cid)) {
+            return true;
+        }
+        return false;
+    }
+    inline bool is_unit_hostile_to_unit(const UnitData &a, const UnitData &b) const {
+        if (a.country_id == b.country_id) return false;
+        return is_unit_hostile_to_country(a, b.country_id) || is_unit_hostile_to_country(b, a.country_id);
+    }
+    inline bool is_unit_allied_with_unit(const UnitData &a, const UnitData &b) const {
+        if (a.country_id == b.country_id) return true;
+        if (are_allies(a.country_id, b.country_id)) return true;
+        if (a.expeditionary_host_id > 0 && (b.country_id == a.expeditionary_host_id || are_allies(a.expeditionary_host_id, b.country_id))) return true;
+        if (b.expeditionary_host_id > 0 && (a.country_id == b.expeditionary_host_id || are_allies(b.expeditionary_host_id, a.country_id))) return true;
+        return false;
+    }
     inline RegionData *get_region_ptr(int32_t rid) const {
         return (rid > 0 && static_cast<size_t>(rid) < region_by_id.size()) ? region_by_id[static_cast<size_t>(rid)] : nullptr;
     }
@@ -1386,6 +1426,7 @@ private:
     void flush_nav_grid_updates();
     void invalidate_nav_diplomacy();
     bool is_land_cell_steppable(int32_t country_id, int32_t x, int32_t y) const;
+    bool is_land_cell_steppable_for_unit(const UnitData &u, int32_t x, int32_t y) const;
     bool is_land_cell_steppable_ex(int32_t country_id, NavClass cls, int32_t x, int32_t y, int32_t allow_base_id = 0) const;
     bool is_water_cell(int32_t x, int32_t y) const;
     bool has_clear_water_los(float x0, float y0, float x1, float y1) const;
@@ -1448,6 +1489,10 @@ private:
     int32_t count_base_garrison(int32_t base_id) const;
     void init_unit_combat_stats(UnitData &u) const;
     Vector2 find_free_spawn_cell_spiral(int32_t country_id, int32_t domain, float gate_x, float gate_y, float min_sep_cells = 2.1f) const;
+    Vector2 find_free_spawn_cell_in_region(int32_t country_id, int32_t domain, int32_t region_id,
+                                           float gate_x, float gate_y, float min_sep_cells = 2.1f,
+                                           bool *out_used_fallback = nullptr, int32_t *out_fallback_rid = nullptr) const;
+    int32_t compute_country_econ_supply_cap(const CountryData &c, int64_t core_pop) const;
     uint64_t enqueue_spawn_release(int32_t country_id, int32_t spawn_source_id, const std::string &unit_type,
                                    const std::string &variant_name, bool into_garrison = false, bool surrogate = false);
     void step_spawn_release_queue();
@@ -1582,6 +1627,8 @@ public:
     bool cmd_start_research_by(int32_t country_id, const String &tech_id, const String &by_nick);
     bool cmd_cancel_research(int32_t country_id);
     int64_t cmd_train_unit(int32_t country_id, const String &unit_type, int32_t region_id, const String &variant_name);
+    Dictionary cmd_train_unit_ex(int32_t country_id, const String &unit_type, int32_t region_id, const String &variant_name);
+    String get_last_train_error() const { return last_train_error_msg; }
     int32_t cmd_submit_lasso_order(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode);
     int32_t cmd_submit_lasso_for_units(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode,
                                        const PackedInt64Array &unit_ids);
@@ -1610,6 +1657,12 @@ public:
     double get_relations(int32_t a, int32_t b) const;
     Dictionary evaluate_diplomacy_proposal(int32_t actor_id, int32_t target_id, const String &proposal_type) const;
     bool cmd_diplomacy_action(int32_t actor_id, int32_t target_id, const String &action_type, const String &extra);
+    Dictionary cmd_diplomacy_action_ex(int32_t actor_id, int32_t target_id, const String &action_type, const String &extra);
+    Dictionary cmd_join_ally_war(int32_t actor_id, int32_t ally_id);
+    Dictionary cmd_send_expeditionary_corps(int32_t sender_id, int32_t ally_id, const PackedInt64Array &unit_ids, int32_t count);
+    Dictionary cmd_send_ally_subsidy(int32_t sender_id, int32_t ally_id, int64_t money_cents, int32_t steel_units, int32_t fuel_units, const String &equip_unit_type);
+    int32_t count_expeditionary_units(int32_t owner_id, int32_t host_id) const;
+    bool is_country_human_controlled(int32_t cid) const { return is_human_controlled(cid); }
     int32_t cmd_create_alliance(int32_t leader_id, const String &name, const String &emblem, const String &color_hex);
     bool cmd_set_government_and_laws(int32_t country_id, const String &gov, int32_t conscription_law, int32_t tax_law);
     bool cmd_create_unit_variant(int32_t country_id, const String &base_type, const String &name,

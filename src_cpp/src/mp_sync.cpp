@@ -14,7 +14,7 @@ namespace godot {
 
 namespace {
 
-static constexpr int32_t PW_NET_PROTOCOL_VERSION = 12;
+static constexpr int32_t PW_NET_PROTOCOL_VERSION = 13;
 static constexpr uint8_t RSUB_CELLS = 1;
 static constexpr uint8_t RSUB_REGIONS = 2;
 static constexpr uint8_t RSUB_UNIT_LIFECYCLE = 3;
@@ -27,6 +27,7 @@ static constexpr uint8_t RSUB_DIPLO_LEDGER_APPEND = 9;
 static constexpr uint8_t USUB_UNIT_SLICE = 10;
 static constexpr uint8_t USUB_UNIT_SLICE_V2 = 11;
 static constexpr uint8_t RSUB_CHUNKED = 12;
+static constexpr uint8_t RSUB_WARS_AND_ALLIANCES = 13;
 
 inline uint64_t sync_now_msec() {
     using namespace std::chrono;
@@ -523,6 +524,8 @@ void PixelWarSim::reset_network_delta_trackers() {
     net_last_geo_tables_hash = 0;
     net_last_market_hash = 0;
     net_last_queues_hash = 0;
+    net_last_human_queues_hash = 0;
+    net_last_wars_alliances_hash = 0;
     net_last_bases_hash = 0;
     net_last_lassos_hash = 0;
     net_last_routes_hash = 0;
@@ -700,6 +703,73 @@ void PixelWarSim::reset_network_delta_trackers() {
     th = fnv_mix(th, static_cast<uint64_t>(security_guarantees.size()));
     net_last_geo_tables_hash = th;
     net_last_diplo_ledger_seq = diplo_action_ledger.empty() ? 0ULL : diplo_action_ledger.back().seq_id;
+
+    // Seed human queue & wars/alliances hashes so snapshot baseline emits 0 redundant packets
+    uint64_t hqh = 14695981039346656037ULL;
+    for (const auto &o : unit_production_queue) {
+        if (!is_human_controlled(o.country_id)) continue;
+        hqh = fnv_mix(hqh, static_cast<uint64_t>(o.id));
+        hqh = fnv_mix(hqh, static_cast<uint64_t>(o.region_id));
+        hqh = fnv_mix(hqh, static_cast<uint64_t>(o.days_left));
+    }
+    for (const auto &o : construction_queue) {
+        if (!is_human_controlled(o.country_id)) continue;
+        hqh = fnv_mix(hqh, static_cast<uint64_t>(o.id));
+        hqh = fnv_mix(hqh, static_cast<uint64_t>(o.days_left));
+    }
+    net_last_human_queues_hash = hqh;
+
+    uint64_t wah = 14695981039346656037ULL;
+    wah = fnv_mix(wah, static_cast<uint64_t>(active_wars.size()));
+    uint64_t aw_sum = 0, aw_xor = 0;
+    for (const auto &wkv : active_wars) {
+        uint64_t wh = fnv_mix(14695981039346656037ULL, static_cast<uint64_t>(wkv.first));
+        wh = fnv_mix(wh, wkv.second.active ? 1ULL : 0ULL);
+        wh = fnv_mix(wh, static_cast<uint64_t>(wkv.second.attackers.size()));
+        wh = fnv_mix(wh, static_cast<uint64_t>(wkv.second.defenders.size()));
+        for (const auto &p : wkv.second.attackers) {
+            wh = fnv_mix(wh, static_cast<uint64_t>(p.country_id));
+            wh = fnv_mix(wh, static_cast<uint64_t>(p.divisions_lost));
+        }
+        for (const auto &p : wkv.second.defenders) {
+            wh = fnv_mix(wh, static_cast<uint64_t>(p.country_id));
+            wh = fnv_mix(wh, static_cast<uint64_t>(p.divisions_lost));
+        }
+        wh = fnv_mix(wh, static_cast<uint64_t>(wkv.second.captured_city_controllers.size()));
+        uint64_t wm = splitmix64(wh);
+        aw_sum += wm; aw_xor ^= wm;
+    }
+    wah = fnv_mix(wah, aw_sum);
+    wah = fnv_mix(wah, aw_xor);
+    wah = fnv_mix(wah, static_cast<uint64_t>(pending_peace_conferences.size()));
+    for (const auto &pc : pending_peace_conferences) {
+        wah = fnv_mix(wah, static_cast<uint64_t>(pc.id));
+        wah = fnv_mix(wah, static_cast<uint64_t>(pc.winner_id));
+        wah = fnv_mix(wah, static_cast<uint64_t>(pc.loser_id));
+    }
+    wah = fnv_mix(wah, static_cast<uint64_t>(alliances.size()));
+    uint64_t al_sum = 0, al_xor = 0;
+    for (const auto &akv : alliances) {
+        uint64_t ah = fnv_mix(14695981039346656037ULL, static_cast<uint64_t>(akv.first));
+        ah = fnv_mix(ah, static_cast<uint64_t>(akv.second.leader_id));
+        ah = fnv_mix(ah, static_cast<uint64_t>(akv.second.members.size()));
+        for (int32_t m : akv.second.members) ah = fnv_mix(ah, static_cast<uint64_t>(m));
+        uint64_t am = splitmix64(ah);
+        al_sum += am; al_xor ^= am;
+    }
+    wah = fnv_mix(wah, al_sum);
+    wah = fnv_mix(wah, al_xor);
+    uint64_t ma_sum = 0, ma_xor = 0;
+    for (const auto &ckv : countries) {
+        if (ckv.second.mil_access_with.empty()) continue;
+        uint64_t mah = fnv_mix(14695981039346656037ULL, static_cast<uint64_t>(ckv.first));
+        for (int32_t a : ckv.second.mil_access_with) mah = fnv_mix(mah, static_cast<uint64_t>(a));
+        uint64_t mm = splitmix64(mah);
+        ma_sum += mm; ma_xor ^= mm;
+    }
+    wah = fnv_mix(wah, ma_sum);
+    wah = fnv_mix(wah, ma_xor);
+    net_last_wars_alliances_hash = wah;
 }
 
 void PixelWarSim::set_peer_viewport(int32_t peer_id, float min_x, float min_y, float max_x, float max_y, float zoom) {
@@ -1034,16 +1104,38 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
         }
     }
 
-    // Compute compact hashes for queues, bases, lassos (queues sync only on 60-tick beacon sweep to prevent AI daily queue spam!)
+    // Compute compact hashes for queues, bases, lassos:
+    // - Full queue sync runs on 60-tick beacon sweep to prevent AI daily queue spam
+    // - Human country queues sync IMMEDIATELY (hash-gated, 0 B when idle) so ordered tanks/buildings show instantly on MP clients!
     bool send_queues = false;
+    {
+        uint64_t hqh = 14695981039346656037ULL;
+        for (const auto &o : unit_production_queue) {
+            if (!is_human_controlled(o.country_id)) continue;
+            hqh = fnv_mix(hqh, static_cast<uint64_t>(o.id));
+            hqh = fnv_mix(hqh, static_cast<uint64_t>(o.region_id));
+            hqh = fnv_mix(hqh, static_cast<uint64_t>(o.days_left));
+        }
+        for (const auto &o : construction_queue) {
+            if (!is_human_controlled(o.country_id)) continue;
+            hqh = fnv_mix(hqh, static_cast<uint64_t>(o.id));
+            hqh = fnv_mix(hqh, static_cast<uint64_t>(o.days_left));
+        }
+        if (hqh != net_last_human_queues_hash) {
+            net_last_human_queues_hash = hqh;
+            send_queues = true;
+        }
+    }
     if (force_geo_if_dirty) {
         uint64_t qh = 14695981039346656037ULL;
         qh = fnv_mix(qh, static_cast<uint64_t>(unit_production_queue.size()));
         for (const auto &o : unit_production_queue) { qh = fnv_mix(qh, static_cast<uint64_t>(o.id)); qh = fnv_mix(qh, static_cast<uint64_t>(o.days_left)); }
         qh = fnv_mix(qh, static_cast<uint64_t>(construction_queue.size()));
         for (const auto &o : construction_queue) { qh = fnv_mix(qh, static_cast<uint64_t>(o.id)); qh = fnv_mix(qh, static_cast<uint64_t>(o.days_left)); }
-        send_queues = (qh != net_last_queues_hash);
-        if (send_queues) net_last_queues_hash = qh;
+        if (qh != net_last_queues_hash) {
+            net_last_queues_hash = qh;
+            send_queues = true;
+        }
     }
 
     uint64_t bh = 14695981039346656037ULL;
@@ -1161,6 +1253,124 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
                     w.pod(o.id); w.pod(o.country_id); w.pod(o.arrow_mode); w.pod(o.active);
                     w.f32_vec(o.poly_x); w.f32_vec(o.poly_y);
                 }
+            }
+            push_mtu_safe(w.buf.data(), w.buf.size());
+        }
+    }
+
+    // 4b. RSUB_WARS_AND_ALLIANCES: hash-gated incremental sync of active_wars, pending_peace_conferences,
+    //     alliances, and mil_access_with (0 bytes during steady state; instant sync on war/peace/alliance/access change!)
+    {
+        uint64_t wah = 14695981039346656037ULL;
+        wah = fnv_mix(wah, static_cast<uint64_t>(active_wars.size()));
+        uint64_t aw_sum = 0, aw_xor = 0;
+        for (const auto &wkv : active_wars) {
+            uint64_t wh = fnv_mix(14695981039346656037ULL, static_cast<uint64_t>(wkv.first));
+            wh = fnv_mix(wh, wkv.second.active ? 1ULL : 0ULL);
+            wh = fnv_mix(wh, static_cast<uint64_t>(wkv.second.attackers.size()));
+            wh = fnv_mix(wh, static_cast<uint64_t>(wkv.second.defenders.size()));
+            for (const auto &p : wkv.second.attackers) {
+                wh = fnv_mix(wh, static_cast<uint64_t>(p.country_id));
+                wh = fnv_mix(wh, static_cast<uint64_t>(p.divisions_lost));
+            }
+            for (const auto &p : wkv.second.defenders) {
+                wh = fnv_mix(wh, static_cast<uint64_t>(p.country_id));
+                wh = fnv_mix(wh, static_cast<uint64_t>(p.divisions_lost));
+            }
+            wh = fnv_mix(wh, static_cast<uint64_t>(wkv.second.captured_city_controllers.size()));
+            uint64_t wm = splitmix64(wh);
+            aw_sum += wm; aw_xor ^= wm;
+        }
+        wah = fnv_mix(wah, aw_sum);
+        wah = fnv_mix(wah, aw_xor);
+        wah = fnv_mix(wah, static_cast<uint64_t>(pending_peace_conferences.size()));
+        for (const auto &pc : pending_peace_conferences) {
+            wah = fnv_mix(wah, static_cast<uint64_t>(pc.id));
+            wah = fnv_mix(wah, static_cast<uint64_t>(pc.winner_id));
+            wah = fnv_mix(wah, static_cast<uint64_t>(pc.loser_id));
+        }
+        wah = fnv_mix(wah, static_cast<uint64_t>(alliances.size()));
+        uint64_t al_sum = 0, al_xor = 0;
+        for (const auto &akv : alliances) {
+            uint64_t ah = fnv_mix(14695981039346656037ULL, static_cast<uint64_t>(akv.first));
+            ah = fnv_mix(ah, static_cast<uint64_t>(akv.second.leader_id));
+            ah = fnv_mix(ah, static_cast<uint64_t>(akv.second.members.size()));
+            for (int32_t m : akv.second.members) ah = fnv_mix(ah, static_cast<uint64_t>(m));
+            uint64_t am = splitmix64(ah);
+            al_sum += am; al_xor ^= am;
+        }
+        wah = fnv_mix(wah, al_sum);
+        wah = fnv_mix(wah, al_xor);
+        uint64_t ma_sum = 0, ma_xor = 0;
+        for (const auto &ckv : countries) {
+            if (ckv.second.mil_access_with.empty()) continue;
+            uint64_t mah = fnv_mix(14695981039346656037ULL, static_cast<uint64_t>(ckv.first));
+            for (int32_t a : ckv.second.mil_access_with) mah = fnv_mix(mah, static_cast<uint64_t>(a));
+            uint64_t mm = splitmix64(mah);
+            ma_sum += mm; ma_xor ^= mm;
+        }
+        wah = fnv_mix(wah, ma_sum);
+        wah = fnv_mix(wah, ma_xor);
+
+        if (wah != net_last_wars_alliances_hash) {
+            net_last_wars_alliances_hash = wah;
+            MpBinW w;
+            w.pod(RSUB_WARS_AND_ALLIANCES);
+            w.pod(sim_tick);
+            w.pod(static_cast<uint16_t>(std::min<size_t>(active_wars.size(), 256)));
+            size_t wi = 0;
+            for (const auto &wkv : active_wars) {
+                if (wi++ >= 256) break;
+                const WarRecord &wr = wkv.second;
+                w.pod(wr.id);
+                w.str(wr.name);
+                w.str(wr.war_goal);
+                w.pod(wr.started_tick);
+                w.str(wr.started_date);
+                w.pod(wr.active);
+                w.pod(static_cast<uint16_t>(std::min<size_t>(wr.attackers.size(), 64)));
+                for (size_t k = 0; k < std::min<size_t>(wr.attackers.size(), 64); ++k) {
+                    const auto &p = wr.attackers[k];
+                    w.pod(p.country_id); w.str(p.join_reason);
+                    w.pod(p.manpower_lost); w.pod(p.equipment_lost); w.pod(p.divisions_lost);
+                }
+                w.pod(static_cast<uint16_t>(std::min<size_t>(wr.defenders.size(), 64)));
+                for (size_t k = 0; k < std::min<size_t>(wr.defenders.size(), 64); ++k) {
+                    const auto &p = wr.defenders[k];
+                    w.pod(p.country_id); w.str(p.join_reason);
+                    w.pod(p.manpower_lost); w.pod(p.equipment_lost); w.pod(p.divisions_lost);
+                }
+                w.pod(static_cast<uint16_t>(std::min<size_t>(wr.captured_city_controllers.size(), 128)));
+                size_t ci = 0;
+                for (const auto &ck : wr.captured_city_controllers) {
+                    if (ci++ >= 128) break;
+                    w.pod(ck.first);
+                    w.pod(ck.second);
+                }
+            }
+            w.pod(static_cast<uint16_t>(std::min<size_t>(pending_peace_conferences.size(), 64)));
+            for (size_t i = 0; i < std::min<size_t>(pending_peace_conferences.size(), 64); ++i) {
+                const auto &pc = pending_peace_conferences[i];
+                w.pod(pc.id); w.pod(pc.war_id); w.pod(pc.winner_id); w.pod(pc.loser_id);
+                w.pod(pc.capitulation_pct); w.pod(pc.forced_capitulation);
+            }
+            w.pod(static_cast<uint16_t>(std::min<size_t>(alliances.size(), 128)));
+            size_t ai = 0;
+            for (const auto &akv : alliances) {
+                if (ai++ >= 128) break;
+                const auto &al = akv.second;
+                w.pod(al.id); w.str(al.name); w.str(al.emblem); w.str(al.color_hex); w.str(al.charter_type);
+                w.pod(al.leader_id); w.pod(al.council_cooldown_days); w.pod(al.exercises_cooldown_days);
+                w.i32_vec(al.members);
+            }
+            std::vector<const CountryData *> ma_countries;
+            for (const auto &ckv : countries) {
+                if (!ckv.second.mil_access_with.empty()) ma_countries.push_back(&ckv.second);
+            }
+            w.pod(static_cast<uint16_t>(std::min<size_t>(ma_countries.size(), 512)));
+            for (size_t i = 0; i < std::min<size_t>(ma_countries.size(), 512); ++i) {
+                w.pod(ma_countries[i]->id);
+                w.i32_vec(ma_countries[i]->mil_access_with);
             }
             push_mtu_safe(w.buf.data(), w.buf.size());
         }
@@ -1686,6 +1896,11 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
                     palette_dirty = true;
                     diplo_changed = true;
                 }
+                for (int32_t nw : wars) {
+                    if (c.war_started_tick.find(nw) == c.war_started_tick.end()) {
+                        c.war_started_tick[nw] = sim_tick;
+                    }
+                }
                 c.wars_with = std::move(wars);
                 c.res_oil = oil; c.res_steel = stl; c.res_tungsten = tng; c.res_uranium = urn;
                 c.res_food = food; c.res_power = pwr; c.political_power = pp; c.daily_income = dinc;
@@ -2006,6 +2221,85 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
         if (r.ok && sgn < 8192) {
             security_guarantees.resize(sgn);
             for (uint32_t i = 0; i < sgn && r.ok; ++i) security_guarantees[i] = r.pod<SecurityGuarantee>();
+        }
+        return r.ok;
+    }
+
+    if (sub == RSUB_WARS_AND_ALLIANCES) {
+        std::unordered_map<int32_t, WarRecord> next_wars;
+        uint16_t wn = r.pod<uint16_t>();
+        for (uint16_t i = 0; i < wn && r.ok; ++i) {
+            WarRecord wr;
+            wr.id = r.pod<int32_t>();
+            wr.name = r.str();
+            wr.war_goal = r.str();
+            wr.started_tick = r.pod<uint64_t>();
+            wr.started_date = r.str();
+            wr.active = r.pod<bool>();
+            uint16_t an = r.pod<uint16_t>();
+            for (uint16_t k = 0; k < an && r.ok; ++k) {
+                WarParticipant p;
+                p.country_id = r.pod<int32_t>(); p.join_reason = r.str();
+                p.manpower_lost = r.pod<int64_t>(); p.equipment_lost = r.pod<int32_t>(); p.divisions_lost = r.pod<int32_t>();
+                wr.attackers.push_back(std::move(p));
+            }
+            uint16_t dn = r.pod<uint16_t>();
+            for (uint16_t k = 0; k < dn && r.ok; ++k) {
+                WarParticipant p;
+                p.country_id = r.pod<int32_t>(); p.join_reason = r.str();
+                p.manpower_lost = r.pod<int64_t>(); p.equipment_lost = r.pod<int32_t>(); p.divisions_lost = r.pod<int32_t>();
+                wr.defenders.push_back(std::move(p));
+            }
+            uint16_t cn = r.pod<uint16_t>();
+            for (uint16_t k = 0; k < cn && r.ok; ++k) {
+                int32_t rid = r.pod<int32_t>();
+                int32_t ctrl = r.pod<int32_t>();
+                wr.captured_city_controllers[rid] = ctrl;
+            }
+            auto oit = active_wars.find(wr.id);
+            if (oit != active_wars.end()) {
+                wr.cell_orig_owner = std::move(oit->second.cell_orig_owner);
+            }
+            next_wars[wr.id] = std::move(wr);
+        }
+        uint16_t pcn = r.pod<uint16_t>();
+        std::vector<PendingPeaceConference> next_pcs;
+        next_pcs.reserve(pcn);
+        for (uint16_t i = 0; i < pcn && r.ok; ++i) {
+            PendingPeaceConference pc;
+            pc.id = r.pod<int32_t>(); pc.war_id = r.pod<int32_t>();
+            pc.winner_id = r.pod<int32_t>(); pc.loser_id = r.pod<int32_t>();
+            pc.capitulation_pct = r.pod<double>(); pc.forced_capitulation = r.pod<bool>();
+            next_pcs.push_back(pc);
+        }
+        uint16_t aln = r.pod<uint16_t>();
+        std::unordered_map<int32_t, AllianceData> next_al;
+        for (uint16_t i = 0; i < aln && r.ok; ++i) {
+            AllianceData al;
+            al.id = r.pod<int32_t>(); al.name = r.str(); al.emblem = r.str(); al.color_hex = r.str();
+            al.charter_type = r.str(); al.leader_id = r.pod<int32_t>();
+            al.council_cooldown_days = r.pod<int32_t>(); al.exercises_cooldown_days = r.pod<int32_t>();
+            al.members = r.i32_vec();
+            next_al[al.id] = std::move(al);
+        }
+        uint16_t man = r.pod<uint16_t>();
+        std::unordered_map<int32_t, std::vector<int32_t>> next_ma;
+        for (uint16_t i = 0; i < man && r.ok; ++i) {
+            int32_t cid = r.pod<int32_t>();
+            next_ma[cid] = r.i32_vec();
+        }
+        if (r.ok) {
+            active_wars = std::move(next_wars);
+            rebuild_active_wars_dense();
+            pending_peace_conferences = std::move(next_pcs);
+            alliances = std::move(next_al);
+            for (auto &ckv : countries) {
+                auto mit = next_ma.find(ckv.first);
+                if (mit != next_ma.end()) ckv.second.mil_access_with = std::move(mit->second);
+                else ckv.second.mil_access_with.clear();
+            }
+            rebuild_diplo_matrix();
+            palette_dirty = true;
         }
         return r.ok;
     }

@@ -316,6 +316,9 @@ Dictionary PixelWarSim::make_unit_dict(const UnitData &u) const {
     static const StringName k_et("escort_target_id");
     static const StringName k_tr("trade_route_id");
     static const StringName k_cc("cargo_count");
+    static const StringName k_eown("expeditionary_owner_id");
+    static const StringName k_ehst("expeditionary_host_id");
+    static const StringName k_emod("expeditionary_mode");
 
     Dictionary d;
     d[k_id] = static_cast<int64_t>(u.id);
@@ -351,6 +354,9 @@ Dictionary PixelWarSim::make_unit_dict(const UnitData &u) const {
     d[k_et] = static_cast<int64_t>(u.escort_target_id);
     d[k_tr] = u.trade_route_id;
     d[k_cc] = u.cached_cargo_count;
+    d[k_eown] = u.expeditionary_owner_id;
+    d[k_ehst] = u.expeditionary_host_id;
+    d[k_emod] = static_cast<int32_t>(u.expeditionary_mode);
     return d;
 }
 
@@ -425,7 +431,7 @@ Dictionary PixelWarSim::get_hud_fast_snapshot(int32_t country_id) const {
         base_upk += u.cached_daily_upkeep;
         oil_need_d += u.cached_daily_oil;
     }
-    const int32_t sup_limit = std::clamp(c.cached_supply_limit, 6, 65);
+    const int32_t sup_limit = std::clamp(c.cached_supply_limit, 5, 65);
     const int32_t mil_total = c.cached_mil_factories;
     double army_upk = base_upk;
     if (u_cnt > sup_limit) {
@@ -483,7 +489,7 @@ Dictionary PixelWarSim::get_hud_fast_snapshot(int32_t country_id) const {
     d[k_ns] = c.nukes_strategic;
     d[k_milfac] = mil_total;
     d[k_uprod_cnt] = prod_cnt;
-    d[k_uprod_cap] = std::clamp(std::max(3, mil_total / 2 + 2), 3, 18);
+    d[k_uprod_cap] = std::clamp(std::max(2, mil_total / 3 + 2), 2, 18);
     d[k_cap_x] = c.cap_x;
     d[k_cap_y] = c.cap_y;
     d[k_act_res] = String::utf8(c.active_research_id.c_str());

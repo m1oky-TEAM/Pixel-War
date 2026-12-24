@@ -126,9 +126,11 @@ var _last_total_pop: int = 1000000
 
 var _mil_spawn_opt: OptionButton
 var _mil_spawn_ids: Array[int] = []
+var _selected_spawn_id: int = 0
 var _mil_bases_sig: String = ""
 var _mil_pick_btn: Button
 var _mil_supply_lbl: Label
+var _mil_feedback_lbl: Label
 var _mil_prod_box: VBoxContainer
 var _mil_prod_sig: String = ""
 var _mil_filter: String = "all"
@@ -270,6 +272,7 @@ func _ready() -> void:
 	GameBridge.mp_roster_changed.connect(_refresh_coop_members_panel)
 	GameBridge.coop_request_received.connect(_on_inmatch_coop_request)
 	GameBridge.coop_access_revoked.connect(_on_inmatch_coop_revoked)
+	GameBridge.train_unit_feedback.connect(_on_train_unit_feedback)
 	get_viewport().size_changed.connect(_apply_responsive_layout)
 	call_deferred("_apply_responsive_layout")
 
@@ -1308,6 +1311,8 @@ func _build_ui() -> void:
 	DesignTokens.style_button(cc_spawn_btn, "amber", 8, 5)
 	DesignTokens.apply_ui(cc_spawn_btn, 11, "semibold", DesignTokens.TEXT_BRIGHT)
 	cc_spawn_btn.pressed.connect(func():
+		_selected_spawn_id = _city_card_rid
+		_sync_country_regions(false)
 		var sidx := _mil_spawn_ids.find(_city_card_rid)
 		if sidx >= 0 and _mil_spawn_opt != null:
 			_mil_spawn_opt.selected = sidx
@@ -2043,8 +2048,12 @@ func _build_military_mobilization_tab() -> void:
 	_mil_spawn_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_mil_spawn_opt.add_theme_font_size_override("font_size", 11)
 	_mil_spawn_opt.item_selected.connect(func(i):
-		if _eco_region_opt != null and i >= 0 and i < _eco_region_opt.item_count:
-			_eco_region_opt.selected = i
+		if i >= 0 and i < _mil_spawn_ids.size():
+			_selected_spawn_id = _mil_spawn_ids[i]
+			if _selected_spawn_id > 0 and _eco_region_opt != null:
+				var eidx := _eco_region_ids.find(_selected_spawn_id)
+				if eidx >= 0 and eidx < _eco_region_opt.item_count:
+					_eco_region_opt.selected = eidx
 	)
 	sp_row.add_child(_mil_spawn_opt)
 
@@ -2065,6 +2074,12 @@ func _build_military_mobilization_tab() -> void:
 	# Compact Supply Limit & Army Upkeep Bar
 	_mil_supply_lbl = DesignTokens.make_ellipsis_label("Лимит снабжения: — | Содержание: — | В сборке: 0", 10, DesignTokens.TEXT_SECONDARY, true)
 	root_vb.add_child(_mil_supply_lbl)
+
+	_mil_feedback_lbl = Label.new()
+	_mil_feedback_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_mil_feedback_lbl.visible = false
+	DesignTokens.apply_mono(_mil_feedback_lbl, 10, false, DesignTokens.ACCENT_AMBER)
+	root_vb.add_child(_mil_feedback_lbl)
 
 	# ==================== 4. COMPACT SCROLLABLE UNIT LIST (+1 / +5) & ASSEMBLY QUEUE ====================
 	var u_scroll := ScrollContainer.new()
@@ -2158,6 +2173,7 @@ func _update_mil_filter_styles() -> void:
 
 
 func _on_spawn_region_picked(rid: int) -> void:
+	_selected_spawn_id = rid
 	_sync_country_regions(false)
 	var idx := _eco_region_ids.find(rid)
 	var sidx := _mil_spawn_ids.find(rid)
@@ -2167,6 +2183,23 @@ func _on_spawn_region_picked(rid: int) -> void:
 		if _eco_region_opt != null and idx < _eco_region_opt.item_count:
 			_eco_region_opt.selected = idx
 		_refresh_region_stats()
+
+
+func _on_train_unit_feedback(ok: bool, message: String, spawn_x: float, spawn_y: float, is_queued: bool) -> void:
+	if _mil_feedback_lbl != null and message != "":
+		_mil_feedback_lbl.visible = true
+		_mil_feedback_lbl.text = message
+		if ok:
+			_mil_feedback_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_AMBER if is_queued else DesignTokens.ACCENT_GREEN)
+		else:
+			_mil_feedback_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED)
+	if ok and not is_queued and map_ctrl != null and (spawn_x > 1.0 or spawn_y > 1.0):
+		map_ctrl.trigger_spawn_ping(spawn_x, spawn_y)
+	if not ok:
+		AudioSynth.play_diplo_reject()
+	_mil_prod_sig = ""
+	if _drawer_open and _drawer_tabs != null and _drawer_tabs.current_tab == 2:
+		_refresh_military_tab()
 
 
 func _unit_matches_filter(u: Dictionary) -> bool:
@@ -2188,7 +2221,11 @@ func _unit_matches_filter(u: Dictionary) -> bool:
 
 func _train_units_batch(utype: String, count: int, variant_name: String = "") -> void:
 	var rid := _get_selected_spawn_region_id()
-	if rid <= 0:
+	if rid == 0:
+		if _mil_feedback_lbl != null:
+			_mil_feedback_lbl.visible = true
+			_mil_feedback_lbl.text = "Выберите город или военную базу для спавна войск."
+			_mil_feedback_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED)
 		return
 	for _k in range(count):
 		GameBridge.submit_command({
@@ -3259,6 +3296,8 @@ func _get_selected_eco_region_id() -> int:
 func _get_selected_spawn_region_id() -> int:
 	if _mil_spawn_opt != null and _mil_spawn_opt.selected >= 0 and _mil_spawn_opt.selected < _mil_spawn_ids.size():
 		return _mil_spawn_ids[_mil_spawn_opt.selected]
+	if _selected_spawn_id != 0 and _mil_spawn_ids.has(_selected_spawn_id):
+		return _selected_spawn_id
 	return _get_selected_eco_region_id()
 
 
@@ -3295,8 +3334,11 @@ func _sync_country_regions(force: bool = false) -> void:
 			return ca > cb
 		return int(a.get("population", 0)) > int(b.get("population", 0))
 	)
-	var prev_eco := _get_selected_eco_region_id()
-	var prev_spawn := _get_selected_spawn_region_id()
+	var country_switched := (_last_regions_cid != cur_cid)
+	var prev_eco := -1 if country_switched else _get_selected_eco_region_id()
+	var prev_spawn := 0 if country_switched else (_selected_spawn_id if _selected_spawn_id != 0 else _get_selected_spawn_region_id())
+	if country_switched:
+		_selected_spawn_id = 0
 	_eco_region_opt.clear()
 	if _mil_spawn_opt != null:
 		_mil_spawn_opt.clear()
@@ -3304,7 +3346,8 @@ func _sync_country_regions(force: bool = false) -> void:
 	_mil_spawn_ids.clear()
 
 	var pick_eco := 0
-	var pick_spawn := 0
+	var pick_spawn := -1
+	var capital_spawn_idx := 0
 	# Put player's operational Military Bases right at the top of the Army spawn dropdown!
 	if _mil_spawn_opt != null:
 		for mb in my_bases:
@@ -3329,12 +3372,17 @@ func _sync_country_regions(force: bool = false) -> void:
 		if _mil_spawn_opt != null:
 			_mil_spawn_ids.append(rid)
 			_mil_spawn_opt.add_item(label_txt)
-			if rid == prev_spawn or (prev_spawn <= 0 and my_bases.is_empty() and i == 0):
+			if i == 0:
+				capital_spawn_idx = _mil_spawn_ids.size() - 1
+			if rid == prev_spawn:
 				pick_spawn = _mil_spawn_ids.size() - 1
 	if _eco_region_ids.size() > 0:
 		_eco_region_opt.selected = pick_eco
 	if _mil_spawn_opt != null and _mil_spawn_ids.size() > 0:
+		if pick_spawn < 0:
+			pick_spawn = clampi(capital_spawn_idx, 0, _mil_spawn_ids.size() - 1)
 		_mil_spawn_opt.selected = pick_spawn
+		_selected_spawn_id = _mil_spawn_ids[pick_spawn]
 
 
 func _force_refresh_active_tab() -> void:
@@ -3761,7 +3809,7 @@ func _refresh_military_tab(hud_snap: Dictionary = {}) -> void:
 				qhdr.add_theme_font_size_override("font_size", 10)
 				qhdr.add_theme_color_override("font_color", Color(0.96, 0.82, 0.36))
 				_mil_prod_box.add_child(qhdr)
-				for idx_q in range(mini(uq.size(), 4)):
+				for idx_q in range(mini(uq.size(), 8)):
 					var item: Dictionary = uq[idx_q]
 					var ql := Label.new()
 					ql.text = "  %s — г. %s (%d/%d дн.)" % [
@@ -3772,9 +3820,9 @@ func _refresh_military_tab(hud_snap: Dictionary = {}) -> void:
 					ql.add_theme_font_size_override("font_size", 10)
 					ql.add_theme_color_override("font_color", Color(0.76, 0.88, 0.98))
 					_mil_prod_box.add_child(ql)
-				if uq.size() > 4:
+				if uq.size() > 8:
 					var ml := Label.new()
-					ml.text = "  ... и ещё %d в производстве" % (uq.size() - 4)
+					ml.text = "  ... и ещё %d в производстве" % (uq.size() - 8)
 					ml.add_theme_font_size_override("font_size", 10)
 					ml.add_theme_color_override("font_color", Color(0.58, 0.70, 0.84))
 					_mil_prod_box.add_child(ml)
@@ -3994,9 +4042,27 @@ func _refresh_diplomacy_tab() -> void:
 				_on_peace_conference_open(GameBridge.player_country_id, cap_cid)
 				AudioSynth.play_click()
 			)
+		elif is_ally:
+			var ainfo: Dictionary = GameBridge.sim.call("get_country_info", cap_cid)
+			if bool(ainfo.get("can_join_ally_war", false)):
+				war_b.text = "Поддержать"
+				war_b.tooltip_text = "Вступить в войну на стороне союзника (1 клик)"
+				DesignTokens.style_button(war_b, "amber", 8, 3)
+				war_b.pressed.connect(func():
+					GameBridge.submit_command({"action": "join_ally_war", "ally_id": cap_cid, "enemy_id": 0})
+					_diplo_dirty_sig = ""
+					AudioSynth.play_war_horn()
+				)
+			else:
+				war_b.text = "Помощь"
+				war_b.tooltip_text = "Открыть меню помощи союзнику по блоку"
+				DesignTokens.style_button(war_b, "normal", 8, 3)
+				war_b.pressed.connect(func():
+					if country_action_dlg: country_action_dlg.open_for_country(cap_cid, false)
+					AudioSynth.play_click()
+				)
 		else:
 			war_b.text = "Война"
-			war_b.disabled = is_ally
 			DesignTokens.style_button(war_b, "danger", 8, 3)
 			war_b.pressed.connect(func():
 				if country_action_dlg: country_action_dlg.open_for_country(cap_cid, true)

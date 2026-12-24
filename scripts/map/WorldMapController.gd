@@ -1418,6 +1418,19 @@ func select_unit_group(uids: Array[int]) -> void:
 	tactical_overlay.queue_redraw()
 
 
+func trigger_spawn_ping(map_x: float, map_y: float) -> void:
+	_local_move_ripples.append({
+		"pos": Vector2(map_x, map_y) * map_scale,
+		"t": 0.0,
+		"dur": 0.85,
+		"color": Color(0.95, 0.72, 0.24, 0.96),
+	})
+	if _local_move_ripples.size() > 24:
+		_local_move_ripples.pop_front()
+	if tactical_overlay != null:
+		tactical_overlay.queue_redraw()
+
+
 func _draw_tactical_overlay() -> void:
 	var z := maxf(0.32, camera.zoom.x)
 	var inv_z := 1.0 / z
@@ -1602,7 +1615,7 @@ func _draw_tactical_overlay() -> void:
 	# (Megacities, Military Bases, Wrecks, Airbases, 2.5D Units, Flags, Bars, VFX & Spawn Badges
 	#  are rendered directly from C++20 into tactical_units_canvas via batched RenderingServer triangle arrays!)
 
-	# 4b. Instant local RMB/lasso move confirmation ripples (Digital HQ emerald tactical ring)
+	# 4b. Instant local RMB/lasso move & spawn confirmation ripples
 	if not _local_move_ripples.is_empty():
 		for rp in _local_move_ripples:
 			var rpos: Vector2 = rp["pos"]
@@ -1611,8 +1624,9 @@ func _draw_tactical_overlay() -> void:
 			var frac := clampf(float(rp["t"]) / maxf(0.05, float(rp["dur"])), 0.0, 1.0)
 			var inv_f := 1.0 - frac
 			var rad := (4.0 + frac * 16.0) * inv_z
-			tactical_overlay.draw_arc(rpos, rad, 0.0, TAU, 24, Color(0.32, 0.90, 0.56, inv_f * 0.92), 1.6 * inv_z)
-			tactical_overlay.draw_circle(rpos, 2.4 * inv_z, Color(0.32, 0.92, 0.58, inv_f * 0.85))
+			var rc: Color = rp.get("color", Color(0.32, 0.90, 0.56, 0.92))
+			tactical_overlay.draw_arc(rpos, rad, 0.0, TAU, 24, Color(rc.r, rc.g, rc.b, inv_f * rc.a), 1.6 * inv_z)
+			tactical_overlay.draw_circle(rpos, 2.4 * inv_z, Color(rc.r, rc.g, rc.b, inv_f * 0.85))
 
 	# 4c. LMB Drag Unit Box Selection Frame
 	if _box_dragging:

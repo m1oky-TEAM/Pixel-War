@@ -589,7 +589,7 @@ int32_t PixelWarSim::cmd_create_aid_request(int32_t requester_id, int32_t recipi
     geo_net_version++;
     geo_net_dirty = true;
 
-    if (recipient_id == human_country_id || requester_id == human_country_id) {
+    if (is_human_controlled(recipient_id) || is_human_controlled(requester_id)) {
         push_event("diplomacy",
                    "Срочный запрос о помощи от " + cr->name + ": " + aid_requests.back().reason_ru,
                    cr->cap_x, cr->cap_y, requester_id, recipient_id);
@@ -839,6 +839,381 @@ int32_t PixelWarSim::cmd_recall_expeditionary(int32_t owner_id, int32_t host_id)
     return recalled;
 }
 
+int32_t PixelWarSim::count_expeditionary_units(int32_t owner_id, int32_t host_id) const {
+    int32_t cnt = 0;
+    for (const UnitData &u : units.dense()) {
+        if (u.hp <= 0.0f) continue;
+        if (u.expeditionary_owner_id == owner_id && (host_id <= 0 || u.expeditionary_host_id == host_id)) {
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
+Dictionary PixelWarSim::cmd_join_ally_war(int32_t actor_id, int32_t ally_id) {
+    Dictionary out;
+    out["ok"] = false;
+    out["joined_enemies"] = 0;
+    if (actor_id <= 0 || ally_id <= 0 || actor_id == ally_id) {
+        out["message"] = String::utf8("Некорректная цель союзной поддержки.");
+        return out;
+    }
+    CountryData *ca = get_country_ptr(actor_id);
+    CountryData *cb = get_country_ptr(ally_id);
+    if (!ca || !cb || !ca->alive || !cb->alive) {
+        out["message"] = String::utf8("Союзное государство не найдено.");
+        return out;
+    }
+    if (!are_allies(actor_id, ally_id)) {
+        out["message"] = String::utf8("Государства не состоят в одном военном союзе.");
+        return out;
+    }
+    if (cb->wars_with.empty()) {
+        out["message"] = String::utf8("Союзник сейчас не ведёт активных войн.");
+        return out;
+    }
+
+    // Ensure mutual military access for seamless joint frontline operations
+    if (std::find(ca->mil_access_with.begin(), ca->mil_access_with.end(), ally_id) == ca->mil_access_with.end()) {
+        ca->mil_access_with.push_back(ally_id);
+    }
+    if (std::find(cb->mil_access_with.begin(), cb->mil_access_with.end(), actor_id) == cb->mil_access_with.end()) {
+        cb->mil_access_with.push_back(actor_id);
+    }
+
+    std::string al_tag = "Поддержка союзника";
+    if (ca->alliance_id > 0 && alliances.count(ca->alliance_id)) {
+        const auto &al = alliances.at(ca->alliance_id);
+        if (al.charter_type == "csto") al_tag = "Союзный долг (ОДКБ)";
+        else if (al.charter_type == "nato") al_tag = "Союзный долг (НАТО)";
+        else al_tag = "Поддержка блока «" + al.name + "»";
+    }
+
+    int32_t joined = 0;
+    std::string enemy_names;
+    std::vector<int32_t> ally_enemies = cb->wars_with;
+    for (int32_t eid : ally_enemies) {
+        if (eid <= 0 || eid == actor_id || are_at_war(actor_id, eid) || are_allies(actor_id, eid)) continue;
+        const CountryData *ce = get_country_ptr(eid);
+        if (!ce || !ce->alive) continue;
+
+        // Attach to the ally's EXISTING WarRecord so allies share a single war & front (no unprovoked aggression penalty!)
+        int32_t existing_wid = 0;
+        for (const auto &wkv : active_wars) {
+            if (!wkv.second.active) continue;
+            bool has_ally = false, has_en = false;
+            for (const auto &p : wkv.second.attackers) {
+                if (p.country_id == ally_id) has_ally = true;
+                if (p.country_id == eid) has_en = true;
+            }
+            for (const auto &p : wkv.second.defenders) {
+                if (p.country_id == ally_id) has_ally = true;
+                if (p.country_id == eid) has_en = true;
+            }
+            if (has_ally && has_en) {
+                existing_wid = wkv.first;
+                break;
+            }
+        }
+
+        // Clear any old truce with this enemy cleanly since we are legally honoring an alliance pact
+        truce_until_tick.erase(pack_country_pair(actor_id, eid));
+        declare_war_internal(actor_id, eid, false, "conquest", al_tag, "Оборона территории", existing_wid);
+        if (joined > 0) enemy_names += ", ";
+        enemy_names += ce->name;
+        joined++;
+    }
+
+    if (joined <= 0) {
+        out["message"] = String::utf8("Вы уже участвуете во всех активных войнах этого союзника.");
+        return out;
+    }
+
+    record_diplomatic_action(actor_id, ally_id, DiploActionType::AID_ACCEPTED_FULL, 150, DCTX_DEFENSIVE);
+    adjust_relations_internal(actor_id, ally_id, 18.0);
+    push_event("war",
+               ca->name + " вступила в войну на стороне союзника " + cb->name + " против: " + enemy_names,
+               cb->cap_x, cb->cap_y, actor_id, ally_id);
+    invalidate_nav_diplomacy();
+    palette_dirty = true;
+    geo_net_version++;
+    geo_net_dirty = true;
+
+    out["ok"] = true;
+    out["joined_enemies"] = joined;
+    out["message"] = String::utf8(("Вы вступили в войну на стороне союзника (" + enemy_names + ").").c_str());
+    return out;
+}
+
+Dictionary PixelWarSim::cmd_send_expeditionary_corps(int32_t sender_id, int32_t ally_id,
+                                                     const PackedInt64Array &unit_ids, int32_t count) {
+    Dictionary out;
+    out["ok"] = false;
+    out["troops_sent"] = 0;
+    if (sender_id <= 0 || ally_id <= 0 || sender_id == ally_id) {
+        out["message"] = String::utf8("Некорректные параметры отправки экспедиционного корпуса.");
+        return out;
+    }
+    CountryData *cs = get_country_ptr(sender_id);
+    CountryData *ca = get_country_ptr(ally_id);
+    if (!cs || !ca || !cs->alive || !ca->alive) {
+        out["message"] = String::utf8("Государство не найдено.");
+        return out;
+    }
+    if (are_at_war(sender_id, ally_id)) {
+        out["message"] = String::utf8("Нельзя отправить корпус враждебному государству.");
+        return out;
+    }
+    const bool allied = are_allies(sender_id, ally_id) || (ca->overlord_id == sender_id) || (cs->overlord_id == ally_id);
+    if (!allied && get_relations_internal(sender_id, ally_id) < 25.0) {
+        out["message"] = String::utf8("Отправка экспедиционного корпуса доступна союзникам или дружественным странам (отношения от +25).");
+        return out;
+    }
+    if (ca->wars_with.empty()) {
+        out["message"] = String::utf8("Союзник сейчас не находится в состоянии войны.");
+        return out;
+    }
+
+    // Grant mutual military access automatically so expeditionary troops cross allied borders cleanly
+    if (std::find(cs->mil_access_with.begin(), cs->mil_access_with.end(), ally_id) == cs->mil_access_with.end()) {
+        cs->mil_access_with.push_back(ally_id);
+        ca->mil_access_with.push_back(sender_id);
+        invalidate_nav_diplomacy();
+    }
+
+    // Target staging point inside ally territory (nearest to ally's active enemy front or ally capital)
+    float dest_x = ca->cap_x;
+    float dest_y = ca->cap_y;
+    const CountryData *en0 = get_country_ptr(ca->wars_with[0]);
+    if (en0) {
+        float best_d2 = 1e30f;
+        for (const RegionData *rp : regions_dense) {
+            if (rp->owner_id != ally_id) continue;
+            float d2 = (rp->cx - en0->cap_x) * (rp->cx - en0->cap_x) + (rp->cy - en0->cap_y) * (rp->cy - en0->cap_y);
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                dest_x = rp->cx;
+                dest_y = rp->cy;
+            }
+        }
+    }
+    if (!is_land_cell_steppable(sender_id, static_cast<int32_t>(std::round(dest_x)), static_cast<int32_t>(std::round(dest_y)))) {
+        Vector2 safe_d = find_nearest_allowed_land_cell(sender_id, dest_x, dest_y, 28.0f * grid_scale_factor());
+        if (safe_d.x >= 0.0f) { dest_x = safe_d.x; dest_y = safe_d.y; }
+    }
+
+    std::vector<uint64_t> candidates;
+    if (!unit_ids.is_empty()) {
+        for (int64_t i = 0; i < unit_ids.size(); ++i) {
+            if (unit_ids[i] <= 0) continue;
+            uint64_t uid = static_cast<uint64_t>(unit_ids[i]);
+            if (UnitData *u = units.find_ptr(uid)) {
+                if (u->country_id == sender_id && u->domain == 0 && u->hp > 15.0f &&
+                    u->garrison_base_id == 0 && u->embarked_ship_id == 0) {
+                    candidates.push_back(uid);
+                }
+            }
+        }
+    } else {
+        int32_t want = std::clamp(count, 1, 12);
+        std::vector<std::pair<float, uint64_t>> scored;
+        for (const UnitData &u : units.dense()) {
+            if (u.country_id == sender_id && u.domain == 0 && u.hp > 35.0f &&
+                !u.in_combat && u.garrison_base_id == 0 && u.embarked_ship_id == 0 &&
+                u.expeditionary_host_id == 0) {
+                float d2 = (u.x - dest_x) * (u.x - dest_x) + (u.y - dest_y) * (u.y - dest_y);
+                scored.emplace_back(d2, u.id);
+            }
+        }
+        std::sort(scored.begin(), scored.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+        for (size_t i = 0; i < scored.size() && static_cast<int32_t>(candidates.size()) < want; ++i) {
+            candidates.push_back(scored[i].second);
+        }
+    }
+
+    if (candidates.empty()) {
+        out["message"] = String::utf8("Нет доступных наземных дивизий для отправки в экспедиционный корпус.");
+        return out;
+    }
+
+    // Optional physical amphibious transport fallback if overseas (strictly NO teleportation!)
+    UnitData *free_transport = nullptr;
+    for (UnitData &su : units.dense()) {
+        if (su.country_id == sender_id && su.domain == 2 && su.cached_is_transport &&
+            su.hp > 20.0f && su.cached_cargo_count < 5 && su.naval_mission != static_cast<uint8_t>(NavalMission::LANDING)) {
+            free_transport = &su;
+            break;
+        }
+    }
+    Vector2 coast_dst = find_nearest_coastal_land_cell(ally_id, dest_x, dest_y, 120.0f, false);
+
+    int32_t sent = 0;
+    int32_t no_route = 0;
+    PackedInt64Array naval_ids;
+    std::vector<Vector2> slots = generate_compact_arrival_slots(sender_id, NavClass::INFANTRY, dest_x, dest_y, candidates.size());
+    for (size_t idx_c = 0; idx_c < candidates.size(); ++idx_c) {
+        UnitData *u = units.find_ptr(candidates[idx_c]);
+        if (!u) continue;
+        Vector2 slot_pt = (idx_c < slots.size()) ? slots[idx_c] : Vector2(dest_x, dest_y);
+        // Large overland budget (up to 48000 nodes for trans-Eurasian routes like Moscow -> Manchuria)
+        LandPathResult lp = compute_land_path_ex(sender_id, u->cached_nav_class, u->x, u->y, slot_pt.x, slot_pt.y, 48000, 0);
+        if (!lp.waypoints.empty() && (lp.reached_goal || !lp.unreachable_clamped)) {
+            u->expeditionary_owner_id = sender_id;
+            u->expeditionary_host_id = ally_id;
+            u->expeditionary_mode = 1; // Remains under sender's manual command; sender stays at peace (Войны: 0)
+            u->hold_position = false;
+            u->lasso_order_id = 0;
+            assign_unit_nav_path(*u, lp.waypoints, slot_pt.x, slot_pt.y, slot_pt.x, slot_pt.y);
+            u->combat_state = static_cast<uint8_t>(UnitCombatState::MOVING);
+            u->net_priority_until_tick = sim_tick + 24ULL;
+            sent++;
+        } else if (free_transport && coast_dst.x > 1.0f && naval_ids.size() < 5) {
+            u->expeditionary_owner_id = sender_id;
+            u->expeditionary_host_id = ally_id;
+            u->expeditionary_mode = 1;
+            naval_ids.append(static_cast<int64_t>(u->id));
+            sent++;
+        } else {
+            no_route++;
+        }
+    }
+    if (!naval_ids.is_empty() && free_transport) {
+        cmd_embark_units(sender_id, naval_ids, static_cast<int64_t>(free_transport->id));
+        cmd_disembark_ship(sender_id, static_cast<int64_t>(free_transport->id), coast_dst.x, coast_dst.y);
+    }
+
+    if (sent <= 0) {
+        out["message"] = String::utf8("Нет сухопутного маршрута и свободного десантного корабля (БДК) до территории союзника.");
+        return out;
+    }
+
+    record_diplomatic_action(sender_id, ally_id, DiploActionType::EXPEDITIONARY_SENT, 100 + sent * 20, DCTX_DEFENSIVE);
+    push_event("diplomacy",
+               cs->name + " направила экспедиционный корпус в " + ca->name + " (" + std::to_string(sent) + " див., без вступления в войну)",
+               dest_x, dest_y, sender_id, ally_id);
+    geo_net_version++;
+    geo_net_dirty = true;
+
+    out["ok"] = true;
+    out["troops_sent"] = sent;
+    out["skipped_no_route"] = no_route;
+    out["message"] = String::utf8(("Отправлен экспедиционный корпус: " + std::to_string(sent) + " див. (идут маршем к союзнику, статус мира сохранён).").c_str());
+    return out;
+}
+
+Dictionary PixelWarSim::cmd_send_ally_subsidy(int32_t sender_id, int32_t ally_id, int64_t money_cents,
+                                              int32_t steel_units, int32_t fuel_units, const String &equip_unit_type) {
+    Dictionary out;
+    out["ok"] = false;
+    if (sender_id <= 0 || ally_id <= 0 || sender_id == ally_id) {
+        out["message"] = String::utf8("Некорректный получатель помощи.");
+        return out;
+    }
+    CountryData *cs = get_country_ptr(sender_id);
+    CountryData *ca = get_country_ptr(ally_id);
+    CountryEcoProfile *es = get_eco_ptr(sender_id);
+    CountryEcoProfile *ea = get_eco_ptr(ally_id);
+    if (!cs || !ca || !es || !ea || !cs->alive || !ca->alive) {
+        out["message"] = String::utf8("Государство не найдено.");
+        return out;
+    }
+    if (are_at_war(sender_id, ally_id)) {
+        out["message"] = String::utf8("Нельзя передавать помощь во время войны с этой страной.");
+        return out;
+    }
+
+    int32_t parts = 0;
+    std::string summary;
+
+    if (money_cents > 0) {
+        if (es->treasury_cents < money_cents) {
+            out["message"] = String::utf8("Недостаточно средств в казне для субсидии союзнику.");
+            return out;
+        }
+        if (ledger_transfer_money(sender_id, ally_id, money_cents)) {
+            parts++;
+            summary += "+" + std::to_string(money_cents / 100LL) + " казны";
+        }
+    }
+    if (steel_units > 0) {
+        int64_t qty = static_cast<int64_t>(steel_units) * QTY_SCALE;
+        int64_t avail = std::min(qty, es->stock[static_cast<size_t>(CommodityId::STEEL)]);
+        if (avail > 0 && ledger_transfer_commodity(sender_id, ally_id, static_cast<uint16_t>(CommodityId::STEEL), avail)) {
+            parts++;
+            if (!summary.empty()) summary += ", ";
+            summary += "+" + std::to_string(avail / QTY_SCALE) + " стали";
+        }
+    }
+    if (fuel_units > 0) {
+        int64_t qty = static_cast<int64_t>(fuel_units) * QTY_SCALE;
+        int64_t avail = std::min(qty, es->stock[static_cast<size_t>(CommodityId::FUEL)]);
+        if (avail > 0 && ledger_transfer_commodity(sender_id, ally_id, static_cast<uint16_t>(CommodityId::FUEL), avail)) {
+            parts++;
+            if (!summary.empty()) summary += ", ";
+            summary += "+" + std::to_string(avail / QTY_SCALE) + " топлива";
+        }
+    }
+
+    // Optional real paid military equipment delivery (debited 100% from sender, queued in ally's safe rear city!)
+    std::string eq_type = equip_unit_type.utf8().get_data();
+    if (!eq_type.empty() && unit_index.count(eq_type)) {
+        const UnitTypeDef &def = unit_catalog[unit_index.at(eq_type)];
+        int64_t eq_money = std::max<int64_t>(0, double_to_cents(def.cost_treasury));
+        int64_t eq_steel = std::max<int64_t>(0, double_to_qty(def.cost_steel));
+        int64_t eq_fuel = std::max<int64_t>(0, double_to_qty(def.cost_oil));
+        if (es->treasury_cents < eq_money ||
+            es->stock[static_cast<size_t>(CommodityId::STEEL)] < eq_steel ||
+            es->stock[static_cast<size_t>(CommodityId::FUEL)] < eq_fuel) {
+            out["message"] = String::utf8("Недостаточно казны/стали/топлива для поставки техники союзнику.");
+            return out;
+        }
+        const RegionData *ally_rear = nullptr;
+        for (const RegionData *rp : regions_dense) {
+            if (rp->owner_id == ally_id) {
+                ally_rear = rp;
+                if (rp->is_capital) break;
+            }
+        }
+        if (ally_rear) {
+            ledger_consume_money(sender_id, eq_money);
+            if (eq_steel > 0) ledger_consume_commodity(sender_id, static_cast<uint16_t>(CommodityId::STEEL), eq_steel);
+            if (eq_fuel > 0) ledger_consume_commodity(sender_id, static_cast<uint16_t>(CommodityId::FUEL), eq_fuel);
+            UnitProductionOrder ord;
+            ord.id = next_unit_prod_id++;
+            ord.country_id = ally_id;
+            ord.region_id = ally_rear->id;
+            ord.unit_type = def.id;
+            ord.variant_name = "";
+            ord.days_left = std::max(2, def.build_days);
+            ord.total_days = ord.days_left;
+            ord.surrogate_built = false;
+            unit_production_queue.push_back(std::move(ord));
+            ca->lend_lease_received_count++;
+            parts++;
+            if (!summary.empty()) summary += ", ";
+            summary += "поставка «" + def.name + "» (" + std::to_string(std::max(2, def.build_days)) + " дн. в г. " + ally_rear->city_name + ")";
+        }
+    }
+
+    if (parts <= 0) {
+        out["message"] = String::utf8("Недостаточно ресурсов для отправки помощи союзнику.");
+        return out;
+    }
+
+    sync_country_legacy_from_eco(sender_id);
+    sync_country_legacy_from_eco(ally_id);
+    record_diplomatic_action(sender_id, ally_id, DiploActionType::RESOURCE_SUPPLY_GIFT, 120, DCTX_DEFENSIVE);
+    push_event("diplomacy",
+               "Союзная помощь: " + cs->name + " -> " + ca->name + " (" + summary + ")",
+               ca->cap_x, ca->cap_y, sender_id, ally_id);
+    geo_net_version++;
+    geo_net_dirty = true;
+
+    out["ok"] = true;
+    out["message"] = String::utf8(("Помощь союзнику отправлена: " + summary + ".").c_str());
+    return out;
+}
+
 void PixelWarSim::recall_expeditionary_for_war_end(int32_t a, int32_t b) {
     for (UnitData &u : units.dense()) {
         if (u.hp <= 0.0f || u.expeditionary_owner_id <= 0) continue;
@@ -872,7 +1247,7 @@ void PixelWarSim::evaluate_ai_aid_requests_and_offers(int32_t cid) {
                 if (!oc || !oc->alive || oc->id == cid || are_at_war(cid, oc->id)) continue;
                 double sc = get_relations_internal(cid, oc->id);
                 if (are_allies(cid, oc->id)) sc += 60.0;
-                if (oc->id == human_country_id && sc >= 20.0) sc += 25.0;
+                if (is_human_controlled(oc->id) && sc >= 20.0) sc += 25.0;
                 if (sc > best_score && oc->gdp_billions >= cp->gdp_billions * 0.35) {
                     best_score = sc;
                     best_friend = oc->id;

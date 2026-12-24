@@ -32,6 +32,8 @@ signal peace_conference_ready(conf: Dictionary)
 signal incoming_territory_deal(deal: Dictionary, from_peer_id: int)
 signal territory_deal_resolved(ok: bool, message: String)
 signal geo_action_feedback(ok: bool, message: String)
+signal train_unit_feedback(ok: bool, message: String, spawn_x: float, spawn_y: float, is_queued: bool)
+signal diplo_action_feedback(ok: bool, message: String, diplo_type: String, target_id: int)
 
 # Deterministic MP Handshake, Ready Barrier, Resync & Telemetry signals
 signal mp_state_changed(new_state: int, status_ru: String)
@@ -1267,6 +1269,27 @@ func _client_handle_cmd_ack(ca: Dictionary) -> void:
 		mp_last_cmd_rtt_ms = rtt
 		mp_cmd_acked.emit(seq, rtt)
 	mp_last_host_tick = maxi(mp_last_host_tick, int(ca.get("sim_tick", 0)))
+	if ca.has("fb") and ca["fb"] is Dictionary:
+		_dispatch_cmd_feedback(ca["fb"])
+
+
+func _dispatch_cmd_feedback(fb: Dictionary) -> void:
+	var kind := str(fb.get("kind", ""))
+	var ok := bool(fb.get("ok", false))
+	var msg := str(fb.get("msg", ""))
+	match kind:
+		"train":
+			train_unit_feedback.emit(ok, msg, float(fb.get("x", 0.0)), float(fb.get("y", 0.0)), bool(fb.get("queued", false)))
+			if not ok and msg != "":
+				notification_received.emit("info_toast", msg)
+		"diplo":
+			diplo_action_feedback.emit(ok, msg, str(fb.get("dtype", "")), int(fb.get("tid", 0)))
+			if msg != "":
+				notification_received.emit("diplomacy" if ok else "info_toast", msg)
+		"geo":
+			geo_action_feedback.emit(ok, msg)
+			if msg != "":
+				notification_received.emit("diplomacy" if ok else "info_toast", msg)
 
 
 func request_manual_resync(reason: String = "Ручная синхронизация") -> void:
@@ -1624,6 +1647,13 @@ func get_all_human_country_ids() -> PackedInt32Array:
 		if cid > 0 and str(mp_players[k].get("role", "")) != "spectator" and not seen.has(cid):
 			seen[cid] = true
 			out.append(cid)
+	if mp_in_match:
+		for tok in mp_slots_by_token.keys():
+			var sl: Dictionary = mp_slots_by_token[tok]
+			var scid := int(sl.get("country_id", 0))
+			if scid > 0 and str(sl.get("role", "")) != "spectator" and not seen.has(scid):
+				seen[scid] = true
+				out.append(scid)
 	if not seen.has(player_country_id) and player_country_id > 0:
 		out.append(player_country_id)
 	return out
@@ -2037,6 +2067,7 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 				if not bool(sim.call("is_peer_authorized_for_country", cid, peer_id)):
 					return
 
+	var cmd_fb: Dictionary = {}
 	match action:
 		"build":
 			if sim.has_method("cmd_build_in_region_by"):
@@ -2054,7 +2085,19 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 		"clear_lasso":
 			sim.call("cmd_clear_lasso_orders", cid)
 		"train_unit":
-			sim.call("cmd_train_unit", cid, str(cmd.get("unit_type", "infantry")), int(cmd.get("region_id", 0)), str(cmd.get("variant_name", "")))
+			if sim.has_method("cmd_train_unit_ex"):
+				var tr_res: Dictionary = sim.call("cmd_train_unit_ex", cid, str(cmd.get("unit_type", "infantry")), int(cmd.get("region_id", 0)), str(cmd.get("variant_name", "")))
+				cmd_fb = {
+					"kind": "train",
+					"ok": bool(tr_res.get("ok", false)),
+					"msg": str(tr_res.get("message", "")),
+					"x": float(tr_res.get("spawn_x", 0.0)),
+					"y": float(tr_res.get("spawn_y", 0.0)),
+					"queued": bool(tr_res.get("is_queued", false)),
+				}
+			else:
+				var tr_id: int = int(sim.call("cmd_train_unit", cid, str(cmd.get("unit_type", "infantry")), int(cmd.get("region_id", 0)), str(cmd.get("variant_name", ""))))
+				cmd_fb = {"kind": "train", "ok": tr_id != -1, "msg": "" if tr_id != -1 else "Не удалось сформировать подразделение.", "x": 0.0, "y": 0.0, "queued": tr_id < -1}
 		"lasso_order":
 			var pts_raw: Array = cmd.get("points", [])
 			var poly := PackedVector2Array()
@@ -2151,7 +2194,44 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 		"cancel_trade_route":
 			sim.call("cmd_cancel_trade_route", cid, int(cmd.get("route_id", 0)))
 		"diplomacy":
-			sim.call("cmd_diplomacy_action", cid, int(cmd.get("target_id", 0)), str(cmd.get("diplo_type", "")), str(cmd.get("extra", "")))
+			var d_tid := int(cmd.get("target_id", 0))
+			var d_type := str(cmd.get("diplo_type", ""))
+			var d_ext := str(cmd.get("extra", ""))
+			if sim.has_method("cmd_diplomacy_action_ex"):
+				var dr: Dictionary = sim.call("cmd_diplomacy_action_ex", cid, d_tid, d_type, d_ext)
+				if d_type == "declare_war" or not bool(dr.get("ok", false)):
+					cmd_fb = {
+						"kind": "diplo",
+						"ok": bool(dr.get("ok", false)),
+						"msg": str(dr.get("message", "")),
+						"dtype": d_type,
+						"tid": d_tid,
+					}
+			else:
+				sim.call("cmd_diplomacy_action", cid, d_tid, d_type, d_ext)
+		"join_ally_war":
+			var j_ally := int(cmd.get("ally_id", 0))
+			var j_enemy := int(cmd.get("enemy_id", 0))
+			if sim.has_method("cmd_join_ally_war"):
+				var jr: Dictionary = sim.call("cmd_join_ally_war", cid, j_ally, j_enemy)
+				cmd_fb = {"kind": "diplo", "ok": bool(jr.get("ok", false)), "msg": str(jr.get("message", "")), "dtype": "join_ally_war", "tid": j_ally}
+		"send_expeditionary":
+			var ex_ally := int(cmd.get("ally_id", 0))
+			var ex_uids_raw: Array = cmd.get("unit_ids", [])
+			var ex_uids := PackedInt64Array()
+			for uid in ex_uids_raw:
+				ex_uids.append(int(uid))
+			var ex_cnt := int(cmd.get("count", 3))
+			if sim.has_method("cmd_send_expeditionary_corps"):
+				var exr: Dictionary = sim.call("cmd_send_expeditionary_corps", cid, ex_ally, ex_uids, ex_cnt)
+				cmd_fb = {"kind": "geo", "ok": bool(exr.get("ok", false)), "msg": str(exr.get("message", ""))}
+		"send_ally_subsidy":
+			var sb_ally := int(cmd.get("ally_id", 0))
+			if sim.has_method("cmd_send_ally_subsidy"):
+				var sbr: Dictionary = sim.call("cmd_send_ally_subsidy", cid, sb_ally,
+					int(cmd.get("money_cents", 0)), int(cmd.get("steel_qty", 0)),
+					int(cmd.get("fuel_qty", 0)), str(cmd.get("equip_unit_type", "")))
+				cmd_fb = {"kind": "geo", "ok": bool(sbr.get("ok", false)), "msg": str(sbr.get("message", ""))}
 		"law_change":
 			sim.call("cmd_set_government_and_laws", cid, str(cmd.get("gov", "")), int(cmd.get("conscription", -1)), int(cmd.get("tax", -1)))
 		"create_alliance":
@@ -2277,12 +2357,19 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 			geo_action_feedback.emit(bool(ra_r.get("ok", false)), str(ra_r.get("message", "")))
 		"recall_expeditionary":
 			var rcnt: int = int(sim.call("cmd_recall_expeditionary", cid, int(cmd.get("host_id", 0))))
-			geo_action_feedback.emit(rcnt > 0, "Отозвано экспедиционных дивизий: %d" % rcnt if rcnt > 0 else "Экспедиционных соединений не найдено.")
+			cmd_fb = {
+				"kind": "geo",
+				"ok": rcnt > 0,
+				"msg": ("Отозвано экспедиционных дивизий: %d" % rcnt) if rcnt > 0 else "Экспедиционных соединений не найдено.",
+			}
 		"execute_territory_deal":
 			var dres: Dictionary = sim.call("cmd_execute_territory_deal", cmd.get("deal", {}), bool(cmd.get("force_accept", false)))
 			if bool(dres.get("ok", false)) and is_multiplayer and is_host and net != null and net.call("is_server_running"):
 				host_broadcast_paced_resync("Обмен территориями")
 			territory_deal_resolved.emit(bool(dres.get("ok", false)), str(dres.get("message", "")))
+
+	if peer_id == 0 and not cmd_fb.is_empty():
+		_dispatch_cmd_feedback(cmd_fb)
 
 	var is_move_only := (action == "move_unit" or action == "move_units_group" or action == "stop_units")
 	if not is_move_only:
@@ -2299,6 +2386,8 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 				net.call("flush_network")
 		if peer_id > 0 and cmd_seq > 0:
 			var ack_c := {"match_id": mp_match_id, "cmd_seq": cmd_seq, "sim_tick": int(sim.call("get_sim_tick"))}
+			if not cmd_fb.is_empty():
+				ack_c["fb"] = cmd_fb
 			net.call("send_lobby_packet_to_peer", peer_id, 29, JSON.stringify(ack_c).to_utf8_buffer())
 		if not is_move_only:
 			_delta_push_pending = false

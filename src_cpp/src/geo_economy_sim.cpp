@@ -953,17 +953,24 @@ void PixelWarSim::step_economy_day_prepare() {
         else if (delta_pop == 0 && growth_rate < 0.0 && r.population >= 1000) delta_pop = -15;
         r.population = std::max<int64_t>(500, r.population + delta_pop);
 
+        const bool is_occ = (r.core_owner_id > 0 && r.owner_id != r.core_owner_id);
+        const double occ_eco_m = is_occ ? 0.22 : 1.0;
+        const double occ_pop_m = is_occ ? 0.15 : 1.0;
+        const double eff_m = eco_rad_m * occ_eco_m;
+
         auto &a = scratch_eco_acc[static_cast<size_t>(r.owner_id)];
-        a.civ += static_cast<int32_t>(std::lround(static_cast<double>(r.civ_factories) * eco_rad_m));
-        a.mil += static_cast<int32_t>(std::lround(static_cast<double>(r.mil_factories) * eco_rad_m));
-        a.infra += r.infrastructure;
-        a.pow += r.power_plants;
-        a.oil += static_cast<int32_t>(std::lround(static_cast<double>(r.oil_wells) * eco_rad_m));
-        a.steel += static_cast<int32_t>(std::lround(static_cast<double>(r.steel_mines) * eco_rad_m));
-        a.tung += static_cast<int32_t>(std::lround(static_cast<double>(r.tungsten_mines) * eco_rad_m));
-        a.uran += static_cast<int32_t>(std::lround(static_cast<double>(r.uranium_mines) * eco_rad_m));
-        a.farm += static_cast<int32_t>(std::lround(static_cast<double>(r.farms) * eco_rad_m));
+        a.civ += static_cast<int32_t>(std::lround(static_cast<double>(r.civ_factories) * eff_m));
+        a.mil += static_cast<int32_t>(std::lround(static_cast<double>(r.mil_factories) * eff_m));
+        a.infra += static_cast<int32_t>(std::lround(static_cast<double>(r.infrastructure) * occ_eco_m));
+        a.pow += static_cast<int32_t>(std::lround(static_cast<double>(r.power_plants) * occ_eco_m));
+        a.oil += static_cast<int32_t>(std::lround(static_cast<double>(r.oil_wells) * eff_m));
+        a.steel += static_cast<int32_t>(std::lround(static_cast<double>(r.steel_mines) * eff_m));
+        a.tung += static_cast<int32_t>(std::lround(static_cast<double>(r.tungsten_mines) * eff_m));
+        a.uran += static_cast<int32_t>(std::lround(static_cast<double>(r.uranium_mines) * eff_m));
+        a.farm += static_cast<int32_t>(std::lround(static_cast<double>(r.farms) * eff_m));
         a.pop += r.population;
+        a.core_pop += is_occ ? static_cast<int64_t>(std::llround(static_cast<double>(r.population) * occ_pop_m)) : r.population;
+        a.tax_pop += is_occ ? static_cast<int64_t>(std::llround(static_cast<double>(r.population) * occ_eco_m)) : r.population;
         a.house += r.housing_capacity;
     }
 
@@ -1268,18 +1275,23 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
         double fta_bonus = (e.customs_union_id > 0) ? 1.05 : 1.0;
         double hub_bonus = e.is_financial_hub ? (1.0 + static_cast<double>(e.financial_trust) / 8000.0) : 1.0;
 
-        // Tax & budget cashflows in exact int64_t cents!
+        // Tax & budget cashflows in exact int64_t cents! (Non-core occupied provinces contribute only 22%,
+        // and productivity scales smoothly with GDP per capita so $40B economies don't earn $2T superpower taxes!)
         double tax_mult = std::clamp(static_cast<double>(e.tax_rate_pct) / 22.0, 0.35, 2.05);
-        double gross_inc_f = (static_cast<double>(a.civ) * 3.8 + static_cast<double>(a.pop) * 0.0000018) *
-                             tax_mult * tax_mod * eco_mod * goods_ok * sanctions_inc_mult * fta_bonus * hub_bonus +
+        double gdp_per_10m = std::max(1.0, c.gdp_billions) / std::max(0.5, static_cast<double>(std::max<int64_t>(1, a.core_pop)) / 10000000.0);
+        double gdp_prod_mult = std::clamp(std::pow(gdp_per_10m / 100.0, 0.38), 0.36, 1.18);
+        double gross_inc_f = (static_cast<double>(a.civ) * 3.8 + static_cast<double>(a.tax_pop) * 0.0000018) *
+                             gdp_prod_mult * tax_mult * tax_mod * eco_mod * goods_ok * sanctions_inc_mult * fta_bonus * hub_bonus +
                              c.cached_maritime_trade_income;
         int64_t gross_cents = std::max<int64_t>(0, double_to_cents(gross_inc_f));
         e.daily_tax_cents = gross_cents;
 
-        int32_t sup_limit = std::clamp(5 + static_cast<int32_t>(std::lround(static_cast<double>(a.mil) * 0.65)) + (a.infra / 16), 6, 65);
+        int32_t ind_cap = 4 + static_cast<int32_t>(std::lround(static_cast<double>(a.mil) * 0.65)) + (a.infra / 16);
+        int32_t econ_cap = compute_country_econ_supply_cap(c, a.core_pop);
+        int32_t sup_limit = std::clamp(std::min(ind_cap, econ_cap), 5, 65);
         c.cached_mil_factories = a.mil;
         c.cached_supply_limit = sup_limit;
-        double eff_upkeep = a.upkeep;
+        double eff_upkeep = a.upkeep + static_cast<double>(a.mil) * 0.85;
         if (a.unit_cnt > sup_limit) {
             double excess = static_cast<double>(a.unit_cnt - sup_limit) / static_cast<double>(std::max(1, sup_limit));
             eff_upkeep *= (1.0 + excess * 2.5);
@@ -1345,7 +1357,14 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
         double pool_ratio = std::clamp(static_cast<double>(e.domestic_credit_pool_cents) / static_cast<double>(std::max<int64_t>(1, target_pool)), 0.15, 1.15);
         double tax_gdp_drag = std::clamp(1.15 - static_cast<double>(e.tax_rate_pct) * 0.012, 0.60, 1.12);
         double infra_gdp_boost = 1.0 + static_cast<double>(e.infra_rd_budget_pct) * 0.015;
-        c.gdp_billions = std::max(0.2, c.gdp_billions + (a.civ * 0.045 * power_eff * mob_factory_mult * pool_ratio * tax_gdp_drag * infra_gdp_boost * fta_bonus));
+        // Compound proportional GDP growth (~2-8%/yr in peace, damped in war) — prevents minor nations
+        // with many regions from hyper-inflating $40B -> $3,000B GDP by 2029!
+        const double war_gdp_drag = c.wars_with.empty() ? 1.0 : 0.30;
+        const double civ_intensity = std::min(1.8, static_cast<double>(a.civ) / std::max(6.0, std::sqrt(std::max(1.0, c.gdp_billions)) * 1.4));
+        const double daily_gdp_rate = (0.000045 + 0.000105 * civ_intensity) * power_eff * mob_factory_mult *
+                                      pool_ratio * tax_gdp_drag * infra_gdp_boost * fta_bonus * war_gdp_drag;
+        const double flat_floor = std::min(0.010, static_cast<double>(a.civ) * 0.00035) * power_eff * war_gdp_drag;
+        c.gdp_billions = std::max(0.2, c.gdp_billions * (1.0 + daily_gdp_rate) + flat_floor);
 
         // Gentle domestic pool savings growth (strictly ledger-accounted!)
         if (e.domestic_credit_pool_cents < target_pool && e.default_cooldown_days == 0) {
@@ -1984,7 +2003,7 @@ void PixelWarSim::step_geo_economic_ai_slice() {
     const size_t batch = std::min<size_t>(n, 16);
     for (size_t i = 0; i < batch; ++i) {
         CountryData &c = *countries_dense[(eco_ai_rr_cursor++) % n];
-        if (!c.alive || !c.is_ai || c.id == human_country_id) continue;
+        if (!c.alive || is_human_controlled(c.id)) continue;
         CountryEcoProfile *ep = get_eco_ptr(c.id);
         if (!ep) continue;
         CountryEcoProfile &e = *ep;
@@ -2361,7 +2380,7 @@ int32_t PixelWarSim::cmd_propose_trade_offer(int32_t actor_id, const Dictionary 
 
     // If target is AI (not human-controlled), evaluate immediately through same negotiation pipeline!
     CountryData *tc = get_country_ptr(target_id);
-    if (tc && tc->is_ai && target_id != human_country_id && !static_cast<bool>(d.get("defer_ai_reply", false))) {
+    if (tc && !is_human_controlled(target_id) && !static_cast<bool>(d.get("defer_ai_reply", false))) {
         TradeOffer &ref = trade_offers.back();
         double rel = get_relations_internal(actor_id, target_id);
         int64_t sp = std::max<int64_t>(20LL, world_market.spot_price_cents[ref.commodity_id]);
@@ -2787,7 +2806,7 @@ int32_t PixelWarSim::cmd_propose_external_loan(int32_t actor_id, const Dictionar
 
     int32_t other_id = (actor_id == lender_id) ? borrower_id : lender_id;
     CountryData *oc = get_country_ptr(other_id);
-    if (oc && oc->is_ai && other_id != human_country_id && !static_cast<bool>(d.get("defer_ai_reply", false))) {
+    if (oc && !is_human_controlled(other_id) && !static_cast<bool>(d.get("defer_ai_reply", false))) {
         CountryEcoProfile *el = get_eco_ptr(lender_id);
         CountryEcoProfile *eb = get_eco_ptr(borrower_id);
         double rel = get_relations_internal(lender_id, borrower_id);
@@ -2940,7 +2959,7 @@ Dictionary PixelWarSim::cmd_restructure_loan(int32_t actor_id, int32_t loan_id, 
         if (actor_id != ln.lender_id && !ln.is_domestic) {
             // Borrower requesting restructuring from AI lender
             CountryData *lc = get_country_ptr(ln.lender_id);
-            if (!lc || !lc->is_ai || ln.lender_id == human_country_id) {
+            if (!lc || is_human_controlled(ln.lender_id)) {
                 res["message"] = String::utf8("Реструктуризацию внешнего долга утверждает кредитор.");
                 return res;
             }
@@ -3253,7 +3272,7 @@ int32_t PixelWarSim::cmd_fund_propose_tranche(int32_t proposer_id, int32_t fund_
         for (const auto &ms : fn.members) {
             if (ms.country_id == proposer_id || ms.frozen) continue;
             CountryData *mc = get_country_ptr(ms.country_id);
-            if (mc && mc->is_ai && ms.country_id != human_country_id) {
+            if (mc && !is_human_controlled(ms.country_id)) {
                 bool yes = (get_relations_internal(ms.country_id, recipient_id) >= -10.0) && !are_at_war(ms.country_id, recipient_id);
                 cmd_fund_vote_tranche(ms.country_id, fund_id, pid, yes);
             }

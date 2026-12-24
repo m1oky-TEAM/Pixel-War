@@ -33,6 +33,14 @@ var _reply_header_lbl: Label
 var _reply_body_lbl: Label
 
 var _actions_box: VBoxContainer
+var _ally_aid_panel: PanelContainer
+var _ally_aid_status_lbl: Label
+var _btn_join_ally_war: Button
+var _btn_send_exped: Button
+var _btn_recall_exped: Button
+var _btn_sub_cash_sm: Button
+var _btn_sub_cash_lg: Button
+var _btn_sub_equip: Button
 var _forecast_lbl: Label
 var _rel_dossier_box: VBoxContainer
 var _rel_trend_lbl: Label
@@ -69,6 +77,8 @@ func _ready() -> void:
 	DesignTokens.attach_glass_blur(self, 0.85, 1.85, DesignTokens.BORDER_GRID, true)
 	DesignTokens.attach_corner_ticks(self, DesignTokens.BORDER_HOVER, 10.0, 1.5)
 	_build_ui()
+	GameBridge.diplo_action_feedback.connect(_on_diplo_action_feedback)
+	GameBridge.geo_action_feedback.connect(_on_geo_action_feedback)
 	get_viewport().size_changed.connect(_fit_to_viewport)
 	_fit_to_viewport()
 
@@ -77,9 +87,9 @@ func _fit_to_viewport() -> void:
 	var vp := get_viewport_rect().size
 	if vp.x < 100.0 or vp.y < 100.0:
 		vp = Vector2(1600, 900)
-	var w := minf(430.0, vp.x - 66.0)
+	var w := minf(446.0, vp.x - 66.0)
 	var top_y := 48.0
-	var bot_y := minf(top_y + 620.0, vp.y - 48.0)
+	var bot_y := minf(top_y + 660.0, vp.y - 48.0)
 	offset_right = -10.0
 	offset_left = -10.0 - w
 	offset_top = top_y
@@ -124,6 +134,7 @@ func _make_info_cell(parent: Control, title_txt: String, icon_name: String) -> L
 
 
 func _build_ui() -> void:
+	clip_contents = true
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -211,11 +222,15 @@ func _build_ui() -> void:
 
 	_allies_lbl = Label.new()
 	_allies_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_allies_lbl.custom_minimum_size = Vector2(10, 0)
+	_allies_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	DesignTokens.apply_ui(_allies_lbl, 11, "regular", DesignTokens.ACCENT_BLUE)
 	dvb.add_child(_allies_lbl)
 
 	_wars_lbl = Label.new()
 	_wars_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_wars_lbl.custom_minimum_size = Vector2(10, 0)
+	_wars_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	DesignTokens.apply_ui(_wars_lbl, 11, "regular", DesignTokens.ACCENT_RED)
 	dvb.add_child(_wars_lbl)
 
@@ -230,10 +245,15 @@ func _build_ui() -> void:
 	rep_vb.add_theme_constant_override("separation", 3)
 	_reply_panel.add_child(rep_vb)
 	_reply_header_lbl = Label.new()
+	_reply_header_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_reply_header_lbl.custom_minimum_size = Vector2(10, 0)
+	_reply_header_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	DesignTokens.apply_display(_reply_header_lbl, 11, true, DesignTokens.ACCENT_AMBER)
 	rep_vb.add_child(_reply_header_lbl)
 	_reply_body_lbl = Label.new()
 	_reply_body_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_reply_body_lbl.custom_minimum_size = Vector2(10, 0)
+	_reply_body_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	DesignTokens.apply_ui(_reply_body_lbl, 11, "regular", DesignTokens.TEXT_PRIMARY)
 	rep_vb.add_child(_reply_body_lbl)
 
@@ -265,21 +285,29 @@ func _build_ui() -> void:
 
 	_rel_trend_lbl = Label.new()
 	_rel_trend_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_rel_trend_lbl.custom_minimum_size = Vector2(10, 0)
+	_rel_trend_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	DesignTokens.apply_mono(_rel_trend_lbl, 10, true, DesignTokens.TEXT_PRIMARY)
 	_rel_dossier_box.add_child(_rel_trend_lbl)
 
 	_rel_mods_lbl = Label.new()
 	_rel_mods_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_rel_mods_lbl.custom_minimum_size = Vector2(10, 0)
+	_rel_mods_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	DesignTokens.apply_ui(_rel_mods_lbl, 10, "regular", DesignTokens.TEXT_SECONDARY)
 	_rel_dossier_box.add_child(_rel_mods_lbl)
 
 	_rel_ledger_lbl = Label.new()
 	_rel_ledger_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_rel_ledger_lbl.custom_minimum_size = Vector2(10, 0)
+	_rel_ledger_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	DesignTokens.apply_ui(_rel_ledger_lbl, 10, "regular", DesignTokens.TEXT_SECONDARY)
 	_rel_dossier_box.add_child(_rel_ledger_lbl)
 
 	_forecast_lbl = Label.new()
 	_forecast_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_forecast_lbl.custom_minimum_size = Vector2(10, 0)
+	_forecast_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_forecast_lbl.text = "Наведите на действие для прогноза реакции цели, союзников и врагов."
 	DesignTokens.apply_mono(_forecast_lbl, 10, false, DesignTokens.ACCENT_AMBER)
 	_rel_dossier_box.add_child(_forecast_lbl)
@@ -288,6 +316,125 @@ func _build_ui() -> void:
 	_actions_box = VBoxContainer.new()
 	_actions_box.add_theme_constant_override("separation", 6)
 	root.add_child(_actions_box)
+
+	# ==================== ALLY BLOC ASSISTANCE CARD (CSTO / NATO / ANY ALLIANCE) ====================
+	_ally_aid_panel = PanelContainer.new()
+	_ally_aid_panel.visible = false
+	_ally_aid_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_RECESSED, DesignTokens.ACCENT_AMBER, 3, 1, 1, 1, 1, 10, 8))
+	_actions_box.add_child(_ally_aid_panel)
+
+	var aid_vb := VBoxContainer.new()
+	aid_vb.add_theme_constant_override("separation", 6)
+	_ally_aid_panel.add_child(aid_vb)
+
+	var aid_hdr := HBoxContainer.new()
+	aid_hdr.add_theme_constant_override("separation", 6)
+	aid_vb.add_child(aid_hdr)
+
+	var aid_ic := TextureRect.new()
+	aid_ic.texture = IconLibrary.get_icon("shield")
+	aid_ic.custom_minimum_size = Vector2(14, 14)
+	aid_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	aid_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	aid_ic.modulate = DesignTokens.ACCENT_AMBER
+	aid_hdr.add_child(aid_ic)
+
+	var aid_t := Label.new()
+	aid_t.text = "ПОМОЩЬ СОЮЗНИКУ ПО БЛОКУ"
+	aid_t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.apply_display(aid_t, 11, true, DesignTokens.ACCENT_AMBER)
+	aid_hdr.add_child(aid_t)
+
+	_ally_aid_status_lbl = Label.new()
+	_ally_aid_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	DesignTokens.apply_mono(_ally_aid_status_lbl, 10, false, DesignTokens.TEXT_SECONDARY)
+	aid_vb.add_child(_ally_aid_status_lbl)
+
+	_btn_join_ally_war = Button.new()
+	_btn_join_ally_war.text = "ПОДДЕРЖАТЬ В ВОЙНЕ"
+	_btn_join_ally_war.icon = IconLibrary.get_icon("military")
+	_btn_join_ally_war.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_join_ally_war.clip_text = true
+	_btn_join_ally_war.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_btn_join_ally_war.custom_minimum_size = Vector2(0, 34)
+	DesignTokens.style_chamfer_cta(_btn_join_ally_war, "amber", 8.0, 10, 5)
+	DesignTokens.apply_ui(_btn_join_ally_war, 11, "semibold", DesignTokens.TEXT_BRIGHT)
+	_btn_join_ally_war.tooltip_text = "Вступить в текущую войну на стороне союзника без штрафа за агрессию"
+	_btn_join_ally_war.pressed.connect(_on_join_ally_war_pressed)
+	aid_vb.add_child(_btn_join_ally_war)
+
+	var exp_row := HBoxContainer.new()
+	exp_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	exp_row.add_theme_constant_override("separation", 6)
+	aid_vb.add_child(exp_row)
+
+	_btn_send_exped = Button.new()
+	_btn_send_exped.text = "Войска (3 див.)"
+	_btn_send_exped.icon = IconLibrary.get_icon("arrow")
+	_btn_send_exped.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_send_exped.clip_text = true
+	_btn_send_exped.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_btn_send_exped.custom_minimum_size = Vector2(0, 30)
+	DesignTokens.style_button(_btn_send_exped, "sage", 8, 4)
+	DesignTokens.apply_ui(_btn_send_exped, 10, "medium", DesignTokens.TEXT_PRIMARY)
+	_btn_send_exped.tooltip_text = "Отправить экспедиционный корпус в помощь союзнику без официального объявления войны (Войны: 0)"
+	_btn_send_exped.pressed.connect(_on_send_expeditionary_pressed)
+	exp_row.add_child(_btn_send_exped)
+
+	_btn_recall_exped = Button.new()
+	_btn_recall_exped.text = "Отозвать (0)"
+	_btn_recall_exped.icon = IconLibrary.get_icon("back")
+	_btn_recall_exped.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_recall_exped.size_flags_stretch_ratio = 0.72
+	_btn_recall_exped.clip_text = true
+	_btn_recall_exped.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_btn_recall_exped.custom_minimum_size = Vector2(0, 30)
+	DesignTokens.style_button(_btn_recall_exped, "normal", 6, 4)
+	DesignTokens.apply_ui(_btn_recall_exped, 10, "medium", DesignTokens.TEXT_SECONDARY)
+	_btn_recall_exped.tooltip_text = "Вернуть ваш экспедиционный корпус домой"
+	_btn_recall_exped.pressed.connect(_on_recall_expeditionary_pressed)
+	exp_row.add_child(_btn_recall_exped)
+
+	var sub_aid_row := HBoxContainer.new()
+	sub_aid_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sub_aid_row.add_theme_constant_override("separation", 5)
+	aid_vb.add_child(sub_aid_row)
+
+	_btn_sub_cash_sm = Button.new()
+	_btn_sub_cash_sm.text = "+250 казны"
+	_btn_sub_cash_sm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_sub_cash_sm.clip_text = true
+	_btn_sub_cash_sm.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_btn_sub_cash_sm.custom_minimum_size = Vector2(0, 28)
+	DesignTokens.style_button(_btn_sub_cash_sm, "normal", 6, 3)
+	DesignTokens.apply_mono(_btn_sub_cash_sm, 10, false, DesignTokens.TEXT_PRIMARY)
+	_btn_sub_cash_sm.tooltip_text = "Прямая финансовая субсидия из вашей казны в казну союзника"
+	_btn_sub_cash_sm.pressed.connect(func(): _on_send_ally_subsidy(25000, 0, 0, ""))
+	sub_aid_row.add_child(_btn_sub_cash_sm)
+
+	_btn_sub_cash_lg = Button.new()
+	_btn_sub_cash_lg.text = "+1 000 казны"
+	_btn_sub_cash_lg.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_sub_cash_lg.clip_text = true
+	_btn_sub_cash_lg.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_btn_sub_cash_lg.custom_minimum_size = Vector2(0, 28)
+	DesignTokens.style_button(_btn_sub_cash_lg, "normal", 6, 3)
+	DesignTokens.apply_mono(_btn_sub_cash_lg, 10, false, DesignTokens.TEXT_PRIMARY)
+	_btn_sub_cash_lg.tooltip_text = "Крупный финансовый транш из вашей казны в казну союзника"
+	_btn_sub_cash_lg.pressed.connect(func(): _on_send_ally_subsidy(100000, 0, 0, ""))
+	sub_aid_row.add_child(_btn_sub_cash_lg)
+
+	_btn_sub_equip = Button.new()
+	_btn_sub_equip.text = "БМП (поставка)"
+	_btn_sub_equip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_sub_equip.clip_text = true
+	_btn_sub_equip.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_btn_sub_equip.custom_minimum_size = Vector2(0, 28)
+	DesignTokens.style_button(_btn_sub_equip, "steel", 6, 3)
+	DesignTokens.apply_ui(_btn_sub_equip, 10, "medium", DesignTokens.TEXT_PRIMARY)
+	_btn_sub_equip.tooltip_text = "Оплатить из вашей казны и поставить дивизию БМП в сборочный цех союзника"
+	_btn_sub_equip.pressed.connect(func(): _on_send_ally_subsidy(0, 0, 0, "ifv"))
+	sub_aid_row.add_child(_btn_sub_equip)
 
 	var sub_grid := GridContainer.new()
 	sub_grid.columns = 2
@@ -411,6 +558,11 @@ func _build_ui() -> void:
 			passport_dlg.open_for_country(_target_cid, false)
 	)
 	_actions_box.add_child(_btn_passport)
+
+	for wb in [_btn_war, _btn_peace, _btn_territory_deal, _btn_alliance, _btn_mil_access, _btn_unify, _btn_colony, _btn_nuke, _btn_passport]:
+		wb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		wb.clip_text = true
+		wb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 
 	# ==================== WAR DECLARATION CONFIRMATION & WAR GOALS ====================
 	_war_confirm_box = VBoxContainer.new()
@@ -594,6 +746,26 @@ func refresh_content() -> void:
 	# Refresh Relation Analyzer compact panel (score, trend, active modifiers, recent actions)
 	_refresh_relation_analyzer_panel()
 
+	# Refresh Ally Bloc Assistance panel (CSTO / NATO / any alliance)
+	if _ally_aid_panel != null:
+		_ally_aid_panel.visible = is_ally and not at_war
+		if _ally_aid_panel.visible:
+			var exp_cnt := int(tc.get("expeditionary_sent_count", 0))
+			var can_join := bool(tc.get("can_join_ally_war", false))
+			var j_enemies: Array = tc.get("ally_joinable_enemies", [])
+			var my_wars_arr: Array = me.get("wars", [])
+			_ally_aid_status_lbl.text = "Ваш корпус у союзника: %d див.  |  Ваши войны: %d" % [exp_cnt, my_wars_arr.size()]
+			_btn_join_ally_war.visible = can_join
+			if can_join:
+				var en_names: Array[String] = []
+				for je in j_enemies:
+					en_names.append(str(je.get("name", "")) if je is Dictionary else str(je))
+				_btn_join_ally_war.text = "ПОДДЕРЖАТЬ В ВОЙНЕ (%s)" % ", ".join(en_names) if not en_names.is_empty() else "ПОДДЕРЖАТЬ В ВОЙНЕ"
+			var sel_cnt := map_ctrl.selected_unit_ids.size() if map_ctrl != null else 0
+			_btn_send_exped.text = ("Отправить выбр. (%d)" % mini(sel_cnt, 12)) if sel_cnt > 0 else "Войска (3 див.)"
+			_btn_recall_exped.text = "Отозвать (%d)" % exp_cnt
+			_btn_recall_exped.disabled = (exp_cnt <= 0)
+
 	# Substantive diplomacy button availability (ZERO magic points out of thin air!)
 	_btn_visit.disabled = at_war
 	_btn_humanitarian.disabled = at_war
@@ -680,7 +852,7 @@ func _show_diplomatic_reply(country_name: String, accepted: bool, summary_raw: S
 		_reply_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_GREEN_DIM, DesignTokens.ACCENT_GREEN, 3, 1, 1, 1, 1, 10, 8))
 		_reply_header_lbl.text = "Дипломатический ответ: %s" % country_name
 		_reply_header_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN)
-		_reply_body_lbl.text = "Предложение принято. Соглашение вступило в силу."
+		_reply_body_lbl.text = clean_reason if clean_reason != "" else "Предложение принято. Соглашение вступило в силу."
 	else:
 		_reply_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_RECESSED, DesignTokens.ACCENT_AMBER, 3, 1, 1, 1, 1, 10, 8))
 		_reply_header_lbl.text = "Дипломатический ответ: %s" % country_name
@@ -767,12 +939,90 @@ func _exec_diplo(dtype: String, extra: String) -> void:
 		"diplo_type": dtype,
 		"extra": extra,
 	})
-	if dtype == "declare_war":
-		AudioSynth.play_war_horn()
-	else:
+	if dtype != "declare_war":
 		AudioSynth.play_confirm()
 	refresh_content()
 	action_completed.emit()
+
+
+func _on_diplo_action_feedback(ok: bool, message: String, dtype: String, tid: int) -> void:
+	if not visible:
+		return
+	if tid > 0 and tid != _target_cid and dtype != "join_ally_war":
+		return
+	if message != "":
+		_show_diplomatic_reply(_name_lbl.text, ok, message)
+	if ok and (dtype == "declare_war" or dtype == "join_ally_war"):
+		AudioSynth.play_war_horn()
+	elif not ok:
+		AudioSynth.play_diplo_reject()
+	refresh_content()
+	action_completed.emit()
+
+
+func _on_geo_action_feedback(ok: bool, message: String) -> void:
+	if not visible or message == "":
+		return
+	_show_diplomatic_reply(_name_lbl.text, ok, message)
+	if ok:
+		AudioSynth.play_confirm()
+	else:
+		AudioSynth.play_diplo_reject()
+	refresh_content()
+
+
+func _on_join_ally_war_pressed() -> void:
+	if _target_cid <= 0:
+		return
+	GameBridge.submit_command({
+		"action": "join_ally_war",
+		"ally_id": _target_cid,
+		"enemy_id": 0,
+	})
+	refresh_content()
+	action_completed.emit()
+
+
+func _on_send_expeditionary_pressed() -> void:
+	if _target_cid <= 0:
+		return
+	var uids: Array = []
+	if map_ctrl != null and not map_ctrl.selected_unit_ids.is_empty():
+		for i in range(mini(map_ctrl.selected_unit_ids.size(), 12)):
+			uids.append(int(map_ctrl.selected_unit_ids[i]))
+	GameBridge.submit_command({
+		"action": "send_expeditionary",
+		"ally_id": _target_cid,
+		"unit_ids": uids,
+		"count": 3 if uids.is_empty() else uids.size(),
+	})
+	AudioSynth.play_confirm()
+	refresh_content()
+
+
+func _on_recall_expeditionary_pressed() -> void:
+	if _target_cid <= 0:
+		return
+	GameBridge.submit_command({
+		"action": "recall_expeditionary",
+		"host_id": _target_cid,
+	})
+	AudioSynth.play_click()
+	refresh_content()
+
+
+func _on_send_ally_subsidy(money_cents: int, steel_qty: int, fuel_qty: int, equip_unit_type: String) -> void:
+	if _target_cid <= 0:
+		return
+	GameBridge.submit_command({
+		"action": "send_ally_subsidy",
+		"ally_id": _target_cid,
+		"money_cents": money_cents,
+		"steel_qty": steel_qty,
+		"fuel_qty": fuel_qty,
+		"equip_unit_type": equip_unit_type,
+	})
+	refresh_content()
 
 
 func _make_substantive_btn(parent: Control, label_txt: String, icon_name: String, atype_int: int, mag: int, kind: String, params: Dictionary) -> Button:
