@@ -122,8 +122,14 @@ var sim_tick_rate: float = 12.0
 var _hud_timer: float = 0.0
 var _ping_sync_timer: float = 0.0
 var _net_send_timer: float = 0.0
+var _net_rel_timer: float = 0.0
+var _net_cells_timer: float = 0.0
+var _net_fiscal_timer: float = 0.0
 var _net_beacon_last_tick: int = 0
 var _net_beacon_wall_timer: float = 0.0
+var _net_peer_ch2_timers: Dictionary = {} # peer_id -> float accumulator
+var _net_peer_ch2_urgent: Dictionary = {} # peer_id -> true (immediate next-frame priority slice after move cmd)
+var _net_meta_timer: float = 0.0
 var _host_ch1_outbox: Array = [] # FIFO pacing queue of {type, data} for Ch 1 reliable diffs & SyncBeacon (keeps reliableDataInTransit < 16KB so Ch 0 commands NEVER block!)
 var _delta_push_pending: bool = false
 
@@ -175,7 +181,7 @@ func get_local_protocol_version() -> int:
 		return mp_debug_protocol_override
 	if sim != null and sim.has_method("get_protocol_version"):
 		return int(sim.call("get_protocol_version"))
-	return 11
+	return 12
 
 
 func get_local_core_build_hash() -> String:
@@ -262,8 +268,14 @@ func reset_multiplayer_session() -> void:
 	mp_sync_beacon_matches = 0
 	mp_resync_count = 0
 	_net_send_timer = 0.0
+	_net_rel_timer = 0.0
+	_net_cells_timer = 0.0
+	_net_fiscal_timer = 0.0
 	_net_beacon_last_tick = 0
 	_net_beacon_wall_timer = 0.0
+	_net_peer_ch2_timers.clear()
+	_net_peer_ch2_urgent.clear()
+	_net_meta_timer = 0.0
 	_host_ch1_outbox.clear()
 	_delta_push_pending = false
 	_last_sync_progress_emit = -1.0
@@ -349,29 +361,83 @@ func _process(delta: float) -> void:
 					break
 			sim_tick_accumulator = maxf(0.0, sim_tick_accumulator - float(ran))
 
-	# Decoupled, adaptive host network pump (6-12.5 Hz regardless of 1x..5x sim speed!)
+	# Smooth, paced, Viewport-AoI-aware host network pump (15-25 Hz visible units, <=3 pkts/frame, ZERO burst dumps!)
 	if is_multiplayer and is_host and net_state == NetState.IN_GAME and net != null and net.call("is_server_running") and int(net.call("get_peer_count")) > 0:
-		_net_send_timer += dt
+		# 0. Ingest updated client camera Viewport AoI rectangles from C++ transport
+		if net.has_method("pop_updated_peer_viewports") and sim.has_method("set_peer_viewport"):
+			var vps: Array = net.call("pop_updated_peer_viewports")
+			for vp in vps:
+				if vp is Dictionary:
+					sim.call("set_peer_viewport",
+						int(vp.get("peer_id", 0)),
+						float(vp.get("min_x", 0.0)), float(vp.get("min_y", 0.0)),
+						float(vp.get("max_x", 0.0)), float(vp.get("max_y", 0.0)),
+						float(vp.get("zoom", 1.0)))
+
+		_net_rel_timer += dt
+		_net_cells_timer += dt
+		_net_fiscal_timer += dt
 		_net_beacon_wall_timer += dt
-		var nstats: Dictionary = net.call("get_network_stats")
-		var rtt_ms: int = int(nstats.get("rtt_ms", 0))
-		var loss_pct: float = float(nstats.get("packet_loss_pct", 0.0))
-		var send_interval: float = 0.15 if (rtt_ms > 250 or loss_pct > 6.0) else (0.11 if (rtt_ms > 120 or loss_pct > 2.0) else 0.08)
+		_net_meta_timer += dt
 
 		var cur_tick: int = int(sim.call("get_sim_tick"))
-		# Real-time decoupled beacon/economy sweep: >= 60 ticks AND >= 2.5s wall time (never accelerates with 5x!)
+		# Real-time decoupled beacon/economy sweep: >= 60 ticks AND >= 3.0s wall time (never accelerates with 5x!)
 		var send_beacon_now: bool = _host_ch1_outbox.size() < 96 and (cur_tick - _net_beacon_last_tick) >= SYNC_BEACON_TICK_INTERVAL and _net_beacon_wall_timer >= 3.0
-		var regular_tick_due: bool = (_net_send_timer >= send_interval)
+		var rel_due: bool = (_net_rel_timer >= 0.065) or _delta_push_pending or send_beacon_now
+		var cells_due: bool = (_net_cells_timer >= 0.16) or send_beacon_now
+		var fiscal_due: bool = (_net_fiscal_timer >= 0.50) or send_beacon_now
 
-		if regular_tick_due or _delta_push_pending or send_beacon_now:
-			if regular_tick_due:
-				_net_send_timer = 0.0
+		var flushed_any := false
+		if rel_due:
+			if _net_rel_timer >= 0.065:
+				_net_rel_timer = 0.0
+			if cells_due:
+				_net_cells_timer = 0.0
+			if fiscal_due:
+				_net_fiscal_timer = 0.0
 			if send_beacon_now:
 				_net_beacon_wall_timer = 0.0
-			_host_pump_network_sync(regular_tick_due, send_beacon_now)
+			_host_pump_reliable_sync(send_beacon_now, cells_due, fiscal_due)
 			_delta_push_pending = false
+			flushed_any = true
 		elif not _host_ch1_outbox.is_empty():
 			_host_drain_ch1_outbox(false)
+			flushed_any = true
+
+		# Per-peer Viewport-AoI paced Ch 2 unit kinematics (25-30 Hz direct, 20 Hz moderate, 16-18 Hz VPN, <= 2 slices/step!)
+		var ready_peers: PackedInt32Array = net.call("get_delta_ready_peers")
+		var include_meta_this_frame: bool = (_net_meta_timer >= 0.11)
+		var any_meta_sent := false
+		for i in range(ready_peers.size()):
+			var pid: int = int(ready_peers[i])
+			var pst: Dictionary = net.call("get_peer_network_stats", pid)
+			var p_rtt: int = int(pst.get("rtt_ms", 0))
+			var p_loss: float = float(pst.get("packet_loss_pct", 0.0))
+			var peer_interval: float = 0.056 if (p_rtt >= 150 or p_loss >= 3.0) else (0.045 if (p_rtt >= 80 or p_loss >= 1.2) else 0.033)
+			var acc: float = float(_net_peer_ch2_timers.get(pid, peer_interval)) + dt
+			var urgent: bool = bool(_net_peer_ch2_urgent.get(pid, false))
+			if acc >= peer_interval or urgent:
+				if net.call("can_send_delta_to_peer", pid):
+					var slices: Array = sim.call("build_unreliable_unit_slices_for_peer", pid, 940, 2, include_meta_this_frame)
+					if not slices.is_empty():
+						net.call("send_unreliable_delta_slices_to_peer", pid, slices)
+						flushed_any = true
+						if include_meta_this_frame:
+							any_meta_sent = true
+					_net_peer_ch2_timers[pid] = clampf(acc - peer_interval, 0.0, peer_interval * 0.5) if not urgent else 0.0
+					if urgent:
+						_net_peer_ch2_urgent.erase(pid)
+				else:
+					_net_peer_ch2_timers[pid] = minf(acc, peer_interval * 1.5)
+			else:
+				_net_peer_ch2_timers[pid] = acc
+
+		if any_meta_sent:
+			_net_meta_timer = 0.0
+			if sim.has_method("clear_net_ephemeral_events"):
+				sim.call("clear_net_ephemeral_events")
+
+		if flushed_any:
 			net.call("flush_network")
 
 	_hud_timer += dt
@@ -386,7 +452,7 @@ func _host_drain_ch1_outbox(force_all: bool) -> void:
 	if net == null or _host_ch1_outbox.is_empty():
 		return
 	var sent := 0
-	var max_per_frame := 9999 if force_all else 10
+	var max_per_frame := 9999 if force_all else 2
 	while not _host_ch1_outbox.is_empty() and sent < max_per_frame:
 		if not force_all:
 			var nstats: Dictionary = net.call("get_network_stats")
@@ -397,11 +463,11 @@ func _host_drain_ch1_outbox(force_all: bool) -> void:
 		sent += 1
 
 
-func _host_pump_network_sync(send_unreliable_slices: bool, send_beacon_now: bool) -> void:
+func _host_pump_reliable_sync(send_beacon_now: bool, allow_cells_drain: bool, allow_human_fiscal: bool) -> void:
 	if sim == null or net == null:
 		return
-	# 1. Channel 1 (RELIABLE, paced FIFO): structural diffs only (RLE cells, dirty regions, unit spawns/deaths, changed countries, compact geo)
-	var rel_pkts: Array = sim.call("pop_reliable_sync_packets", send_beacon_now)
+	# 1. Channel 1 (RELIABLE, paced FIFO <= 3 pkts/frame): structural diffs only (coalesced RLE cells, structural regions, spawns/deaths, diplomacy/geo)
+	var rel_pkts: Array = sim.call("pop_reliable_sync_packets_ex", send_beacon_now, allow_cells_drain, allow_human_fiscal)
 	for rp in rel_pkts:
 		var pb: PackedByteArray = rp
 		if pb.size() > 0:
@@ -432,13 +498,35 @@ func _host_pump_network_sync(send_unreliable_slices: bool, send_beacon_now: bool
 
 	_host_drain_ch1_outbox(false)
 
-	# 3. Channel 2 (UNRELIABLE with seq_id + backpressure): compact quantized unit slices <= 960B
-	if send_unreliable_slices:
-		var slices: Array = sim.call("build_unreliable_unit_slices", 940)
-		if not slices.is_empty():
-			net.call("broadcast_unreliable_delta_slices", slices)
 
+func _host_pump_network_sync(send_unreliable_slices: bool, send_beacon_now: bool) -> void:
+	if sim == null or net == null:
+		return
+	_host_pump_reliable_sync(send_beacon_now, true, true)
+	if send_unreliable_slices:
+		var ready_peers: PackedInt32Array = net.call("get_delta_ready_peers")
+		for i in range(ready_peers.size()):
+			var pid: int = int(ready_peers[i])
+			if net.call("can_send_delta_to_peer", pid):
+				var slices: Array = sim.call("build_unreliable_unit_slices_for_peer", pid, 940, 2, true)
+				if not slices.is_empty():
+					net.call("send_unreliable_delta_slices_to_peer", pid, slices)
+		if sim.has_method("clear_net_ephemeral_events"):
+			sim.call("clear_net_ephemeral_events")
 	net.call("flush_network")
+
+
+func send_client_viewport(cam_rect: Rect2, zoom: float, map_scale: float) -> void:
+	if not is_multiplayer or is_host or net == null or net_state != NetState.IN_GAME:
+		return
+	if not net.has_method("send_viewport_aoi_to_server"):
+		return
+	var inv_ms := 1.0 / maxf(0.001, map_scale)
+	var min_x := cam_rect.position.x * inv_ms
+	var min_y := cam_rect.position.y * inv_ms
+	var max_x := (cam_rect.position.x + cam_rect.size.x) * inv_ms
+	var max_y := (cam_rect.position.y + cam_rect.size.y) * inv_ms
+	net.call("send_viewport_aoi_to_server", min_x, min_y, max_x, max_y, zoom)
 
 
 func _prune_stale_coop_cursors() -> void:
@@ -899,6 +987,10 @@ func _host_start_peer_snapshot_sync(peer_id: int, is_reconnect: bool) -> void:
 	if snap_bytes.is_empty():
 		return
 	net.call("set_peer_delta_ready", peer_id, false)
+	if sim.has_method("clear_peer_sync_state"):
+		sim.call("clear_peer_sync_state", peer_id)
+	_net_peer_ch2_timers.erase(peer_id)
+	_net_peer_ch2_urgent.erase(peer_id)
 	mp_peer_snapshot_hashes[peer_id] = {"tick": cur_tick, "hash": snap_hash}
 	mp_peer_pending_reliable_tail[peer_id] = []
 	var tid: int = int(net.call("start_snapshot_transfer_to_peer", peer_id, mp_match_id, cur_tick, snap_bytes))
@@ -1112,6 +1204,8 @@ func _client_handle_match_go(go_pkt: Dictionary) -> void:
 	if int(go_pkt.get("match_id", 0)) != mp_match_id:
 		return
 	game_speed = clampi(int(go_pkt.get("game_speed", 1)), 0, 5)
+	if sim != null and sim.has_method("set_client_game_speed"):
+		sim.call("set_client_game_speed", game_speed)
 	mp_last_host_tick = maxi(mp_last_host_tick, int(go_pkt.get("sim_tick", 0)))
 	mp_sync_status = "Синхронно"
 	mp_world_ready_pending = true
@@ -1241,6 +1335,10 @@ func _host_handle_peer_disconnected(peer_id: int) -> void:
 	mp_peer_snapshot_hashes.erase(peer_id)
 	mp_peer_pending_reliable_tail.erase(peer_id)
 	coop_cursors.erase(peer_id)
+	_net_peer_ch2_timers.erase(peer_id)
+	_net_peer_ch2_urgent.erase(peer_id)
+	if sim != null and sim.has_method("clear_peer_sync_state"):
+		sim.call("clear_peer_sync_state", peer_id)
 	if net != null:
 		net.call("cancel_peer_snapshot_transfer", peer_id)
 		net.call("set_peer_delta_ready", peer_id, false)
@@ -1749,6 +1847,8 @@ func _handle_speed_sync_pkt(from_peer_id: int, pkt: Dictionary) -> void:
 		mp_speed_changed.emit(spd, by_n)
 	else:
 		game_speed = spd
+		if sim != null and sim.has_method("set_client_game_speed"):
+			sim.call("set_client_game_speed", game_speed)
 		mp_speed_changed.emit(spd, by_n)
 
 
@@ -2184,12 +2284,22 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 				host_broadcast_paced_resync("Обмен территориями")
 			territory_deal_resolved.emit(bool(dres.get("ok", false)), str(dres.get("message", "")))
 
-	_delta_push_pending = true
+	var is_move_only := (action == "move_unit" or action == "move_units_group" or action == "stop_units")
+	if not is_move_only:
+		_delta_push_pending = true
 	if is_multiplayer and is_host and net != null and net.call("is_server_running"):
 		if net_state == NetState.IN_GAME:
-			_host_pump_network_sync(false, false)
+			if is_move_only:
+				# Priority Ch 2 wake on next frame for immediate authoritative movement confirmation!
+				var rpeers: PackedInt32Array = net.call("get_delta_ready_peers")
+				for ri in range(rpeers.size()):
+					_net_peer_ch2_urgent[int(rpeers[ri])] = true
+			else:
+				_host_pump_reliable_sync(false, false, true)
+				net.call("flush_network")
 		if peer_id > 0 and cmd_seq > 0:
 			var ack_c := {"match_id": mp_match_id, "cmd_seq": cmd_seq, "sim_tick": int(sim.call("get_sim_tick"))}
 			net.call("send_lobby_packet_to_peer", peer_id, 29, JSON.stringify(ack_c).to_utf8_buffer())
-		_delta_push_pending = false
+		if not is_move_only:
+			_delta_push_pending = false
 	state_updated.emit()

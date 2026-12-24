@@ -64,6 +64,10 @@ var _deal_take_regions: Array[int] = []
 var _deal_give_polygons: Array = []
 var _deal_take_polygons: Array = []
 var _coop_cursor_timer: float = 0.0
+var _aoi_send_timer: float = 0.0
+var _last_aoi_cam_pos: Vector2 = Vector2(-9999.0, -9999.0)
+var _last_aoi_zoom: float = -1.0
+var _local_move_ripples: Array = [] # [{pos: Vector2, t: float, dur: float}] instant visual feedback for client RMB/lasso orders!
 var selected_unit_id: int = -1
 var selected_unit_ids: Array[int] = []
 var _selected_unit_ids_packed: PackedInt64Array = PackedInt64Array()
@@ -520,8 +524,16 @@ func confirm_draft_lasso(chosen_unit_ids: Array) -> void:
 	if not _draft_lasso_active or _draft_lasso_points.size() < 2:
 		return
 	var pts_json: Array = []
+	var cx_l := 0.0
+	var cy_l := 0.0
 	for p in _draft_lasso_points:
 		pts_json.append([p.x, p.y])
+		cx_l += p.x
+		cy_l += p.y
+	if not _draft_lasso_points.is_empty():
+		cx_l /= float(_draft_lasso_points.size())
+		cy_l /= float(_draft_lasso_points.size())
+		predict_local_move_order(chosen_unit_ids, cx_l, cy_l)
 	GameBridge.submit_command({
 		"action": "lasso_for_units",
 		"points": pts_json,
@@ -532,6 +544,22 @@ func confirm_draft_lasso(chosen_unit_ids: Array) -> void:
 	_draft_lasso_points.clear()
 	AudioSynth.play_confirm()
 	set_tool_mode("select")
+
+
+func predict_local_move_order(unit_ids: Array, cell_x: float, cell_y: float) -> void:
+	# Instant 0-latency visual feedback ripple + smooth client-side facing/step prediction (reconciled seamlessly by Ch 2!)
+	if _local_move_ripples.size() >= 12:
+		_local_move_ripples.pop_front()
+	_local_move_ripples.append({"pos": Vector2(cell_x * map_scale, cell_y * map_scale), "t": 0.0, "dur": 0.45})
+	if GameBridge.is_multiplayer and not GameBridge.is_host and GameBridge.sim != null and GameBridge.sim.has_method("predict_local_unit_move"):
+		var packed := PackedInt64Array()
+		for uid in unit_ids:
+			packed.append(int(uid))
+		if not packed.is_empty():
+			GameBridge.sim.call("predict_local_unit_move", GameBridge.player_country_id, packed, cell_x, cell_y)
+			_tactical_force_redraw = true
+	if tactical_overlay != null:
+		tactical_overlay.queue_redraw()
 
 
 func cancel_draft_lasso() -> void:
@@ -770,6 +798,43 @@ func _process(delta: float) -> void:
 	if not visible:
 		return
 
+	# Live Viewport AoI reporting to host (~5 Hz or immediately on significant camera pan/zoom -> 20-30 Hz visible unit priority!)
+	if GameBridge.is_multiplayer and not GameBridge.is_host and GameBridge.net_state == GameBridge.NetState.IN_GAME:
+		_aoi_send_timer += delta
+		var cam_rect_aoi := city_overlay.get_expanded_frustum() if city_overlay != null else Rect2(Vector2.ZERO, Vector2(grid_size) * map_scale)
+		var pan_thresh := maxf(30.0, cam_rect_aoi.size.x * 0.14)
+		var big_pan := camera.position.distance_to(_last_aoi_cam_pos) >= pan_thresh or absf(camera.zoom.x - _last_aoi_zoom) >= maxf(0.10, _last_aoi_zoom * 0.12)
+		if _aoi_send_timer >= 0.20 or (big_pan and _aoi_send_timer >= 0.05):
+			_aoi_send_timer = 0.0
+			_last_aoi_cam_pos = camera.position
+			_last_aoi_zoom = camera.zoom.x
+			GameBridge.send_client_viewport(cam_rect_aoi, camera.zoom.x, map_scale)
+
+		# Smooth 12 Hz dirty map chunk GPU upload on MP client (decoupled from 200ms HUD refresh!)
+		if _tex_upload_cooldown <= 0.0 and GameBridge.sim != null and GameBridge.sim.is_initialized() and not _chunk_own_texs.is_empty():
+			var d_ids: PackedInt32Array = GameBridge.sim.pop_dirty_chunks()
+			if d_ids.size() > 0:
+				for i in range(d_ids.size()):
+					var cidx := d_ids[i]
+					if cidx < 0 or cidx >= _chunk_own_texs.size():
+						continue
+					var cx := cidx % chunk_grid.x
+					var cy := cidx / chunk_grid.x
+					var rect := _chunk_rects[cidx]
+					var own_bytes: PackedByteArray = GameBridge.sim.get_ownership_chunk_rgba8(cx, cy)
+					_chunk_own_imgs[cidx].set_data(rect.size.x + 2, rect.size.y + 2, false, Image.FORMAT_RGBA8, own_bytes)
+					_chunk_own_texs[cidx].update(_chunk_own_imgs[cidx])
+				_tex_upload_cooldown = 0.08
+
+	# Step fading local move-confirmation ripples
+	if not _local_move_ripples.is_empty():
+		var dt_r := clampf(delta, 0.0, 0.05)
+		for ri in range(_local_move_ripples.size() - 1, -1, -1):
+			_local_move_ripples[ri]["t"] = float(_local_move_ripples[ri]["t"]) + dt_r
+			if float(_local_move_ripples[ri]["t"]) >= float(_local_move_ripples[ri]["dur"]):
+				_local_move_ripples.remove_at(ri)
+		tactical_overlay.queue_redraw()
+
 	# Live 15 Hz Co-op teammate cursor & selection-box broadcast (unreliable Ch 3)
 	if GameBridge.is_multiplayer and GameBridge.mp_in_match:
 		_coop_cursor_timer += delta
@@ -972,6 +1037,7 @@ func _unhandled_input(event: InputEvent) -> void:
 							return
 
 				if selected_unit_ids.size() == 1:
+					predict_local_move_order(selected_unit_ids, cell.x, cell.y)
 					GameBridge.submit_command({
 						"action": "move_unit",
 						"unit_id": selected_unit_ids[0],
@@ -979,6 +1045,7 @@ func _unhandled_input(event: InputEvent) -> void:
 						"y": cell.y,
 					})
 				else:
+					predict_local_move_order(selected_unit_ids, cell.x, cell.y)
 					GameBridge.submit_command({
 						"action": "move_units_group",
 						"unit_ids": selected_unit_ids.duplicate(),
@@ -1534,6 +1601,18 @@ func _draw_tactical_overlay() -> void:
 
 	# (Megacities, Military Bases, Wrecks, Airbases, 2.5D Units, Flags, Bars, VFX & Spawn Badges
 	#  are rendered directly from C++20 into tactical_units_canvas via batched RenderingServer triangle arrays!)
+
+	# 4b. Instant local RMB/lasso move confirmation ripples (Digital HQ emerald tactical ring)
+	if not _local_move_ripples.is_empty():
+		for rp in _local_move_ripples:
+			var rpos: Vector2 = rp["pos"]
+			if not cam_rect.has_point(rpos):
+				continue
+			var frac := clampf(float(rp["t"]) / maxf(0.05, float(rp["dur"])), 0.0, 1.0)
+			var inv_f := 1.0 - frac
+			var rad := (4.0 + frac * 16.0) * inv_z
+			tactical_overlay.draw_arc(rpos, rad, 0.0, TAU, 24, Color(0.32, 0.90, 0.56, inv_f * 0.92), 1.6 * inv_z)
+			tactical_overlay.draw_circle(rpos, 2.4 * inv_z, Color(0.32, 0.92, 0.58, inv_f * 0.85))
 
 	# 4c. LMB Drag Unit Box Selection Frame
 	if _box_dragging:

@@ -17,7 +17,7 @@ var un_charter_dlg: UNCharterDialog
 var military_base_dlg: MilitaryBaseDialog
 var peace_treaty_dlg: PeaceTreatyDialog
 var territory_deal_dlg: TerritoryDealDialog
-var economy_trade_dlg: EconomyTradeDialog
+var economy_trade_dlg: Control
 var _trade_routes_layer_btn: Button
 var _aid_requests_box: VBoxContainer
 var _ev_aid_box: VBoxContainer
@@ -226,6 +226,10 @@ var _net_diag_panel: PanelContainer
 var _net_diag_rtt_lbl: Label
 var _net_diag_loss_lbl: Label
 var _net_diag_bw_lbl: Label
+var _net_diag_ch_lbl: Label
+var _net_diag_burst_lbl: Label
+var _net_diag_vis_hz_lbl: Label
+var _net_diag_err_lbl: Label
 var _net_diag_queue_lbl: Label
 var _net_diag_tick_lbl: Label
 var _net_diag_sync_lbl: Label
@@ -272,7 +276,7 @@ func _ready() -> void:
 
 func bind_controllers(ctrl: WorldMapController, pdlg: CountryPassportDialog, adlg: CountryActionDialog = null,
 		wdlg: WarAnalyzerDialog = null, udlg: UNCharterDialog = null, bdlg: MilitaryBaseDialog = null,
-		peacedlg: PeaceTreatyDialog = null, dealdlg: TerritoryDealDialog = null, ecodlg: EconomyTradeDialog = null) -> void:
+		peacedlg: PeaceTreatyDialog = null, dealdlg: TerritoryDealDialog = null, ecodlg: Control = null) -> void:
 	map_ctrl = ctrl
 	passport_dlg = pdlg
 	country_action_dlg = adlg
@@ -4937,10 +4941,10 @@ func _build_net_diagnostics_ui() -> void:
 	_net_diag_panel.anchor_right = 1.0
 	_net_diag_panel.anchor_top = 0.0
 	_net_diag_panel.anchor_bottom = 0.0
-	_net_diag_panel.offset_left = -312
+	_net_diag_panel.offset_left = -346
 	_net_diag_panel.offset_right = -10
 	_net_diag_panel.offset_top = 76
-	_net_diag_panel.offset_bottom = 304
+	_net_diag_panel.offset_bottom = 76
 	_net_diag_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_BASE, DesignTokens.ACCENT_AMBER, 1, 2, 10, 8))
 	add_child(_net_diag_panel)
 
@@ -4980,6 +4984,10 @@ func _build_net_diagnostics_ui() -> void:
 	_net_diag_rtt_lbl = add_row.call("Ping (RTT) / Jitter:")
 	_net_diag_loss_lbl = add_row.call("Потери пакетов:")
 	_net_diag_bw_lbl = add_row.call("Трафик вх / исх:")
+	_net_diag_ch_lbl = add_row.call("Каналы 0 / 1 / 2:")
+	_net_diag_burst_lbl = add_row.call("Пик пакетов / кадр:")
+	_net_diag_vis_hz_lbl = add_row.call("Юниты в кадре (Гц):")
+	_net_diag_err_lbl = add_row.call("Сглаживание (ошибка):")
 	_net_diag_queue_lbl = add_row.call("В полёте / Чанки:")
 	_net_diag_tick_lbl = add_row.call("Тик (разница):")
 	_net_diag_cmd_lbl = add_row.call("Отклик команд:")
@@ -5044,10 +5052,34 @@ func _refresh_net_diag() -> void:
 	_net_diag_loss_lbl.text = "%.1f%%" % loss
 	_net_diag_loss_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED if loss >= 5.0 else (DesignTokens.ACCENT_AMBER if loss >= 1.5 else DesignTokens.ACCENT_GREEN))
 	_net_diag_bw_lbl.text = "%.1f / %.1f КБ/с" % [float(st.get("rx_kbps", 0.0)), float(st.get("tx_kbps", 0.0))]
+	var ch0_k: float = float(st.get("ch0_tx_kbps" if GameBridge.is_host else "ch0_rx_kbps", 0.0))
+	var ch1_k: float = float(st.get("ch1_tx_kbps" if GameBridge.is_host else "ch1_rx_kbps", 0.0))
+	var ch2_k: float = float(st.get("ch2_tx_kbps" if GameBridge.is_host else "ch2_rx_kbps", 0.0))
+	_net_diag_ch_lbl.text = "%.1f / %.1f / %.1f КБ/с" % [ch0_k, ch1_k, ch2_k]
+	var max_pf: int = int(st.get("max_tx_pkts_per_frame" if GameBridge.is_host else "max_rx_pkts_per_frame", 0))
+	_net_diag_burst_lbl.text = "%d пак/к" % max_pf
+	_net_diag_burst_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED if max_pf > 18 else (DesignTokens.ACCENT_AMBER if max_pf > 10 else DesignTokens.ACCENT_GREEN))
+	var mt: Dictionary = GameBridge.sim.call("get_mp_smoothness_telemetry") if (GameBridge.sim != null and GameBridge.sim.has_method("get_mp_smoothness_telemetry")) else {}
+	if GameBridge.is_host:
+		_net_diag_vis_hz_lbl.text = "Хост (%.0f т/с)" % float(mt.get("host_eff_tps", 12.0))
+		_net_diag_vis_hz_lbl.add_theme_color_override("font_color", DesignTokens.TEXT_PRIMARY)
+		_net_diag_err_lbl.text = "0.0 px (хост)"
+		_net_diag_err_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN)
+	else:
+		var vhz: float = float(mt.get("visible_update_hz", 0.0))
+		var eff_tps: float = maxf(6.0, float(mt.get("client_eff_tps", 10.0)))
+		var green_hz: float = minf(14.0, eff_tps * 0.65)
+		var amber_hz: float = minf(7.0, eff_tps * 0.35)
+		_net_diag_vis_hz_lbl.text = "%.1f Гц" % vhz
+		_net_diag_vis_hz_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN if vhz >= green_hz else (DesignTokens.ACCENT_AMBER if vhz >= amber_hz else DesignTokens.ACCENT_RED))
+		var e_avg: float = float(mt.get("avg_err_px", 0.0))
+		var e_max: float = float(mt.get("max_err_px", 0.0))
+		_net_diag_err_lbl.text = "%.1f px (макс %.1f)" % [e_avg, e_max]
+		_net_diag_err_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN if e_avg < 2.8 else (DesignTokens.ACCENT_AMBER if e_avg < 7.0 else DesignTokens.ACCENT_RED))
 	_net_diag_queue_lbl.text = "%d Б / %d" % [int(st.get("reliable_in_transit", 0)), int(st.get("chunks_pending", 0))]
 	var loc_tick := int(GameBridge.sim.call("get_sim_tick")) if GameBridge.sim != null else 0
 	var tick_diff := maxi(0, GameBridge.mp_last_host_tick - loc_tick) if not GameBridge.is_host else 0
-	_net_diag_tick_lbl.text = "%d (Δ%d)" % [loc_tick, tick_diff]
+	_net_diag_tick_lbl.text = "%d (отст. %d)" % [loc_tick, tick_diff]
 	_net_diag_cmd_lbl.text = ("%d мс" % GameBridge.mp_last_cmd_rtt_ms) if (not GameBridge.is_host and GameBridge.mp_last_cmd_rtt_ms > 0) else ("Хост" if GameBridge.is_host else "-")
 	_net_diag_sync_lbl.text = GameBridge.mp_sync_status
 	_net_diag_sync_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN if sync_ok else (DesignTokens.ACCENT_AMBER if GameBridge.mp_sync_status.begins_with("Синх") else DesignTokens.ACCENT_RED))

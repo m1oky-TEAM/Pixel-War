@@ -549,6 +549,12 @@ struct UnitData {
     int64_t cached_manpower_cost = 10000;
     double cached_daily_upkeep = 3.0;
     double cached_daily_oil = 0.2;
+    // Runtime-only kinematics velocity (cells/sim_tick) & MP priority boost (NOT serialized in .pwsave)
+    float prev_tick_x = 0.0f;
+    float prev_tick_y = 0.0f;
+    float vel_x = 0.0f;
+    float vel_y = 0.0f;
+    uint64_t net_priority_until_tick = 0;
     std::vector<Vector2> path_waypoints; // Smoothed navigation waypoints (runtime)
 };
 
@@ -1041,12 +1047,25 @@ private:
     // =================== DIRECT C++ RENDERINGSERVER TACTICAL RENDERER STATE ===================
     struct UnitVisState {
         uint64_t id = 0;
+        // Rendered visual position & facing (screen-space smooth, zero-jump C0 continuous)
         float x = 0.0f;
         float y = 0.0f;
         float srv_x = 0.0f;
         float srv_y = 0.0f;
+        float vx = 0.0f;
+        float vy = 0.0f;
+        float err_x = 0.0f;
+        float err_y = 0.0f;
+        float extrap_elapsed = 0.0f;
         float fx = 1.0f;
         float fy = 0.0f;
+        float facing_angle = 0.0f;
+        float target_facing = 0.0f;
+        float pred_tx = 0.0f;
+        float pred_ty = 0.0f;
+        float pred_ttl = 0.0f;
+        float pred_speed = 0.0f;
+        bool has_net_kin = false;
         float recoil = 0.0f;
         float hit_flash = 0.0f;
         float last_hp = 100.0f;
@@ -1121,12 +1140,34 @@ private:
     std::vector<RenderCityMarker> render_megacities;
     uint64_t render_megacities_ver = 0;
     uint32_t render_vis_gen = 1;
+    uint64_t render_kinematics_version = 1;
+    uint64_t render_last_kin_version = 0;
     uint64_t render_last_drawn_tick = UINT64_MAX;
+    float render_map_scale = 1.0f;
+    int32_t client_game_speed = 1;
     Rect2 render_last_cam_rect;
     float render_last_zoom = -1.0f;
     uint64_t render_last_sel_hash = 0;
     bool render_last_had_motion = true;
     int32_t render_last_player_cid = -1;
+
+    // Client-side smoothness & visible update-rate telemetry (zero overhead in SP!)
+    uint64_t net_vis_win_start_ms = 0;
+    uint32_t net_vis_updates_cur = 0;
+    std::unordered_set<uint64_t> net_vis_unique_units_cur;
+    float net_vis_update_hz = 0.0f;
+    float net_smooth_err_avg_px = 0.0f;
+    float net_smooth_err_max_px = 0.0f;
+    double net_err_accum_px = 0.0;
+    uint32_t net_err_samples = 0;
+    float net_err_window_max_px = 0.0f;
+    float net_client_eff_tps = 12.0f;
+
+    // Host-side real-time simulation tick rate estimator (ticks/sec -> exact real-time velocity)
+    uint64_t host_tps_anchor_ms = 0;
+    uint64_t host_tps_anchor_tick = 0;
+    uint64_t host_last_step_ms = 0;
+    float host_effective_tps = 12.0f;
 
     // Reusable zero-alloc vertex/index staging buffers for RenderingServer triangle-array batching
     std::vector<Vector2> rb_pts_ground, rb_pts_sprites, rb_pts_ui, rb_pts_flags, rb_pts_vfx, rb_pts_cities;
@@ -1195,11 +1236,34 @@ private:
     // Compact MTU-safe delta tracking (Host-side only, zero per-tick cost in SP!)
     struct NetUnitKinematics {
         uint16_t x_q = 0, y_q = 0, tx_q = 0, ty_q = 0, hp_q = 0;
+        int16_t vx_q = 0, vy_q = 0;
         uint8_t supply_org = 0, facing_q = 0, state_flags = 0, combat_weapon = 0;
     };
+    struct PeerViewportAoI {
+        float min_x = 0.0f, min_y = 0.0f, max_x = 0.0f, max_y = 0.0f;
+        float zoom = 1.0f;
+        bool valid = false;
+        uint64_t updated_ms = 0;
+    };
+    struct PeerUnitSyncState {
+        std::unordered_map<uint64_t, NetUnitKinematics> last_sent;
+        std::unordered_map<uint64_t, uint64_t> last_sent_ms;
+        uint32_t bg_rr_cursor = 0;
+    };
+    struct ChunkedReliableRx {
+        uint16_t total_chunks = 0;
+        uint16_t received_chunks = 0;
+        std::vector<std::vector<uint8_t>> parts;
+    };
+    std::unordered_map<int32_t, PeerViewportAoI> peer_viewports;
+    std::unordered_map<int32_t, PeerUnitSyncState> peer_unit_sync;
+    std::unordered_map<uint32_t, ChunkedReliableRx> net_chunked_rx;
+    uint32_t net_next_chunked_msg_id = 1;
     std::unordered_map<uint64_t, uint64_t> net_known_unit_meta;
     std::unordered_map<uint64_t, NetUnitKinematics> net_last_unit_kin;
     std::unordered_map<int32_t, uint64_t> net_last_region_hash;
+    std::unordered_map<int32_t, int64_t> net_last_region_pop;
+    std::unordered_map<uint32_t, uint32_t> net_last_cell_sent; // cell_idx -> packed (own | flags<<16 | fallout<<24 | cap_q<<28)
     std::unordered_map<int32_t, uint64_t> net_last_country_hash;
     std::unordered_map<int32_t, uint64_t> net_last_country_diplo_hash;
     std::unordered_map<int32_t, uint64_t> net_last_country_tech_hash;
@@ -1218,6 +1282,9 @@ private:
     uint32_t net_unit_rr_cursor = 0;
     uint64_t net_last_applied_unreliable_tick = 0;
     uint64_t net_last_snapshot_tick = 0;
+
+    void feed_unit_vis_net_state(const UnitData &u, float real_vx, float real_vy, bool in_aoi);
+    bool apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t raw_size);
 
     // Opt-in zero-overhead internal tick profiler
     bool perf_profiling_enabled = false;
@@ -1640,7 +1707,7 @@ public:
     bool save_world_to_file(const String &path) const;
     bool load_world_from_file(const String &path);
 
-    // VPN-Optimized MTU-Safe Split Sync, Versioning & Subsystem Hashes (C++20)
+    // VPN-Optimized MTU-Safe Split Sync, Viewport AoI, Interpolation & Subsystem Hashes (C++20)
     int32_t get_protocol_version() const;
     String get_core_build_hash() const;
     void set_debug_build_hash_override(const String &override_hash);
@@ -1649,10 +1716,19 @@ public:
     int32_t get_random_seed() const { return active_random_seed; }
     void recompute_map_checksum();
     void reset_network_delta_trackers();
+    void set_peer_viewport(int32_t peer_id, float min_x, float min_y, float max_x, float max_y, float zoom);
+    void clear_peer_sync_state(int32_t peer_id);
+    void clear_net_ephemeral_events();
     Array pop_reliable_sync_packets(bool force_geo_if_dirty = false);
+    Array pop_reliable_sync_packets_ex(bool force_geo_if_dirty = false, bool allow_cells_drain = true, bool allow_human_fiscal = true);
     bool apply_reliable_sync_packet(const PackedByteArray &bytes);
     Array build_unreliable_unit_slices(int32_t max_slice_bytes = 960);
+    Array build_unreliable_unit_slices_for_peer(int32_t peer_id, int32_t max_slice_bytes = 940, int32_t max_slices = 2, bool include_meta = true);
     bool apply_unreliable_unit_slice(const PackedByteArray &bytes);
+    void predict_local_unit_move(int32_t country_id, const PackedInt64Array &unit_ids, float tx, float ty);
+    void set_client_game_speed(int32_t spd);
+    PackedVector2Array get_render_unit_positions(const PackedInt64Array &unit_ids) const;
+    Dictionary get_mp_smoothness_telemetry() const;
     Dictionary compute_subsystem_hashes() const;
 
     // =================== GEO-ECONOMY, PERIODIC TABLE, TRADE, LOANS, FUNDS, SANCTIONS, RELATION ANALYZER & AID API ===================

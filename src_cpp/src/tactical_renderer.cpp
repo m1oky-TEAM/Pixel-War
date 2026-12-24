@@ -900,7 +900,207 @@ void PixelWarSim::render_reset_visuals() {
     render_megacities.clear();
     render_megacities_ver = 0;
     render_last_drawn_tick = UINT64_MAX;
+    render_last_kin_version = 0;
+    render_kinematics_version++;
     render_last_had_motion = true;
+}
+
+void PixelWarSim::feed_unit_vis_net_state(const UnitData &u, float real_vx, float real_vy, bool in_aoi) {
+    if (u.garrison_base_id > 0 || u.embarked_ship_id > 0 || u.hp <= 0.0f) return;
+    const float ms = (render_map_scale > 0.01f) ? render_map_scale : 1.0f;
+    const float sx = u.x * ms;
+    const float sy = u.y * ms;
+    const float vx_w = real_vx * ms;
+    const float vy_w = real_vy * ms;
+    const float snap_thresh_sq = (80.0f * ms) * (80.0f * ms);
+
+    UnitVisState *vs = render_unit_vis.find_ptr(u.id);
+    if (!vs) {
+        UnitVisState nv;
+        nv.id = u.id;
+        nv.x = sx;
+        nv.y = sy;
+        nv.srv_x = sx;
+        nv.srv_y = sy;
+        nv.vx = vx_w;
+        nv.vy = vy_w;
+        nv.err_x = 0.0f;
+        nv.err_y = 0.0f;
+        nv.extrap_elapsed = 0.0f;
+        nv.facing_angle = u.facing_angle;
+        nv.target_facing = u.facing_angle;
+        nv.fx = std::cos(u.facing_angle);
+        nv.fy = std::sin(u.facing_angle);
+        nv.has_net_kin = true;
+        nv.last_hp = u.hp;
+        nv.seen_gen = render_vis_gen;
+        render_unit_vis.insert_or_assign(std::move(nv));
+        return;
+    }
+
+    const float dx = sx - vs->x;
+    const float dy = sy - vs->y;
+    const float d2 = dx * dx + dy * dy;
+    if (d2 > snap_thresh_sq) {
+        vs->x = sx;
+        vs->y = sy;
+        vs->err_x = 0.0f;
+        vs->err_y = 0.0f;
+    } else {
+        // C0-continuous correction: absorb entire delta into err_x/y -> 0.000 px jump at packet arrival!
+        vs->err_x = vs->x - sx;
+        vs->err_y = vs->y - sy;
+        if (in_aoi) {
+            const float z_cur = std::max(0.32f, render_last_zoom > 0.0f ? render_last_zoom : 1.0f);
+            const float err_px = std::sqrt(vs->err_x * vs->err_x + vs->err_y * vs->err_y) * z_cur;
+            net_err_accum_px += static_cast<double>(err_px);
+            net_err_samples++;
+            if (err_px > net_err_window_max_px) net_err_window_max_px = err_px;
+        }
+    }
+    vs->srv_x = sx;
+    vs->srv_y = sy;
+    vs->vx = vx_w;
+    vs->vy = vy_w;
+    vs->extrap_elapsed = 0.0f;
+    vs->target_facing = u.facing_angle;
+    vs->has_net_kin = true;
+    // Once authoritative host starts moving unit, seamlessly hand off from local order prediction
+    if (vs->pred_ttl > 0.0f && (vx_w * vx_w + vy_w * vy_w > 0.01f)) {
+        vs->pred_ttl = 0.0f;
+    }
+    if (u.hp < vs->last_hp - 0.15f) {
+        vs->hit_flash = 1.0f;
+    }
+    vs->last_hp = u.hp;
+    vs->seen_gen = render_vis_gen;
+}
+
+void PixelWarSim::predict_local_unit_move(int32_t country_id, const PackedInt64Array &unit_ids, float tx, float ty) {
+    if (!initialized || unit_ids.is_empty() || !std::isfinite(tx) || !std::isfinite(ty)) return;
+    const float ms = (render_map_scale > 0.01f) ? render_map_scale : 1.0f;
+    const float raw_tx = std::clamp(tx, 1.0f, static_cast<float>(std::max(2, grid_w - 2)));
+    const float raw_ty = std::clamp(ty, 1.0f, static_cast<float>(std::max(2, grid_h - 2)));
+    const float tx_w = raw_tx * ms;
+    const float ty_w = raw_ty * ms;
+    const float sc = grid_scale_factor();
+    const float eff_tps = (client_game_speed > 0) ? std::clamp(net_client_eff_tps, 8.0f, 60.0f) : 0.0f;
+
+    bool any_pred = false;
+    for (int64_t i = 0; i < unit_ids.size(); ++i) {
+        if (unit_ids[i] <= 0) continue;
+        UnitData *up = units.find_ptr(static_cast<uint64_t>(unit_ids[i]));
+        if (!up || up->country_id != country_id || up->hp <= 0.0f ||
+            up->garrison_base_id > 0 || up->embarked_ship_id > 0) {
+            continue;
+        }
+        // Set visual target immediately for instant order line feedback (target_x/y is NOT part of SyncBeacon hash!)
+        up->target_x = raw_tx;
+        up->target_y = raw_ty;
+
+        UnitVisState *vs = render_unit_vis.find_ptr(up->id);
+        if (!vs) {
+            UnitVisState nv;
+            nv.id = up->id;
+            nv.x = up->x * ms;
+            nv.y = up->y * ms;
+            nv.srv_x = nv.x;
+            nv.srv_y = nv.y;
+            nv.facing_angle = up->facing_angle;
+            nv.target_facing = up->facing_angle;
+            nv.fx = std::cos(up->facing_angle);
+            nv.fy = std::sin(up->facing_angle);
+            nv.has_net_kin = true;
+            nv.last_hp = up->hp;
+            nv.seen_gen = render_vis_gen;
+            render_unit_vis.insert_or_assign(std::move(nv));
+            vs = render_unit_vis.find_ptr(up->id);
+        }
+        if (!vs) continue;
+
+        const float dx = tx_w - vs->x;
+        const float dy = ty_w - vs->y;
+        const float dist = std::sqrt(dx * dx + dy * dy);
+        if (dist > 1.5f * ms) {
+            vs->target_facing = std::atan2(dy, dx);
+            if (eff_tps > 0.1f) {
+                // Find passable initial direction (direct or tangential along coast) so coastal orders respond on frame 1!
+                const float base_ang = std::atan2(dy, dx);
+                static constexpr float kAngOffsets[5] = {0.0f, 0.55f, -0.55f, 1.05f, -1.05f};
+                float best_ang = base_ang;
+                bool passable = (up->domain != 0);
+                if (!passable) {
+                    for (float ao : kAngOffsets) {
+                        const float cand_a = base_ang + ao;
+                        const float nx = up->x + std::cos(cand_a) * 1.4f;
+                        const float ny = up->y + std::sin(cand_a) * 1.4f;
+                        const int32_t cx = std::clamp(static_cast<int32_t>(std::round(nx)), 0, std::max(0, grid_w - 1));
+                        const int32_t cy = std::clamp(static_cast<int32_t>(std::round(ny)), 0, std::max(0, grid_h - 1));
+                        const size_t cidx = static_cast<size_t>(cy) * static_cast<size_t>(grid_w) + static_cast<size_t>(cx);
+                        if (cidx < cell_terrain.size() && cell_terrain[cidx] != 0u) {
+                            best_ang = cand_a;
+                            passable = true;
+                            break;
+                        }
+                    }
+                }
+                if (passable) {
+                    vs->pred_tx = vs->x + std::cos(best_ang) * std::min(dist, 16.0f * ms);
+                    vs->pred_ty = vs->y + std::sin(best_ang) * std::min(dist, 16.0f * ms);
+                    vs->pred_ttl = 0.42f;
+                    vs->pred_speed = std::clamp(static_cast<float>(up->speed) * sc * 0.50f * eff_tps * ms, 2.0f * ms, 42.0f * ms);
+                    vs->has_net_kin = true;
+                }
+            }
+            any_pred = true;
+        }
+    }
+    if (any_pred) {
+        render_kinematics_version++;
+    }
+}
+
+void PixelWarSim::set_client_game_speed(int32_t spd) {
+    client_game_speed = std::clamp(spd, 0, 5);
+    if (client_game_speed == 0) {
+        for (UnitVisState &vs : render_unit_vis.dense()) {
+            vs.pred_ttl = 0.0f;
+            vs.vx = 0.0f;
+            vs.vy = 0.0f;
+        }
+    }
+}
+
+PackedVector2Array PixelWarSim::get_render_unit_positions(const PackedInt64Array &unit_ids) const {
+    PackedVector2Array out;
+    out.resize(unit_ids.size());
+    const float ms = (render_map_scale > 0.01f) ? render_map_scale : 1.0f;
+    for (int64_t i = 0; i < unit_ids.size(); ++i) {
+        const int64_t raw = unit_ids[i];
+        if (raw <= 0) {
+            out.set(i, Vector2(0.0f, 0.0f));
+            continue;
+        }
+        const uint64_t uid = static_cast<uint64_t>(raw);
+        if (const UnitVisState *vs = render_unit_vis.find_ptr(uid)) {
+            out.set(i, Vector2(vs->x, vs->y));
+        } else if (const UnitData *up = units.find_ptr(uid)) {
+            out.set(i, Vector2(up->x * ms, up->y * ms));
+        } else {
+            out.set(i, Vector2(0.0f, 0.0f));
+        }
+    }
+    return out;
+}
+
+Dictionary PixelWarSim::get_mp_smoothness_telemetry() const {
+    Dictionary d;
+    d["visible_update_hz"] = net_vis_update_hz;
+    d["avg_err_px"] = net_smooth_err_avg_px;
+    d["max_err_px"] = net_smooth_err_max_px;
+    d["client_eff_tps"] = net_client_eff_tps;
+    d["host_eff_tps"] = host_effective_tps;
+    return d;
 }
 
 void PixelWarSim::rebuild_render_megacities() {
@@ -935,12 +1135,16 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
 
     const float z = std::max(0.32f, zoom);
     const float inv_z = 1.0f / z;
-    const float dt = std::clamp(delta, 0.0f, 0.1f);
+    const float dt = std::clamp(delta, 0.0f, 0.05f);
     const Vector2 cam_center = cam_rect.position + cam_rect.size * 0.5f;
+    render_map_scale = map_scale;
 
     // 1. Reconcile authoritative dense units -> render_unit_vis (ZERO Dictionaries, ZERO string hashing!)
+    //    Triggered on BOTH sim_tick changes (SP/Host/Ch1) AND render_kinematics_version (Client Ch2 slices)!
     const auto &uvec = units.dense();
-    const bool tick_changed = (sim_tick != render_last_drawn_tick) || force_redraw;
+    const bool tick_changed = (sim_tick != render_last_drawn_tick) ||
+                              (render_kinematics_version != render_last_kin_version) ||
+                              force_redraw;
     const float snap_thresh_sq = (80.0f * map_scale) * (80.0f * map_scale);
 
     if (tick_changed || render_unit_vis.size() != uvec.size()) {
@@ -961,22 +1165,29 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
                 nv.y = sy;
                 nv.srv_x = sx;
                 nv.srv_y = sy;
+                nv.facing_angle = u.facing_angle;
+                nv.target_facing = u.facing_angle;
                 nv.fx = fx;
                 nv.fy = fy;
                 nv.last_hp = u.hp;
                 nv.seen_gen = render_vis_gen;
                 render_unit_vis.insert_or_assign(std::move(nv));
             } else {
-                const float dx = sx - vs->x;
-                const float dy = sy - vs->y;
-                if (dx * dx + dy * dy > snap_thresh_sq) {
-                    vs->x = sx;
-                    vs->y = sy;
+                if (!vs->has_net_kin) {
+                    // Singleplayer & Host path (preserved 1:1!)
+                    const float dx = sx - vs->x;
+                    const float dy = sy - vs->y;
+                    if (dx * dx + dy * dy > snap_thresh_sq) {
+                        vs->x = sx;
+                        vs->y = sy;
+                    }
+                    vs->srv_x = sx;
+                    vs->srv_y = sy;
+                    vs->target_facing = u.facing_angle;
+                    vs->facing_angle = u.facing_angle;
+                    vs->fx = fx;
+                    vs->fy = fy;
                 }
-                vs->srv_x = sx;
-                vs->srv_y = sy;
-                vs->fx = fx;
-                vs->fy = fy;
                 if (u.hp < vs->last_hp - 0.15f) {
                     vs->hit_flash = 1.0f;
                 }
@@ -1120,20 +1331,87 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
         }
     }
 
-    // 3. Smooth per-frame exponential interpolation & VFX step (contiguous float loop!)
+    // 3. Smooth per-frame Dead Reckoning + Velocity-Clamped Exponential Error Decay + Facing Slerp (contiguous float loop!)
     const float u_blend = std::clamp(1.0f - std::exp(-14.0f * dt), 0.0f, 1.0f);
+    const float f_blend = std::clamp(1.0f - std::exp(-14.0f * dt), 0.0f, 1.0f);
+    const float err_decay_norm = std::exp(-8.5f * dt);
+    const float err_decay_med = std::exp(-11.0f * dt);
+    const float max_corr_per_sec = std::max(28.0f, 18.0f * std::max(1.0f, net_client_eff_tps / 12.0f)) * map_scale;
+    const float max_corr_step = max_corr_per_sec * dt;
     bool any_visible_anim = false;
     for (UnitVisState &vs : render_unit_vis.dense()) {
-        const float dx = vs.srv_x - vs.x;
-        const float dy = vs.srv_y - vs.y;
         const bool in_v = cam_rect.has_point(Vector2(vs.x, vs.y)) || cam_rect.has_point(Vector2(vs.srv_x, vs.srv_y));
-        if (dx * dx + dy * dy > 0.002f) {
-            vs.x += dx * u_blend;
-            vs.y += dy * u_blend;
-            if (in_v) any_visible_anim = true;
+        if (vs.has_net_kin) {
+            // MP Client smooth kinematics: Local Order Prediction / Velocity Dead Reckoning (<= 250ms) + Smooth Error Decay
+            if (vs.pred_ttl > 0.0f && client_game_speed > 0) {
+                vs.pred_ttl = std::max(0.0f, vs.pred_ttl - dt);
+                const float pdx = vs.pred_tx - vs.srv_x;
+                const float pdy = vs.pred_ty - vs.srv_y;
+                const float pdist = std::sqrt(pdx * pdx + pdy * pdy);
+                const float step = vs.pred_speed * dt;
+                if (pdist > step && pdist > 0.1f) {
+                    vs.srv_x += (pdx / pdist) * step;
+                    vs.srv_y += (pdy / pdist) * step;
+                    if (in_v) any_visible_anim = true;
+                } else {
+                    vs.pred_ttl = 0.0f;
+                }
+            } else if (client_game_speed > 0 && vs.extrap_elapsed < 0.25f && (vs.vx * vs.vx + vs.vy * vs.vy) > 1e-5f) {
+                const float step_dt = std::min(dt, 0.25f - vs.extrap_elapsed);
+                const float taper = (vs.extrap_elapsed > 0.16f)
+                    ? std::clamp(1.0f - (vs.extrap_elapsed - 0.16f) / 0.09f, 0.0f, 1.0f)
+                    : 1.0f;
+                vs.srv_x += vs.vx * step_dt * taper;
+                vs.srv_y += vs.vy * step_dt * taper;
+                vs.extrap_elapsed += step_dt;
+                if (in_v) any_visible_anim = true;
+            }
+
+            const float err2 = vs.err_x * vs.err_x + vs.err_y * vs.err_y;
+            if (err2 > 0.0004f) {
+                const float decay = (err2 > 16.0f) ? err_decay_med : err_decay_norm;
+                float d_ex = vs.err_x * (1.0f - decay);
+                float d_ey = vs.err_y * (1.0f - decay);
+                const float corr_len = std::sqrt(d_ex * d_ex + d_ey * d_ey);
+                // Slew-rate limit large corrections so off-screen catchups NEVER produce a single-frame 20+ px jump!
+                if (corr_len > max_corr_step && corr_len > 1e-4f) {
+                    const float sc_c = max_corr_step / corr_len;
+                    d_ex *= sc_c;
+                    d_ey *= sc_c;
+                }
+                vs.err_x -= d_ex;
+                vs.err_y -= d_ey;
+                if (in_v) any_visible_anim = true;
+            } else {
+                vs.err_x = 0.0f;
+                vs.err_y = 0.0f;
+            }
+            vs.x = vs.srv_x + vs.err_x;
+            vs.y = vs.srv_y + vs.err_y;
+
+            float da = vs.target_facing - vs.facing_angle;
+            while (da > kPi) da -= kTau;
+            while (da < -kPi) da += kTau;
+            if (std::abs(da) > 0.005f) {
+                vs.facing_angle += da * f_blend;
+                if (in_v) any_visible_anim = true;
+            } else {
+                vs.facing_angle = vs.target_facing;
+            }
+            vs.fx = std::cos(vs.facing_angle);
+            vs.fy = std::sin(vs.facing_angle);
         } else {
-            vs.x = vs.srv_x;
-            vs.y = vs.srv_y;
+            // Singleplayer & Host smooth chase (preserved 1:1!)
+            const float dx = vs.srv_x - vs.x;
+            const float dy = vs.srv_y - vs.y;
+            if (dx * dx + dy * dy > 0.002f) {
+                vs.x += dx * u_blend;
+                vs.y += dy * u_blend;
+                if (in_v) any_visible_anim = true;
+            } else {
+                vs.x = vs.srv_x;
+                vs.y = vs.srv_y;
+            }
         }
         if (vs.recoil > 0.01f) {
             vs.recoil = std::max(0.0f, vs.recoil - dt * 11.0f);
@@ -1143,6 +1421,16 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
             vs.hit_flash = std::max(0.0f, vs.hit_flash - dt * 6.5f);
             if (in_v) any_visible_anim = true;
         }
+    }
+
+    // Roll smoothing error telemetry once >= 24 samples accumulate (zero overhead in SP!)
+    if (net_err_samples >= 24u) {
+        const float avg_now = static_cast<float>(net_err_accum_px / static_cast<double>(net_err_samples));
+        net_smooth_err_avg_px = (net_smooth_err_avg_px <= 0.001f) ? avg_now : (net_smooth_err_avg_px * 0.5f + avg_now * 0.5f);
+        net_smooth_err_max_px = net_err_window_max_px;
+        net_err_accum_px = 0.0;
+        net_err_samples = 0;
+        net_err_window_max_px = 0.0f;
     }
 
     bool any_visible_vfx = false;
@@ -1261,11 +1549,13 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
         }
         if (!any_ent_visible) {
             render_last_drawn_tick = sim_tick;
+            render_last_kin_version = render_kinematics_version;
             return audio_out;
         }
     }
 
     render_last_drawn_tick = sim_tick;
+    render_last_kin_version = render_kinematics_version;
     render_last_cam_rect = cam_rect;
     render_last_zoom = z;
     render_last_sel_hash = sel_hash;

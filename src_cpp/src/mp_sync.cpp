@@ -5,6 +5,7 @@
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -13,7 +14,7 @@ namespace godot {
 
 namespace {
 
-static constexpr int32_t PW_NET_PROTOCOL_VERSION = 11;
+static constexpr int32_t PW_NET_PROTOCOL_VERSION = 12;
 static constexpr uint8_t RSUB_CELLS = 1;
 static constexpr uint8_t RSUB_REGIONS = 2;
 static constexpr uint8_t RSUB_UNIT_LIFECYCLE = 3;
@@ -24,6 +25,27 @@ static constexpr uint8_t RSUB_GEO_TABLES = 7;
 static constexpr uint8_t RSUB_GEO_MARKET = 8;
 static constexpr uint8_t RSUB_DIPLO_LEDGER_APPEND = 9;
 static constexpr uint8_t USUB_UNIT_SLICE = 10;
+static constexpr uint8_t USUB_UNIT_SLICE_V2 = 11;
+static constexpr uint8_t RSUB_CHUNKED = 12;
+
+inline uint64_t sync_now_msec() {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+inline int16_t quant_vel(float v) {
+    float scaled = std::clamp(v * 50.0f, -32760.0f, 32760.0f);
+    return static_cast<int16_t>(std::lround(scaled));
+}
+
+inline float dequant_vel(int16_t q) {
+    return static_cast<float>(q) * 0.02f;
+}
+
+inline uint8_t angle_diff_u8(uint8_t a, uint8_t b) {
+    uint8_t d = static_cast<uint8_t>(a - b);
+    return (d > 128u) ? static_cast<uint8_t>(256u - d) : d;
+}
 
 inline uint64_t fnv_mix(uint64_t h, uint64_t v) {
     h ^= v;
@@ -229,18 +251,23 @@ String PixelWarSim::get_core_build_hash() const {
         h = fnv_mix(h, static_cast<uint64_t>(sizeof(CountryEcoProfile)));
         h = fnv_mix(h, static_cast<uint64_t>(sizeof(RelationModifier)));
         h = fnv_mix(h, static_cast<uint64_t>(get_commodity_catalog().size()));
-        // Hash immutable rules JSON files once so fresh lobby clients & mid-match hosts always agree!
+        // Hash immutable rules JSON files once (skip '\r' so LF/CRLF checkouts on Windows/Linux ALWAYS match!)
         static const char *kRulesFiles[] = {"res://data/units.json", "res://data/technologies.json"};
         for (const char *path : kRulesFiles) {
             if (FileAccess::file_exists(path)) {
                 Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
                 if (f.is_valid()) {
                     PackedByteArray b = f->get_buffer(f->get_length());
-                    h = fnv_mix(h, static_cast<uint64_t>(b.size()));
                     const uint8_t *p = b.ptr();
-                    for (int64_t i = 0; i < b.size(); i += 8) {
-                        h = fnv_mix(h, static_cast<uint64_t>(p[i]));
+                    uint64_t norm_len = 0;
+                    for (int64_t i = 0; i < b.size(); ++i) {
+                        if (p[i] == '\r') continue;
+                        if ((norm_len & 7ULL) == 0ULL) {
+                            h = fnv_mix(h, static_cast<uint64_t>(p[i]));
+                        }
+                        norm_len++;
                     }
+                    h = fnv_mix(h, norm_len);
                 }
             }
         }
@@ -474,9 +501,13 @@ int64_t PixelWarSim::compute_state_hash() const {
 // ============================================================================
 
 void PixelWarSim::reset_network_delta_trackers() {
+    peer_unit_sync.clear();
+    net_chunked_rx.clear();
     net_known_unit_meta.clear();
     net_last_unit_kin.clear();
     net_last_region_hash.clear();
+    net_last_region_pop.clear();
+    net_last_cell_sent.clear();
     net_last_country_hash.clear();
     net_last_country_diplo_hash.clear();
     net_last_country_tech_hash.clear();
@@ -498,12 +529,20 @@ void PixelWarSim::reset_network_delta_trackers() {
     net_last_geo_version = geo_net_version;
     net_last_geo_day = total_sim_days;
     net_unit_rr_cursor = 0;
+    net_vis_win_start_ms = sync_now_msec();
+    net_vis_updates_cur = 0;
+    net_vis_unique_units_cur.clear();
+    net_vis_update_hz = 0.0f;
+    net_smooth_err_avg_px = 0.0f;
+    net_smooth_err_max_px = 0.0f;
+    net_err_accum_px = 0.0;
+    net_err_samples = 0;
+    net_err_window_max_px = 0.0f;
 
     for (const auto &rkv : regions) {
         const RegionData &reg = rkv.second;
         uint64_t rh = 14695981039346656037ULL;
         rh = fnv_mix(rh, static_cast<uint64_t>(reg.owner_id));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.population));
         rh = fnv_mix(rh, static_cast<uint64_t>(reg.housing_capacity));
         rh = fnv_mix(rh, static_cast<uint64_t>(reg.housing_districts));
         rh = fnv_mix(rh, static_cast<uint64_t>(reg.civ_factories));
@@ -521,6 +560,7 @@ void PixelWarSim::reset_network_delta_trackers() {
         rh = fnv_mix(rh, static_cast<uint64_t>(reg.uranium_mines));
         rh = fnv_mix(rh, static_cast<uint64_t>(reg.farms));
         net_last_region_hash[reg.id] = rh;
+        net_last_region_pop[reg.id] = reg.population;
     }
 
     for (const UnitData &u : units.dense()) {
@@ -662,12 +702,76 @@ void PixelWarSim::reset_network_delta_trackers() {
     net_last_diplo_ledger_seq = diplo_action_ledger.empty() ? 0ULL : diplo_action_ledger.back().seq_id;
 }
 
+void PixelWarSim::set_peer_viewport(int32_t peer_id, float min_x, float min_y, float max_x, float max_y, float zoom) {
+    if (peer_id <= 0) return;
+    if (!std::isfinite(min_x) || !std::isfinite(min_y) || !std::isfinite(max_x) || !std::isfinite(max_y)) return;
+    PeerViewportAoI &vp = peer_viewports[peer_id];
+    vp.min_x = std::min(min_x, max_x);
+    vp.min_y = std::min(min_y, max_y);
+    vp.max_x = std::max(min_x, max_x);
+    vp.max_y = std::max(min_y, max_y);
+    vp.zoom = std::clamp(zoom, 0.2f, 20.0f);
+    vp.valid = true;
+    vp.updated_ms = sync_now_msec();
+}
+
+void PixelWarSim::clear_peer_sync_state(int32_t peer_id) {
+    peer_viewports.erase(peer_id);
+    peer_unit_sync.erase(peer_id);
+}
+
+void PixelWarSim::clear_net_ephemeral_events() {
+    net_fire_events.clear();
+    net_destroy_events.clear();
+    net_nuke_detonations.clear();
+}
+
 Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
+    return pop_reliable_sync_packets_ex(force_geo_if_dirty, true, true);
+}
+
+Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool allow_cells_drain, bool allow_human_fiscal) {
     Array packets;
     if (!initialized) return packets;
 
-    // 1. RSUB_CELLS: RLE-compressed dirty map cells (sorted by idx for tight delta runs)
-    if (!net_dirty_cells.empty()) {
+    // MTU-safe Ch 1 reliable packer: splits any oversized compressed payload (> 940B) into RSUB_CHUNKED <= 900B frames!
+    auto push_mtu_safe = [&](const uint8_t *raw_ptr, size_t raw_sz) {
+        PackedByteArray packed = mp_zstd_pack(raw_ptr, raw_sz);
+        if (packed.is_empty()) return;
+        constexpr int64_t MAX_SINGLE = 940;
+        if (packed.size() <= MAX_SINGLE) {
+            packets.append(packed);
+            return;
+        }
+        constexpr size_t CHUNK_PAYLOAD = 880;
+        const size_t total_len = static_cast<size_t>(packed.size());
+        const size_t n_chunks = (total_len + CHUNK_PAYLOAD - 1) / CHUNK_PAYLOAD;
+        if (n_chunks == 0 || n_chunks > 255) return;
+        const uint32_t mid = net_next_chunked_msg_id++;
+        if (net_next_chunked_msg_id == 0) net_next_chunked_msg_id = 1;
+        const uint8_t *src = packed.ptr();
+        for (size_t ci = 0; ci < n_chunks; ++ci) {
+            const size_t off = ci * CHUNK_PAYLOAD;
+            const size_t clen = std::min(CHUNK_PAYLOAD, total_len - off);
+            PackedByteArray frame;
+            // Frame format: [0=raw_mode][RSUB_CHUNKED][sim_tick(8)][msg_id(4)][idx(2)][total(2)][bytes]
+            frame.resize(static_cast<int64_t>(1 + 1 + 8 + 4 + 2 + 2 + clen));
+            uint8_t *dst = frame.ptrw();
+            dst[0] = 0u; // uncompressed framing (inner payload is already ZSTD-compressed!)
+            dst[1] = RSUB_CHUNKED;
+            std::memcpy(dst + 2, &sim_tick, 8);
+            std::memcpy(dst + 10, &mid, 4);
+            uint16_t ci16 = static_cast<uint16_t>(ci);
+            uint16_t nt16 = static_cast<uint16_t>(n_chunks);
+            std::memcpy(dst + 14, &ci16, 2);
+            std::memcpy(dst + 16, &nt16, 2);
+            std::memcpy(dst + 18, src + off, clen);
+            packets.append(frame);
+        }
+    };
+
+    // 1. RSUB_CELLS: Coalesced RLE-compressed dirty map cells (owner/flags/fallout + coarse capture progress!)
+    if ((allow_cells_drain || force_geo_if_dirty) && !net_dirty_cells.empty()) {
         std::sort(net_dirty_cells.begin(), net_dirty_cells.end());
         net_dirty_cells.erase(std::unique(net_dirty_cells.begin(), net_dirty_cells.end()), net_dirty_cells.end());
 
@@ -682,6 +786,17 @@ Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
             auto cit = active_captures.find(idx);
             if (cit != active_captures.end()) cap = cit->second.progress;
             uint8_t fl = (idx < cell_fallout_lvl.size()) ? cell_fallout_lvl[idx] : 0u;
+            // Filter out micro capture-progress increments (<25% step) unless owner/flags/fallout changed!
+            uint32_t sig = static_cast<uint32_t>(own) |
+                           (static_cast<uint32_t>(cf) << 16) |
+                           (static_cast<uint32_t>(fl & 0x0Fu) << 24) |
+                           (static_cast<uint32_t>(cap >> 6) << 28);
+            auto prev_it = net_last_cell_sent.find(idx);
+            if (prev_it != net_last_cell_sent.end() && prev_it->second == sig) {
+                continue;
+            }
+            if (net_last_cell_sent.size() > 131072) net_last_cell_sent.clear();
+            net_last_cell_sent[idx] = sig;
             if (!runs.empty()) {
                 auto &bk = runs.back();
                 if (bk.start_idx + bk.run_len == idx && bk.run_len < 65000 &&
@@ -695,7 +810,7 @@ Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
         net_dirty_cells.clear();
         net_dirty_set.clear();
 
-        constexpr size_t MAX_RUNS_PER_PKT = 70; // 70 * 11B = 770B -> ~300-650B ZSTD (strictly < 960B!)
+        constexpr size_t MAX_RUNS_PER_PKT = 65; // 65 * 11B = 715B -> strictly < 900B!
         for (size_t off = 0; off < runs.size(); off += MAX_RUNS_PER_PKT) {
             size_t cnt = std::min(MAX_RUNS_PER_PKT, runs.size() - off);
             MpBinW w;
@@ -711,16 +826,16 @@ Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
                 w.pod(rn.cap);
                 w.pod(rn.fallout);
             }
-            packets.append(mp_zstd_pack(w.buf.data(), w.buf.size()));
+            push_mtu_safe(w.buf.data(), w.buf.size());
         }
     }
 
-    // 2. RSUB_REGIONS: Airtight hash diff across all regions (guarantees city captures, annexations, buildings & peace treaties never desync!)
+    // 2. RSUB_REGIONS: Structural hash diff across all regions + major population shifts (>= 50k, e.g. nukes)
+    //    Eliminates 376-1880 reliable pkts/sec daily +11 passive population churn across 3752 regions!
     for (const auto &rkv : regions) {
         const RegionData &reg = rkv.second;
         uint64_t rh = 14695981039346656037ULL;
         rh = fnv_mix(rh, static_cast<uint64_t>(reg.owner_id));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.population));
         rh = fnv_mix(rh, static_cast<uint64_t>(reg.housing_capacity));
         rh = fnv_mix(rh, static_cast<uint64_t>(reg.housing_districts));
         rh = fnv_mix(rh, static_cast<uint64_t>(reg.civ_factories));
@@ -738,8 +853,11 @@ Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
         rh = fnv_mix(rh, static_cast<uint64_t>(reg.uranium_mines));
         rh = fnv_mix(rh, static_cast<uint64_t>(reg.farms));
         auto it = net_last_region_hash.find(reg.id);
-        if (it == net_last_region_hash.end() || it->second != rh) {
+        auto pit = net_last_region_pop.find(reg.id);
+        bool pop_major = (pit == net_last_region_pop.end()) || (std::abs(reg.population - pit->second) >= 50000LL);
+        if (it == net_last_region_hash.end() || it->second != rh || pop_major) {
             net_last_region_hash[reg.id] = rh;
+            net_last_region_pop[reg.id] = reg.population;
             net_dirty_regions.insert(reg.id);
         }
     }
@@ -780,7 +898,7 @@ Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
                 w.pod(reg.uranium_mines);
                 w.pod(reg.farms);
             }
-            packets.append(mp_zstd_pack(w.buf.data(), w.buf.size()));
+            push_mtu_safe(w.buf.data(), w.buf.size());
         }
     }
 
@@ -791,6 +909,10 @@ Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
         if (!units.find_ptr(it->first)) {
             removed_ids.push_back(it->first);
             net_last_unit_kin.erase(it->first);
+            for (auto &pkv : peer_unit_sync) {
+                pkv.second.last_sent.erase(it->first);
+                pkv.second.last_sent_ms.erase(it->first);
+            }
             it = net_known_unit_meta.erase(it);
         } else {
             ++it;
@@ -825,7 +947,7 @@ Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
             w.pod(static_cast<uint16_t>(cnt));
             for (size_t i = 0; i < cnt; ++i) w.pod(removed_ids[off + i]);
             w.pod(static_cast<uint16_t>(0));
-            packets.append(mp_zstd_pack(w.buf.data(), w.buf.size()));
+            push_mtu_safe(w.buf.data(), w.buf.size());
         }
         // Chunk spawns/meta updates (up to 12 per packet = ~750B)
         for (size_t off = 0; off < upserted_units.size(); off += 12) {
@@ -861,7 +983,7 @@ Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
                 w.pod(u.expeditionary_mode);
                 w.pod(u.surrogate_built);
             }
-            packets.append(mp_zstd_pack(w.buf.data(), w.buf.size()));
+            push_mtu_safe(w.buf.data(), w.buf.size());
         }
     }
 
@@ -885,7 +1007,7 @@ Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
         auto dit = net_last_country_diplo_hash.find(c.id);
         bool diplo_dirty = (dit == net_last_country_diplo_hash.end() || dit->second != dh);
 
-        if (!diplo_dirty && !force_geo_if_dirty && c.id != human_country_id) {
+        if (!diplo_dirty && !force_geo_if_dirty && (!allow_human_fiscal || c.is_ai)) {
             continue;
         }
 
@@ -1040,7 +1162,7 @@ Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
                     w.f32_vec(o.poly_x); w.f32_vec(o.poly_y);
                 }
             }
-            packets.append(mp_zstd_pack(w.buf.data(), w.buf.size()));
+            push_mtu_safe(w.buf.data(), w.buf.size());
         }
     }
 
@@ -1156,7 +1278,7 @@ Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
                     w.pod(std::get<2>(tup));
                 }
             }
-            packets.append(mp_zstd_pack(w.buf.data(), w.buf.size()));
+            push_mtu_safe(w.buf.data(), w.buf.size());
         }
 
         // 5b. RSUB_GEO_MARKET: 19 strategic spot prices ONLY when changed (~200B ZSTD)
@@ -1176,7 +1298,7 @@ Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
                 w.pod(world_market.spot_price_cents[cid]);
                 w.pod(world_market.prev_price_cents[cid]);
             }
-            packets.append(mp_zstd_pack(w.buf.data(), w.buf.size()));
+            push_mtu_safe(w.buf.data(), w.buf.size());
         }
 
         // 5c. RSUB_DIPLO_LEDGER_APPEND: incremental tail-only diplo_action_ledger sync (chunked 20/pkt <= 700B!)
@@ -1196,7 +1318,7 @@ Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
                 w.pod(sim_tick);
                 w.pod(static_cast<uint16_t>(cnt));
                 for (size_t i = 0; i < cnt; ++i) w.pod(*new_ledger[off + i]);
-                packets.append(mp_zstd_pack(w.buf.data(), w.buf.size()));
+                push_mtu_safe(w.buf.data(), w.buf.size());
             }
         }
 
@@ -1305,7 +1427,7 @@ Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
             }
             w.pod(static_cast<uint32_t>(security_guarantees.size()));
             for (const auto &g : security_guarantees) w.pod(g);
-            packets.append(mp_zstd_pack(w.buf.data(), w.buf.size()));
+            push_mtu_safe(w.buf.data(), w.buf.size());
         }
     }
 
@@ -1316,12 +1438,50 @@ bool PixelWarSim::apply_reliable_sync_packet(const PackedByteArray &bytes) {
     if (bytes.is_empty() || !initialized) return false;
     PackedByteArray raw = mp_zstd_unpack(bytes);
     if (raw.is_empty()) return false;
+    return apply_reliable_subpacket_raw(raw.ptr(), static_cast<size_t>(raw.size()));
+}
 
-    MpBinR r{raw.ptr(), static_cast<size_t>(raw.size()), 0, true};
+bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t raw_size) {
+    if (!raw_ptr || raw_size < 9 || !initialized) return false;
+    MpBinR r{raw_ptr, raw_size, 0, true};
     uint8_t sub = r.pod<uint8_t>();
     uint64_t pkt_tick = r.pod<uint64_t>();
     if (!r.ok) return false;
     if (pkt_tick > sim_tick) sim_tick = pkt_tick;
+
+    if (sub == RSUB_CHUNKED) {
+        uint32_t msg_id = r.pod<uint32_t>();
+        uint16_t idx = r.pod<uint16_t>();
+        uint16_t total = r.pod<uint16_t>();
+        if (!r.ok || total == 0 || total > 255 || idx >= total || r.pos >= r.size) return false;
+        if (net_chunked_rx.size() > 32) net_chunked_rx.clear();
+        auto &rx = net_chunked_rx[msg_id];
+        if (rx.total_chunks != total) {
+            rx.total_chunks = total;
+            rx.received_chunks = 0;
+            rx.parts.assign(total, {});
+        }
+        if (rx.parts[idx].empty()) {
+            rx.parts[idx].assign(r.data + r.pos, r.data + r.size);
+            rx.received_chunks++;
+        }
+        if (rx.received_chunks < rx.total_chunks) return true;
+        size_t full_sz = 0;
+        for (const auto &pt : rx.parts) full_sz += pt.size();
+        PackedByteArray joined;
+        joined.resize(static_cast<int64_t>(full_sz));
+        size_t off = 0;
+        for (const auto &pt : rx.parts) {
+            if (!pt.empty()) {
+                std::memcpy(joined.ptrw() + off, pt.data(), pt.size());
+                off += pt.size();
+            }
+        }
+        net_chunked_rx.erase(msg_id);
+        PackedByteArray unpacked = mp_zstd_unpack(joined);
+        if (unpacked.is_empty()) return false;
+        return apply_reliable_subpacket_raw(unpacked.ptr(), static_cast<size_t>(unpacked.size()));
+    }
 
     if (sub == RSUB_CELLS) {
         uint16_t cnt = r.pod<uint16_t>();
@@ -1429,8 +1589,13 @@ bool PixelWarSim::apply_reliable_sync_packet(const PackedByteArray &bytes) {
                 if (tidx < unit_catalog.size()) existing->type_id = unit_catalog[tidx].id;
                 existing->model_name = std::move(mname);
                 existing->domain = static_cast<int32_t>(dom);
-                existing->x = ux; existing->y = uy;
-                existing->target_x = tx; existing->target_y = ty;
+                // Do not jump-overwrite smooth Ch 2 kinematics if this unit already receives live Ch 2 updates
+                // unless it just transitioned garrison/embark state!
+                const bool vis_state_changed = (existing->garrison_base_id != gbid) || (existing->embarked_ship_id != esid);
+                if (vis_state_changed || !render_unit_vis.find_ptr(uid)) {
+                    existing->x = ux; existing->y = uy;
+                    existing->target_x = tx; existing->target_y = ty;
+                }
                 existing->hp = hp; existing->max_hp = mhp;
                 existing->supply = sup; existing->org = org;
                 existing->garrison_base_id = gbid;
@@ -1466,6 +1631,7 @@ bool PixelWarSim::apply_reliable_sync_packet(const PackedByteArray &bytes) {
                 units.insert_or_assign(std::move(u));
             }
         }
+        render_kinematics_version++;
         return r.ok;
     }
 
@@ -1848,26 +2014,90 @@ bool PixelWarSim::apply_reliable_sync_packet(const PackedByteArray &bytes) {
 }
 
 Array PixelWarSim::build_unreliable_unit_slices(int32_t max_slice_bytes) {
+    return build_unreliable_unit_slices_for_peer(0, max_slice_bytes, 4, true);
+}
+
+Array PixelWarSim::build_unreliable_unit_slices_for_peer(int32_t peer_id, int32_t max_slice_bytes,
+                                                         int32_t max_slices, bool include_meta) {
     Array slices;
     if (!initialized) return slices;
     const int32_t cap = std::clamp(max_slice_bytes, 300, 1020);
+    const size_t slice_cap = static_cast<size_t>(std::clamp(max_slices, 1, 6));
+    const uint64_t now_ms = sync_now_msec();
 
-    // Gather changed/moving units + small round-robin background refresh (self-heals dropped Ch 2 packets!)
-    struct PackedUnitKin { uint32_t id; NetUnitKinematics k; };
-    std::vector<PackedUnitKin> dirty_units;
+    // Compute live real-time host simulation tick rate (0.0 when paused -> zero client dead-reckoning overshoot!)
+    float eff_tps = 0.0f;
+    if (host_last_step_ms > 0ULL && now_ms <= host_last_step_ms + 300ULL) {
+        eff_tps = std::clamp(host_effective_tps, 0.0f, 180.0f);
+    }
+    const uint16_t eff_tps_x10 = static_cast<uint16_t>(std::clamp<int>(static_cast<int>(std::lround(eff_tps * 10.0f)), 0, 65535));
+
+    // Two-ring Viewport AoI:
+    //   Ring A (STRICT on-screen + 6% safety border): Tier 1 -> 20-30 Hz, NEVER starved!
+    //   Ring B (near-screen apron 6%..28%): Tier 2 -> smooth pre-warm before units enter screen!
+    bool has_aoi = false;
+    float aoi_in_x0 = 0.0f, aoi_in_y0 = 0.0f, aoi_in_x1 = static_cast<float>(grid_w), aoi_in_y1 = static_cast<float>(grid_h);
+    float aoi_out_x0 = 0.0f, aoi_out_y0 = 0.0f, aoi_out_x1 = static_cast<float>(grid_w), aoi_out_y1 = static_cast<float>(grid_h);
+    if (peer_id > 0) {
+        auto vpit = peer_viewports.find(peer_id);
+        if (vpit != peer_viewports.end() && vpit->second.valid) {
+            const PeerViewportAoI &vp = vpit->second;
+            const float vw = std::max(60.0f, vp.max_x - vp.min_x);
+            const float vh = std::max(40.0f, vp.max_y - vp.min_y);
+            const float mx_in = vw * 0.06f + 8.0f;
+            const float my_in = vh * 0.06f + 8.0f;
+            const float mx_out = vw * 0.28f + 24.0f;
+            const float my_out = vh * 0.28f + 24.0f;
+            aoi_in_x0 = vp.min_x - mx_in;
+            aoi_in_y0 = vp.min_y - my_in;
+            aoi_in_x1 = vp.max_x + mx_in;
+            aoi_in_y1 = vp.max_y + my_in;
+            aoi_out_x0 = vp.min_x - mx_out;
+            aoi_out_y0 = vp.min_y - my_out;
+            aoi_out_x1 = vp.max_x + mx_out;
+            aoi_out_y1 = vp.max_y + my_out;
+            has_aoi = true;
+        }
+    }
+
+    PeerUnitSyncState &pstate = peer_unit_sync[peer_id];
     const auto &dense = units.dense();
-    dirty_units.reserve(std::min<size_t>(dense.size(), 256));
-
     const size_t total_u = dense.size();
-    const size_t rr_count = std::min<size_t>(total_u, 28);
-    size_t rr_start = (total_u > 0) ? (net_unit_rr_cursor % total_u) : 0;
-    if (total_u > 0) net_unit_rr_cursor = static_cast<uint32_t>((rr_start + rr_count) % total_u);
+
+    struct UnitDeltaCand {
+        uint32_t id;
+        uint8_t mask;
+        uint8_t tier; // 0=cmd_prio, 1=strict_onscreen, 2=near_apron_or_state_evt, 3=offscreen_bg
+        uint64_t age_ms;
+        NetUnitKinematics k;
+    };
+    static thread_local std::vector<UnitDeltaCand> prio_cands;
+    static thread_local std::vector<UnitDeltaCand> bg_cands;
+    prio_cands.clear();
+    bg_cands.clear();
+    prio_cands.reserve(256);
+    bg_cands.reserve(128);
+
+    // Fair background round-robin slice for off-screen units (~24 per step -> 1-3 Hz background sync)
+    const size_t bg_rr_count = std::min<size_t>(total_u, 24);
+    const size_t bg_rr_start = (total_u > 0) ? (pstate.bg_rr_cursor % total_u) : 0;
+    if (total_u > 0) {
+        pstate.bg_rr_cursor = static_cast<uint32_t>((bg_rr_start + bg_rr_count) % total_u);
+    }
 
     for (size_t i = 0; i < total_u; ++i) {
         const UnitData &u = dense[i];
+        if (u.hp <= 0.0f || u.garrison_base_id > 0 || u.embarked_ship_id > 0) continue;
+
+        const bool in_screen = (!has_aoi) || (u.x >= aoi_in_x0 && u.x <= aoi_in_x1 && u.y >= aoi_in_y0 && u.y <= aoi_in_y1);
+        const bool in_apron = (!in_screen && has_aoi) && (u.x >= aoi_out_x0 && u.x <= aoi_out_x1 && u.y >= aoi_out_y0 && u.y <= aoi_out_y1);
+        const bool is_cmd_prio = (u.net_priority_until_tick >= sim_tick);
+
         NetUnitKinematics k;
         k.x_q = quant_coord(u.x, grid_w);
         k.y_q = quant_coord(u.y, grid_h);
+        k.vx_q = quant_vel(u.vel_x * eff_tps);
+        k.vy_q = quant_vel(u.vel_y * eff_tps);
         k.tx_q = quant_coord(u.target_x, grid_w);
         k.ty_q = quant_coord(u.target_y, grid_h);
         k.hp_q = quant_hp(u.hp);
@@ -1877,57 +2107,175 @@ Array PixelWarSim::build_unreliable_unit_slices(int32_t max_slice_bytes) {
         k.state_flags = (u.in_combat ? 1u : 0u) | (u.encircled ? 2u : 0u);
         k.combat_weapon = static_cast<uint8_t>((u.combat_state & 0x0Fu) | ((u.weapon_type & 0x0Fu) << 4));
 
-        bool in_rr = (rr_start + rr_count <= total_u)
-            ? (i >= rr_start && i < rr_start + rr_count)
-            : (i >= rr_start || i < (rr_start + rr_count - total_u));
+        auto it = pstate.last_sent.find(u.id);
+        auto tit = pstate.last_sent_ms.find(u.id);
+        const uint64_t age_ms = (tit != pstate.last_sent_ms.end() && now_ms >= tit->second)
+            ? (now_ms - tit->second) : 60000ULL;
 
-        auto it = net_last_unit_kin.find(u.id);
-        bool changed = (it == net_last_unit_kin.end()) ||
-                       it->second.x_q != k.x_q || it->second.y_q != k.y_q ||
-                       it->second.tx_q != k.tx_q || it->second.ty_q != k.ty_q ||
-                       it->second.hp_q != k.hp_q || it->second.state_flags != k.state_flags ||
-                       it->second.facing_q != k.facing_q || it->second.combat_weapon != k.combat_weapon;
-        if (changed || in_rr) {
-            net_last_unit_kin[u.id] = k;
-            dirty_units.push_back({static_cast<uint32_t>(u.id), k});
+        const bool is_moving = (k.vx_q != 0 || k.vy_q != 0);
+        uint8_t mask = 0u;
+        bool major_state_evt = false;
+        if (it == pstate.last_sent.end()) {
+            mask = 0x1Fu; // First sync for this peer: send all fields!
+            major_state_evt = true;
+        } else {
+            const NetUnitKinematics &pk = it->second;
+            if (pk.x_q != k.x_q || pk.y_q != k.y_q ||
+                std::abs(static_cast<int>(pk.vx_q) - static_cast<int>(k.vx_q)) >= 2 ||
+                std::abs(static_cast<int>(pk.vy_q) - static_cast<int>(k.vy_q)) >= 2) {
+                mask |= 0x01u;
+            }
+            if (pk.tx_q != k.tx_q || pk.ty_q != k.ty_q) {
+                mask |= 0x02u;
+            }
+            if (pk.hp_q != k.hp_q || pk.supply_org != k.supply_org) {
+                mask |= 0x04u;
+                if (std::abs(static_cast<int>(pk.hp_q) - static_cast<int>(k.hp_q)) >= 80) {
+                    major_state_evt = true;
+                }
+            }
+            if (angle_diff_u8(pk.facing_q, k.facing_q) >= 2u) {
+                mask |= 0x08u;
+            }
+            if (pk.state_flags != k.state_flags || pk.combat_weapon != k.combat_weapon) {
+                mask |= 0x10u;
+                major_state_evt = true;
+            }
+        }
+
+        if (in_screen) mask |= 0x20u; // bit5 = strictly visible on-screen telemetry flag
+
+        if (is_cmd_prio && ((mask & 0x1Fu) != 0u || age_ms >= 30ULL)) {
+            if ((mask & 0x1Fu) == 0u) mask |= 0x01u;
+            prio_cands.push_back({static_cast<uint32_t>(u.id), mask, 0u, age_ms, k});
+        } else if (in_screen) {
+            // Strict on-screen visible moving/fighting units get 20-30 Hz continuous refresh!
+            if ((mask & 0x1Fu) != 0u || (is_moving && age_ms >= 32ULL) || age_ms >= 550ULL) {
+                if ((mask & 0x1Fu) == 0u) mask |= 0x01u;
+                prio_cands.push_back({static_cast<uint32_t>(u.id), mask, 1u, age_ms, k});
+            }
+        } else if (in_apron) {
+            // Near-screen apron: smooth ~8 Hz pre-warm so units entering view are already synced!
+            if (((mask & 0x1Fu) != 0u && age_ms >= 110ULL) || (is_moving && age_ms >= 140ULL) || major_state_evt) {
+                if ((mask & 0x1Fu) == 0u) mask |= 0x01u;
+                bg_cands.push_back({static_cast<uint32_t>(u.id), mask, 2u, age_ms, k});
+            }
+        } else {
+            // Off-screen unit: immediate on major state transition, otherwise 1-3 Hz background cadence!
+            if (major_state_evt && age_ms >= 180ULL) {
+                bg_cands.push_back({static_cast<uint32_t>(u.id), mask, 2u, age_ms, k});
+            } else {
+                const bool in_rr = (bg_rr_start + bg_rr_count <= total_u)
+                    ? (i >= bg_rr_start && i < bg_rr_start + bg_rr_count)
+                    : (i >= bg_rr_start || i < (bg_rr_start + bg_rr_count - total_u));
+                if (((mask & 0x1Fu) != 0u && age_ms >= 420ULL) || (in_rr && (mask & 0x1Fu) != 0u && age_ms >= 340ULL) || (in_rr && age_ms >= 1200ULL)) {
+                    if ((mask & 0x1Fu) == 0u) mask |= 0x01u;
+                    bg_cands.push_back({static_cast<uint32_t>(u.id), mask, 3u, age_ms, k});
+                }
+            }
         }
     }
 
-    // Limit total slices per tick burst under heavy war (max 6 slices * <=960B = <=5.7KB/burst!)
-    constexpr size_t UNITS_PER_SLICE = 42; // 42 * 18B = 756B -> ~400-720B ZSTD, always <= 960B!
-    size_t max_units_this_burst = UNITS_PER_SLICE * 6;
-    if (dirty_units.size() > max_units_this_burst) {
-        dirty_units.resize(max_units_this_burst);
+    // Fair oldest-first ordering inside visible AoI -> ZERO starvation for ANY visible unit!
+    std::sort(prio_cands.begin(), prio_cands.end(), [](const UnitDeltaCand &a, const UnitDeltaCand &b) {
+        if (a.tier != b.tier) return a.tier < b.tier;
+        return a.age_ms > b.age_ms;
+    });
+    if (bg_cands.size() > 64) {
+        std::partial_sort(bg_cands.begin(), bg_cands.begin() + 64, bg_cands.end(), [](const UnitDeltaCand &a, const UnitDeltaCand &b) {
+            if (a.tier != b.tier) return a.tier < b.tier;
+            return a.age_ms > b.age_ms;
+        });
+        bg_cands.resize(64);
     }
 
-    size_t num_slices = std::max<size_t>(1, (dirty_units.size() + UNITS_PER_SLICE - 1) / UNITS_PER_SLICE);
-    for (size_t s = 0; s < num_slices; ++s) {
-        size_t off = s * UNITS_PER_SLICE;
-        size_t cnt = (off < dirty_units.size()) ? std::min(UNITS_PER_SLICE, dirty_units.size() - off) : 0;
+    // Merge visible priority candidates first, then off-screen background refresh
+    static thread_local std::vector<UnitDeltaCand> ordered;
+    ordered.clear();
+    ordered.reserve(prio_cands.size() + bg_cands.size());
+    ordered.insert(ordered.end(), prio_cands.begin(), prio_cands.end());
+    ordered.insert(ordered.end(), bg_cands.begin(), bg_cands.end());
+
+    const bool has_any_meta = include_meta && (!active_battles.empty() || !active_missiles.empty() || !net_fire_events.empty());
+    if (ordered.empty() && !has_any_meta) {
+        return slices;
+    }
+
+    auto cand_byte_size = [](uint8_t m) -> size_t {
+        size_t sz = 5; // uint32 id + uint8 mask
+        if (m & 0x01u) sz += 8; // x, y, vx, vy
+        if (m & 0x02u) sz += 4; // tx, ty
+        if (m & 0x04u) sz += 3; // hp, supply_org
+        if (m & 0x08u) sz += 1; // facing
+        if (m & 0x10u) sz += 2; // state_flags, combat_weapon
+        return sz;
+    };
+
+    // Pack strictly into <= slice_cap slices, each guaranteed <= cap bytes EVEN BEFORE ZSTD!
+    size_t cursor = 0;
+    for (size_t s = 0; s < slice_cap; ++s) {
+        const bool emit_meta = (s == 0 && include_meta);
+        if (cursor >= ordered.size() && !emit_meta) break;
+
+        size_t meta_est = 0;
+        if (emit_meta) {
+            meta_est = 3 + std::min<size_t>(active_battles.size(), 10) * 13 +
+                       std::min<size_t>(active_missiles.size(), 6) * 16 +
+                       std::min<size_t>(net_fire_events.size(), 10) * 9;
+        }
+        const size_t header_sz = 1 + 8 + 2 + 1 + 2; // 14B
+        const size_t raw_limit = (static_cast<size_t>(cap) > header_sz + meta_est + 24)
+            ? (static_cast<size_t>(cap) - meta_est - 16) : 240;
+
+        size_t batch_start = cursor;
+        size_t batch_bytes = header_sz;
+        while (cursor < ordered.size()) {
+            size_t u_sz = cand_byte_size(ordered[cursor].mask);
+            if (batch_bytes + u_sz > raw_limit && cursor > batch_start) break;
+            batch_bytes += u_sz;
+            cursor++;
+        }
+        const size_t cnt = cursor - batch_start;
+        if (cnt == 0 && !emit_meta) break;
 
         MpBinW w;
-        w.pod(USUB_UNIT_SLICE);
+        w.buf.reserve(batch_bytes + meta_est + 16);
+        w.pod(USUB_UNIT_SLICE_V2);
         w.pod(sim_tick);
-        w.pod(game_year);
-        w.pod(game_month);
-        w.pod(game_day);
-        w.pod(static_cast<uint8_t>(s == 0 ? 1u : 0u)); // includes battles/missiles/VFX only on slice 0
+        w.pod(eff_tps_x10);
+        w.pod(static_cast<uint8_t>(emit_meta ? 1u : 0u));
         w.pod(static_cast<uint16_t>(cnt));
-        for (size_t i = 0; i < cnt; ++i) {
-            const auto &pu = dirty_units[off + i];
-            w.pod(pu.id);
-            w.pod(pu.k.x_q);
-            w.pod(pu.k.y_q);
-            w.pod(pu.k.tx_q);
-            w.pod(pu.k.ty_q);
-            w.pod(pu.k.hp_q);
-            w.pod(pu.k.supply_org);
-            w.pod(pu.k.facing_q);
-            w.pod(pu.k.state_flags);
-            w.pod(pu.k.combat_weapon);
+        for (size_t i = batch_start; i < cursor; ++i) {
+            const UnitDeltaCand &c = ordered[i];
+            w.pod(c.id);
+            w.pod(c.mask);
+            if (c.mask & 0x01u) {
+                w.pod(c.k.x_q);
+                w.pod(c.k.y_q);
+                w.pod(c.k.vx_q);
+                w.pod(c.k.vy_q);
+            }
+            if (c.mask & 0x02u) {
+                w.pod(c.k.tx_q);
+                w.pod(c.k.ty_q);
+            }
+            if (c.mask & 0x04u) {
+                w.pod(c.k.hp_q);
+                w.pod(c.k.supply_org);
+            }
+            if (c.mask & 0x08u) {
+                w.pod(c.k.facing_q);
+            }
+            if (c.mask & 0x10u) {
+                w.pod(c.k.state_flags);
+                w.pod(c.k.combat_weapon);
+            }
+            // Commit last_sent ONLY for units actually transmitted to THIS peer!
+            pstate.last_sent[static_cast<uint64_t>(c.id)] = c.k;
+            pstate.last_sent_ms[static_cast<uint64_t>(c.id)] = now_ms;
         }
-        if (s == 0) {
-            uint8_t bcnt = static_cast<uint8_t>(std::min<size_t>(active_battles.size(), 12));
+        if (emit_meta) {
+            uint8_t bcnt = static_cast<uint8_t>(std::min<size_t>(active_battles.size(), 10));
             w.pod(bcnt);
             uint8_t bi = 0;
             for (const auto &bkv : active_battles) {
@@ -1963,9 +2311,11 @@ Array PixelWarSim::build_unreliable_unit_slices(int32_t max_slice_bytes) {
                 w.pod(quant_coord(fe.hx, grid_w));
                 w.pod(quant_coord(fe.hy, grid_h));
             }
-            net_fire_events.clear();
-            net_destroy_events.clear();
-            net_nuke_detonations.clear();
+            if (peer_id == 0) {
+                net_fire_events.clear();
+                net_destroy_events.clear();
+                net_nuke_detonations.clear();
+            }
         }
 
         PackedByteArray packed = mp_zstd_pack(w.buf.data(), w.buf.size());
@@ -1983,51 +2333,149 @@ bool PixelWarSim::apply_unreliable_unit_slice(const PackedByteArray &bytes) {
 
     MpBinR r{raw.ptr(), static_cast<size_t>(raw.size()), 0, true};
     uint8_t sub = r.pod<uint8_t>();
-    if (!r.ok || sub != USUB_UNIT_SLICE) return false;
+    if (!r.ok || (sub != USUB_UNIT_SLICE && sub != USUB_UNIT_SLICE_V2)) return false;
 
     uint64_t pkt_tick = r.pod<uint64_t>();
-    int32_t yr = r.pod<int32_t>();
-    int32_t mo = r.pod<int32_t>();
-    int32_t dy = r.pod<int32_t>();
-    uint8_t has_meta = r.pod<uint8_t>();
-    uint16_t cnt = r.pod<uint16_t>();
-    if (!r.ok) return false;
+    uint8_t has_meta = 0u;
+    uint16_t cnt = 0u;
+    if (sub == USUB_UNIT_SLICE_V2) {
+        uint16_t eff_tps_x10 = r.pod<uint16_t>();
+        has_meta = r.pod<uint8_t>();
+        cnt = r.pod<uint16_t>();
+        if (!r.ok) return false;
+        net_client_eff_tps = static_cast<float>(eff_tps_x10) * 0.1f;
+    } else {
+        (void)r.pod<int32_t>(); // yr
+        (void)r.pod<int32_t>(); // mo
+        (void)r.pod<int32_t>(); // dy
+        has_meta = r.pod<uint8_t>();
+        cnt = r.pod<uint16_t>();
+        if (!r.ok) return false;
+    }
 
     // Drop stale unreliable slices that predate our latest snapshot or latest applied frame!
     // NOTE: NEVER overwrite authoritative sim_tick / calendar from Ch 2 unreliable packets —
     // Ch 2 can overtake Ch 1 reliable diffs under packet loss and would desync SyncBeacon(tick)!
-    (void)yr; (void)mo; (void)dy;
     if (pkt_tick < net_last_snapshot_tick) return false;
     if (pkt_tick + 24ULL < net_last_applied_unreliable_tick) return false;
     if (pkt_tick > net_last_applied_unreliable_tick) net_last_applied_unreliable_tick = pkt_tick;
 
-    for (uint16_t i = 0; i < cnt && r.ok; ++i) {
-        uint32_t uid32 = r.pod<uint32_t>();
-        uint16_t xq = r.pod<uint16_t>();
-        uint16_t yq = r.pod<uint16_t>();
-        uint16_t txq = r.pod<uint16_t>();
-        uint16_t tyq = r.pod<uint16_t>();
-        uint16_t hpq = r.pod<uint16_t>();
-        uint8_t so = r.pod<uint8_t>();
-        uint8_t fq = r.pod<uint8_t>();
-        uint8_t sf = r.pod<uint8_t>();
-        uint8_t cw = r.pod<uint8_t>();
-        if (!r.ok) break;
-        if (UnitData *up = units.find_ptr(static_cast<uint64_t>(uid32))) {
-            up->x = dequant_coord(xq, grid_w);
-            up->y = dequant_coord(yq, grid_h);
-            up->target_x = dequant_coord(txq, grid_w);
-            up->target_y = dequant_coord(tyq, grid_h);
-            up->hp = dequant_hp(hpq);
-            up->supply = static_cast<float>((so >> 4) & 0x0Fu) / 15.0f;
-            up->org = static_cast<float>(so & 0x0Fu) * (100.0f / 15.0f);
-            up->facing_angle = dequant_angle(fq);
-            up->in_combat = (sf & 1u) != 0;
-            up->encircled = (sf & 2u) != 0;
-            up->combat_state = cw & 0x0Fu;
-            up->weapon_type = (cw >> 4) & 0x0Fu;
+    const uint64_t now_ms = sync_now_msec();
+    if (net_vis_win_start_ms == 0ULL) net_vis_win_start_ms = now_ms;
+    if (now_ms >= net_vis_win_start_ms + 1000ULL) {
+        const double secs = static_cast<double>(now_ms - net_vis_win_start_ms) / 1000.0;
+        const size_t uniq = net_vis_unique_units_cur.size();
+        net_vis_update_hz = (uniq > 0 && secs > 0.05)
+            ? static_cast<float>(static_cast<double>(net_vis_updates_cur) / (static_cast<double>(uniq) * secs))
+            : 0.0f;
+        net_vis_updates_cur = 0;
+        net_vis_unique_units_cur.clear();
+        net_vis_win_start_ms = now_ms;
+    }
+
+    if (sub == USUB_UNIT_SLICE_V2) {
+        for (uint16_t i = 0; i < cnt && r.ok; ++i) {
+            uint32_t uid32 = r.pod<uint32_t>();
+            uint8_t mask = r.pod<uint8_t>();
+            if (!r.ok) break;
+            UnitData *up = units.find_ptr(static_cast<uint64_t>(uid32));
+
+            float new_vx = 0.0f, new_vy = 0.0f;
+            bool has_pos_vel = (mask & 0x01u) != 0u;
+            if (has_pos_vel) {
+                uint16_t xq = r.pod<uint16_t>();
+                uint16_t yq = r.pod<uint16_t>();
+                int16_t vxq = r.pod<int16_t>();
+                int16_t vyq = r.pod<int16_t>();
+                if (!r.ok) break;
+                new_vx = dequant_vel(vxq);
+                new_vy = dequant_vel(vyq);
+                if (up) {
+                    up->x = dequant_coord(xq, grid_w);
+                    up->y = dequant_coord(yq, grid_h);
+                    up->vel_x = new_vx;
+                    up->vel_y = new_vy;
+                }
+            }
+            if (mask & 0x02u) {
+                uint16_t txq = r.pod<uint16_t>();
+                uint16_t tyq = r.pod<uint16_t>();
+                if (!r.ok) break;
+                if (up) {
+                    up->target_x = dequant_coord(txq, grid_w);
+                    up->target_y = dequant_coord(tyq, grid_h);
+                }
+            }
+            if (mask & 0x04u) {
+                uint16_t hpq = r.pod<uint16_t>();
+                uint8_t so = r.pod<uint8_t>();
+                if (!r.ok) break;
+                if (up) {
+                    up->hp = dequant_hp(hpq);
+                    up->supply = static_cast<float>((so >> 4) & 0x0Fu) / 15.0f;
+                    up->org = static_cast<float>(so & 0x0Fu) * (100.0f / 15.0f);
+                }
+            }
+            if (mask & 0x08u) {
+                uint8_t fq = r.pod<uint8_t>();
+                if (!r.ok) break;
+                if (up) {
+                    up->facing_angle = dequant_angle(fq);
+                }
+            }
+            if (mask & 0x10u) {
+                uint8_t sf = r.pod<uint8_t>();
+                uint8_t cw = r.pod<uint8_t>();
+                if (!r.ok) break;
+                if (up) {
+                    up->in_combat = (sf & 1u) != 0;
+                    up->encircled = (sf & 2u) != 0;
+                    up->combat_state = cw & 0x0Fu;
+                    up->weapon_type = (cw >> 4) & 0x0Fu;
+                }
+            }
+            if (up) {
+                const bool in_aoi = (mask & 0x20u) != 0u;
+                feed_unit_vis_net_state(*up, has_pos_vel ? new_vx : up->vel_x, has_pos_vel ? new_vy : up->vel_y, in_aoi);
+                if (in_aoi && has_pos_vel) {
+                    net_vis_updates_cur++;
+                    net_vis_unique_units_cur.insert(up->id);
+                }
+            }
+        }
+    } else {
+        for (uint16_t i = 0; i < cnt && r.ok; ++i) {
+            uint32_t uid32 = r.pod<uint32_t>();
+            uint16_t xq = r.pod<uint16_t>();
+            uint16_t yq = r.pod<uint16_t>();
+            uint16_t txq = r.pod<uint16_t>();
+            uint16_t tyq = r.pod<uint16_t>();
+            uint16_t hpq = r.pod<uint16_t>();
+            uint8_t so = r.pod<uint8_t>();
+            uint8_t fq = r.pod<uint8_t>();
+            uint8_t sf = r.pod<uint8_t>();
+            uint8_t cw = r.pod<uint8_t>();
+            if (!r.ok) break;
+            if (UnitData *up = units.find_ptr(static_cast<uint64_t>(uid32))) {
+                up->x = dequant_coord(xq, grid_w);
+                up->y = dequant_coord(yq, grid_h);
+                up->target_x = dequant_coord(txq, grid_w);
+                up->target_y = dequant_coord(tyq, grid_h);
+                up->hp = dequant_hp(hpq);
+                up->supply = static_cast<float>((so >> 4) & 0x0Fu) / 15.0f;
+                up->org = static_cast<float>(so & 0x0Fu) * (100.0f / 15.0f);
+                up->facing_angle = dequant_angle(fq);
+                up->in_combat = (sf & 1u) != 0;
+                up->encircled = (sf & 2u) != 0;
+                up->combat_state = cw & 0x0Fu;
+                up->weapon_type = (cw >> 4) & 0x0Fu;
+                feed_unit_vis_net_state(*up, 0.0f, 0.0f, true);
+            }
         }
     }
+
+    // Wake C++ tactical renderer immediately on Ch 2 kinematics arrival (eliminates 1-3s sim_tick freeze bug!)
+    render_kinematics_version++;
 
     if (r.ok && has_meta != 0u) {
         uint8_t bcnt = r.pod<uint8_t>();

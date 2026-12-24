@@ -589,10 +589,23 @@ void PixelWarSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("compute_baked_map_checksum", "regions_png_path", "terrain_png_path"), &PixelWarSim::compute_baked_map_checksum);
     ClassDB::bind_method(D_METHOD("get_random_seed"), &PixelWarSim::get_random_seed);
     ClassDB::bind_method(D_METHOD("reset_network_delta_trackers"), &PixelWarSim::reset_network_delta_trackers);
+    ClassDB::bind_method(D_METHOD("set_peer_viewport", "peer_id", "min_x", "min_y", "max_x", "max_y", "zoom"),
+                         &PixelWarSim::set_peer_viewport);
+    ClassDB::bind_method(D_METHOD("clear_peer_sync_state", "peer_id"), &PixelWarSim::clear_peer_sync_state);
+    ClassDB::bind_method(D_METHOD("clear_net_ephemeral_events"), &PixelWarSim::clear_net_ephemeral_events);
     ClassDB::bind_method(D_METHOD("pop_reliable_sync_packets", "force_geo_if_dirty"), &PixelWarSim::pop_reliable_sync_packets, DEFVAL(false));
+    ClassDB::bind_method(D_METHOD("pop_reliable_sync_packets_ex", "force_geo_if_dirty", "allow_cells_drain", "allow_human_fiscal"),
+                         &PixelWarSim::pop_reliable_sync_packets_ex, DEFVAL(false), DEFVAL(true), DEFVAL(true));
     ClassDB::bind_method(D_METHOD("apply_reliable_sync_packet", "bytes"), &PixelWarSim::apply_reliable_sync_packet);
     ClassDB::bind_method(D_METHOD("build_unreliable_unit_slices", "max_slice_bytes"), &PixelWarSim::build_unreliable_unit_slices, DEFVAL(960));
+    ClassDB::bind_method(D_METHOD("build_unreliable_unit_slices_for_peer", "peer_id", "max_slice_bytes", "max_slices", "include_meta"),
+                         &PixelWarSim::build_unreliable_unit_slices_for_peer, DEFVAL(940), DEFVAL(2), DEFVAL(true));
     ClassDB::bind_method(D_METHOD("apply_unreliable_unit_slice", "bytes"), &PixelWarSim::apply_unreliable_unit_slice);
+    ClassDB::bind_method(D_METHOD("predict_local_unit_move", "country_id", "unit_ids", "tx", "ty"),
+                         &PixelWarSim::predict_local_unit_move);
+    ClassDB::bind_method(D_METHOD("set_client_game_speed", "spd"), &PixelWarSim::set_client_game_speed);
+    ClassDB::bind_method(D_METHOD("get_render_unit_positions", "unit_ids"), &PixelWarSim::get_render_unit_positions);
+    ClassDB::bind_method(D_METHOD("get_mp_smoothness_telemetry"), &PixelWarSim::get_mp_smoothness_telemetry);
     ClassDB::bind_method(D_METHOD("compute_subsystem_hashes"), &PixelWarSim::compute_subsystem_hashes);
 }
 
@@ -4471,7 +4484,17 @@ int32_t PixelWarSim::cmd_submit_lasso_order(int32_t country_id, const PackedVect
 int32_t PixelWarSim::cmd_submit_lasso_for_units(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode,
                                                 const PackedInt64Array &unit_ids) {
     // STRICT: Lasso NEVER auto-declares war on touched neutral neighbors!
-    return submit_lasso_internal(country_id, polygon, arrow_mode, false, unit_ids);
+    int32_t res = submit_lasso_internal(country_id, polygon, arrow_mode, false, unit_ids);
+    if (res > 0) {
+        for (int64_t i = 0; i < unit_ids.size(); ++i) {
+            if (unit_ids[i] > 0) {
+                if (UnitData *up = units.find_ptr(static_cast<uint64_t>(unit_ids[i]))) {
+                    if (up->country_id == country_id) up->net_priority_until_tick = sim_tick + 24ULL;
+                }
+            }
+        }
+    }
+    return res;
 }
 
 bool PixelWarSim::sanitize_lasso_polygon(const PackedVector2Array &raw, bool arrow_mode,
@@ -5165,6 +5188,7 @@ bool PixelWarSim::cmd_move_unit(int32_t country_id, int64_t unit_id, float tx, f
     if (!up || up->country_id != country_id ||
         up->garrison_base_id > 0 || up->embarked_ship_id > 0 || up->hp <= 0.0f) return false;
     UnitData &u = *up;
+    u.net_priority_until_tick = sim_tick + 24ULL;
     const float sc = grid_scale_factor();
     const float raw_tx = std::clamp(tx, 1.0f, static_cast<float>(grid_w - 2));
     const float raw_ty = std::clamp(ty, 1.0f, static_cast<float>(grid_h - 2));
@@ -5270,6 +5294,9 @@ int32_t PixelWarSim::cmd_move_units_group(int32_t country_id, const PackedInt64A
     for (int i = 0; i < unit_ids.size(); ++i) {
         if (unit_ids[i] <= 0) continue;
         uint64_t uid = static_cast<uint64_t>(unit_ids[i]);
+        if (UnitData *prio_u = units.find_ptr(uid)) {
+            if (prio_u->country_id == country_id) prio_u->net_priority_until_tick = sim_tick + 24ULL;
+        }
         if (!seen_ids.insert(uid).second) continue;
         UnitData *up = units.find_ptr(uid);
         if (!up || up->country_id != country_id ||
@@ -5812,6 +5839,7 @@ int32_t PixelWarSim::cmd_stop_units(int32_t country_id, const PackedInt64Array &
         UnitData *up = units.find_ptr(static_cast<uint64_t>(unit_ids[i]));
         if (!up || up->country_id != country_id) continue;
         UnitData &u = *up;
+        u.net_priority_until_tick = sim_tick + 24ULL;
         u.target_x = u.x;
         u.target_y = u.y;
         u.group_goal_x = u.x;
@@ -11535,6 +11563,41 @@ Dictionary PixelWarSim::get_perf_breakdown() const {
 void PixelWarSim::step_tick() {
     if (!initialized) return;
     sim_tick++;
+    {
+        using namespace std::chrono;
+        const uint64_t now_ms = static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+        host_last_step_ms = now_ms;
+        if (host_tps_anchor_ms == 0ULL) {
+            host_tps_anchor_ms = now_ms;
+            host_tps_anchor_tick = sim_tick;
+        } else if (now_ms >= host_tps_anchor_ms + 250ULL) {
+            const double dt_s = static_cast<double>(now_ms - host_tps_anchor_ms) / 1000.0;
+            const double inst_tps = static_cast<double>(sim_tick - host_tps_anchor_tick) / std::max(0.05, dt_s);
+            host_effective_tps = static_cast<float>(std::clamp(host_effective_tps * 0.55 + inst_tps * 0.45, 0.0, 180.0));
+            host_tps_anchor_ms = now_ms;
+            host_tps_anchor_tick = sim_tick;
+        }
+    }
+    auto capture_prev_unit_pos = [&]() {
+        for (UnitData &u : units.dense()) {
+            u.prev_tick_x = u.x;
+            u.prev_tick_y = u.y;
+        }
+    };
+    auto update_unit_velocities = [&]() {
+        for (UnitData &u : units.dense()) {
+            const float dx = u.x - u.prev_tick_x;
+            const float dy = u.y - u.prev_tick_y;
+            if (dx * dx + dy * dy <= 64.0f) {
+                u.vel_x = dx;
+                u.vel_y = dy;
+            } else {
+                u.vel_x = 0.0f;
+                u.vel_y = 0.0f;
+            }
+        }
+        render_kinematics_version++;
+    };
     if (!perf_profiling_enabled) {
         // Deterministic 8-Stage Fixed-Tick Pipeline:
         step_calendar();
@@ -11543,8 +11606,10 @@ void PixelWarSim::step_tick() {
         step_nuclear_missiles();
         step_ai_brains();
         step_spawn_release_queue();
+        capture_prev_unit_pos();
         step_maritime_trade_and_naval();
         step_units_and_combat();
+        update_unit_velocities();
         step_lasso_capture();
         step_capitulations();
         step_fallout_and_colonies();
@@ -11578,11 +11643,13 @@ void PixelWarSim::step_tick() {
     PerfAccum::add(perf_acc.sum_ai_brains, perf_acc.max_ai_brains, ms_diff(t2, t3));
 
     step_spawn_release_queue();
+    capture_prev_unit_pos();
     step_maritime_trade_and_naval();
     auto t4 = Clk::now();
     PerfAccum::add(perf_acc.sum_spawn_queue, perf_acc.max_spawn_queue, ms_diff(t3, t4));
 
     step_units_and_combat();
+    update_unit_velocities();
     auto t5 = Clk::now();
     // move_sep is recorded at the end of step_units_and_combat()
 
@@ -16498,6 +16565,9 @@ bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
     initialized = true;
     net_last_snapshot_tick = sim_tick;
     net_last_applied_unreliable_tick = sim_tick;
+    net_chunked_rx.clear();
+    render_unit_vis.clear();
+    render_kinematics_version++;
     recompute_map_checksum();
     reset_network_delta_trackers();
     mark_all_chunks_dirty(true);

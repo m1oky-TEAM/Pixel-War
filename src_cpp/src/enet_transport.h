@@ -4,6 +4,7 @@
 #include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
+#include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/string.hpp>
 
 #include <cstdint>
@@ -33,6 +34,7 @@ static constexpr uint8_t PW_PKT_SNAPSHOT_ACK = 21;      // Ch 0: client -> serve
 static constexpr uint8_t PW_PKT_SNAPSHOT_CORRUPT = 22;  // Internal event emitted to GDScript on CRC32 mismatch
 static constexpr uint8_t PW_PKT_DELTA_UNRELIABLE = 24;  // Ch 2: server -> client sequenced unreliable delta slice
 static constexpr uint8_t PW_PKT_DELTA_ACK = 25;         // Ch 2: client -> server unreliable last-received seq ACK
+static constexpr uint8_t PW_PKT_CLIENT_VIEWPORT = 30;   // Ch 2: client -> server binary Viewport AoI (21B)
 
 struct QueuedNetPacket {
     int peer_id = 0;
@@ -75,6 +77,14 @@ struct PeerLinkState {
     uint32_t last_acked_delta_seq = 0;  // Last batch seq acknowledged by peer (backpressure)
     uint32_t last_rx_delta_seq = 0;     // Client-side: drop stale packets with seq <= last_rx_delta_seq
     uint64_t last_send_ms = 0;
+    // Viewport AoI reported by client on Ch 2 (grid cell coordinates)
+    float aoi_min_x = 0.0f;
+    float aoi_min_y = 0.0f;
+    float aoi_max_x = 0.0f;
+    float aoi_max_y = 0.0f;
+    float aoi_zoom = 1.0f;
+    bool aoi_valid = false;
+    bool aoi_dirty = false;
 };
 
 class PixelWarNet : public Node {
@@ -100,12 +110,22 @@ private:
     PeerLinkState client_link;
     std::deque<QueuedNetPacket> incoming_queue;
 
-    // 1-second rolling bandwidth & wire telemetry
+    // 1-second rolling bandwidth, per-channel & per-frame burst telemetry
     uint64_t bw_window_start_ms = 0;
     uint64_t bw_tx_bytes_cur = 0;
     uint64_t bw_rx_bytes_cur = 0;
+    uint64_t bw_ch_tx_bytes_cur[PW_ENET_CHANNELS] = {0, 0, 0};
+    uint64_t bw_ch_rx_bytes_cur[PW_ENET_CHANNELS] = {0, 0, 0};
     double bw_tx_kbps = 0.0;
     double bw_rx_kbps = 0.0;
+    double bw_ch_tx_kbps[PW_ENET_CHANNELS] = {0.0, 0.0, 0.0};
+    double bw_ch_rx_kbps[PW_ENET_CHANNELS] = {0.0, 0.0, 0.0};
+    uint32_t frame_tx_pkts_cur = 0;
+    uint32_t frame_rx_pkts_cur = 0;
+    uint32_t window_max_tx_pkts_frame = 0;
+    uint32_t window_max_rx_pkts_frame = 0;
+    uint32_t last_max_tx_pkts_frame = 0;
+    uint32_t last_max_rx_pkts_frame = 0;
     uint32_t max_pkt_bytes_sent = 0;
     uint64_t dropped_stale_deltas = 0;
     uint64_t total_tx_packets = 0;
@@ -122,6 +142,7 @@ private:
     void handle_snapshot_ack_rx(int peer_id, const uint8_t *data, size_t len);
     void handle_unreliable_delta_rx(const uint8_t *data, size_t len);
     void handle_delta_ack_rx(int peer_id, const uint8_t *data, size_t len);
+    void handle_viewport_aoi_rx(int peer_id, const uint8_t *data, size_t len);
     void purge_peer_state(int peer_id);
 
 protected:
@@ -162,13 +183,17 @@ public:
     void broadcast_full_snapshot(const PackedByteArray &snapshot_bytes);
     void request_full_snapshot();
 
-    // Channel 2 (UNRELIABLE with seq_id + backpressure): ephemeral unit slices, heartbeat, co-op cursors
+    // Channel 2 (UNRELIABLE with seq_id + backpressure): ephemeral unit slices, viewport AoI, co-op cursors
     void set_peer_delta_ready(int peer_id, bool ready);
     bool is_peer_delta_ready(int peer_id) const;
     bool can_send_delta_to_peer(int peer_id) const;
+    PackedInt32Array get_delta_ready_peers() const;
     int begin_unreliable_delta_batch();
     bool send_unreliable_delta_slice_to_peer(int peer_id, int seq_id, const PackedByteArray &slice_bytes);
+    bool send_unreliable_delta_slices_to_peer(int peer_id, const Array &slices);
     void broadcast_unreliable_delta_slices(const Array &slices);
+    void send_viewport_aoi_to_server(float min_x, float min_y, float max_x, float max_y, float zoom);
+    Array pop_updated_peer_viewports();
     void send_unreliable_to_server(int pkt_type, const PackedByteArray &payload);
     void broadcast_unreliable(int pkt_type, const PackedByteArray &payload, int exclude_peer_id = -1);
     void send_unreliable_to_peer(int peer_id, int pkt_type, const PackedByteArray &payload);

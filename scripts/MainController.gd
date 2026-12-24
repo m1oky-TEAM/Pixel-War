@@ -2,6 +2,8 @@ extends Node
 ## Main scene orchestrator wiring WorldMapController, screen-space CityOverlay (behind HUD),
 ## MainMenuLobby, CustomMapEditorUI, TacticalHUD, CountryActionDialog, and CountryPassportDialog.
 
+const EconomyTradeDialogScript := preload("res://scripts/ui/EconomyTradeDialog.gd")
+
 var map_ctrl: WorldMapController
 var city_overlay: CityOverlay
 var menu_lobby: MainMenuLobby
@@ -14,7 +16,7 @@ var un_charter_dlg: UNCharterDialog
 var military_base_dlg: MilitaryBaseDialog
 var peace_treaty_dlg: PeaceTreatyDialog
 var territory_deal_dlg: TerritoryDealDialog
-var economy_trade_dlg: EconomyTradeDialog
+var economy_trade_dlg: Control
 
 # Clean Digital HQ sync/loading overlay for MP READY_BARRIER & RECONNECTING
 var _sync_overlay: PanelContainer
@@ -98,7 +100,7 @@ func _ready() -> void:
 	territory_deal_dlg.name = "TerritoryDealDialog"
 	ui_layer.add_child(territory_deal_dlg)
 
-	economy_trade_dlg = EconomyTradeDialog.new()
+	economy_trade_dlg = EconomyTradeDialogScript.new()
 	economy_trade_dlg.name = "EconomyTradeDialog"
 	ui_layer.add_child(economy_trade_dlg)
 
