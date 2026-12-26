@@ -570,7 +570,7 @@ func _build_ui() -> void:
 	_actions_box.add_child(_btn_peace)
 
 	_btn_territory_deal = Button.new()
-	_btn_territory_deal.text = "Обмен землями (Территориальная сделка)"
+	_btn_territory_deal.text = "Передать / Запросить земли (Лассо)"
 	_btn_territory_deal.icon = IconLibrary.get_icon("deal")
 	_btn_territory_deal.custom_minimum_size = Vector2(0, 35)
 	DesignTokens.style_button(_btn_territory_deal, "steel", 10, 5)

@@ -482,6 +482,8 @@ void PixelWarSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_peace_conference_preview", "winner_id", "loser_id"), &PixelWarSim::get_peace_conference_preview);
     ClassDB::bind_method(D_METHOD("cmd_sign_peace_treaty", "actor_id", "target_id", "treaty_type"), &PixelWarSim::cmd_sign_peace_treaty);
     ClassDB::bind_method(D_METHOD("get_territory_deal_assets", "country_id", "partner_id"), &PixelWarSim::get_territory_deal_assets);
+    ClassDB::bind_method(D_METHOD("preview_deal_lasso_polygon", "proposer_cid", "partner_cid", "polygon", "mode"),
+                         &PixelWarSim::preview_deal_lasso_polygon);
     ClassDB::bind_method(D_METHOD("evaluate_territory_deal", "deal"), &PixelWarSim::evaluate_territory_deal);
     ClassDB::bind_method(D_METHOD("cmd_execute_territory_deal", "deal", "force_accept"), &PixelWarSim::cmd_execute_territory_deal, DEFVAL(false));
     ClassDB::bind_method(D_METHOD("get_un_and_charters_info", "country_id"), &PixelWarSim::get_un_and_charters_info);
@@ -8274,10 +8276,16 @@ bool PixelWarSim::is_border_cell_adjacent_to(uint32_t idx, int32_t country_id) c
     int y = static_cast<int>(idx / grid_w);
     auto matches = [&](int nx, int ny) {
         if (nx < 0 || nx >= grid_w || ny < 0 || ny >= grid_h) return false;
-        int32_t o = cell_owner[static_cast<size_t>(ny) * grid_w + nx];
+        size_t nidx = static_cast<size_t>(ny) * static_cast<size_t>(grid_w) + static_cast<size_t>(nx);
+        if (cell_terrain[nidx] == 0) return false;
+        int32_t o = cell_owner[nidx];
         return o == country_id || are_allies(country_id, o) || has_military_access(country_id, o);
     };
-    return matches(x - 1, y) || matches(x + 1, y) || matches(x, y - 1) || matches(x, y + 1);
+    if (matches(x - 1, y) || matches(x + 1, y) || matches(x, y - 1) || matches(x, y + 1)) {
+        return true;
+    }
+    // 8-connected diagonal land contact prevents troops from stalling on 1px diagonal peninsulas, mountain passes & coastlines!
+    return matches(x - 1, y - 1) || matches(x + 1, y - 1) || matches(x - 1, y + 1) || matches(x + 1, y + 1);
 }
 
 void PixelWarSim::recompute_supply_encirclements() {
@@ -10723,9 +10731,14 @@ void PixelWarSim::step_units_and_combat() {
                 u.no_progress_ticks = 0;
 
                 if (lpr.unreachable_clamped) {
+                    const int32_t ggx = std::clamp(static_cast<int32_t>(std::round(u.group_goal_x)), 0, grid_w - 1);
+                    const int32_t ggy = std::clamp(static_cast<int32_t>(std::round(u.group_goal_y)), 0, grid_h - 1);
+                    const uint16_t gg_own = cell_owner[static_cast<size_t>(ggy) * static_cast<size_t>(grid_w) + static_cast<size_t>(ggx)];
+                    const bool pushing_enemy_land = (u.lasso_order_id > 0) ||
+                        (gg_own > 0 && gg_own != static_cast<uint16_t>(u.country_id) && are_at_war(u.country_id, static_cast<int32_t>(gg_own)));
                     u.target_x = lpr.resolved_goal.x;
                     u.target_y = lpr.resolved_goal.y;
-                    if (std::hypot(u.target_x - u.x, u.target_y - u.y) <= 2.2f * sc) {
+                    if (!pushing_enemy_land && std::hypot(u.target_x - u.x, u.target_y - u.y) <= 2.2f * sc) {
                         u.target_x = u.x;
                         u.target_y = u.y;
                         u.path_waypoints.clear();
@@ -11261,7 +11274,19 @@ void PixelWarSim::step_units_and_combat() {
                     if ((u.no_progress_ticks >= 6 || u.stuck_ticks >= 3) && u.reroute_cooldown == 0) {
                         u.needs_repath = true;
                     } else if (u.no_progress_ticks >= 42 && on_final_leg && new_wp_dist <= 4.5f * sc) {
-                        if ((has_near_enemy || has_coop_ally) && !u.hold_position && u.lasso_order_id == 0) {
+                        const int32_t ggx_s = std::clamp(static_cast<int32_t>(std::round(u.group_goal_x)), 0, grid_w - 1);
+                        const int32_t ggy_s = std::clamp(static_cast<int32_t>(std::round(u.group_goal_y)), 0, grid_h - 1);
+                        const uint16_t gg_own_s = cell_owner[static_cast<size_t>(ggy_s) * static_cast<size_t>(grid_w) + static_cast<size_t>(ggx_s)];
+                        const bool advancing_enemy_land = (u.lasso_order_id > 0) ||
+                            (gg_own_s > 0 && gg_own_s != static_cast<uint16_t>(u.country_id) &&
+                             are_at_war(u.country_id, static_cast<int32_t>(gg_own_s)));
+                        if (advancing_enemy_land) {
+                            // Actively capturing a slow mountain/urban/coastal enemy tile ahead -> NEVER drop order or go IDLE!
+                            u.no_progress_ticks = 0;
+                            u.stuck_ticks = 0;
+                            u.needs_repath = true;
+                            u.reroute_cooldown = 12;
+                        } else if ((has_near_enemy || has_coop_ally) && !u.hold_position && u.lasso_order_id == 0) {
                             // Enemy is still active nearby -> flip flanking wing instead of falling asleep in IDLE!
                             u.flank_side = static_cast<int8_t>(u.flank_side == 0 ? 1 : -u.flank_side);
                             u.no_progress_ticks = 0;
@@ -11369,7 +11394,6 @@ void PixelWarSim::step_lasso_capture() {
     const float cas_air_r2 = (22.0f * sc) * (22.0f * sc);
     const float city_r2 = (5.0f * sc) * (5.0f * sc);
     const float garrison_r2 = (7.5f * sc) * (7.5f * sc);
-    const float beach_r2 = (8.0f * sc) * (8.0f * sc);
 
     auto flip_border_cell = [&](uint32_t idx, int32_t capturer_cid, uint16_t old_owner, float fx, float fy) {
         // Allied liberation rule: if capturing a cell whose core_owner is a living ally (or expeditionary host!),
@@ -11726,25 +11750,40 @@ void PixelWarSim::step_lasso_capture() {
         order.target_cy = static_cast<float>(rem_cy_sum / static_cast<double>(order.target_cells.size()));
 
         if (scratch_lasso_frontier.empty() && !scratch_lasso_attackers.empty()) {
-            for (uint32_t idx : order.target_cells) {
+            // Bridge isolated pockets/1px seams within full ground capture radius (nearest-first, up to 32 cells!)
+            struct BridgeCand { uint32_t idx; float d2; };
+            std::vector<BridgeCand> bridges;
+            const size_t b_stride = std::max<size_t>(1, order.target_cells.size() / 512);
+            for (size_t bi = 0; bi < order.target_cells.size(); bi += b_stride) {
+                uint32_t idx = order.target_cells[bi];
                 float cx = static_cast<float>(idx % static_cast<uint32_t>(grid_w));
                 float cy = static_cast<float>(idx / static_cast<uint32_t>(grid_w));
+                float min_d2 = land_atk_r2 + 1.0f;
                 for (uint32_t uidx : scratch_lasso_attackers) {
                     const UnitData &u = uvec[uidx];
                     if (u.domain != 0) continue;
                     float dx = u.x - cx;
                     float dy = u.y - cy;
-                    if (dx * dx + dy * dy <= beach_r2) {
-                        scratch_lasso_frontier.push_back(idx);
-                        break;
-                    }
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 < min_d2) min_d2 = d2;
                 }
-                if (scratch_lasso_frontier.size() >= 8) break;
+                if (min_d2 <= land_atk_r2) {
+                    bridges.push_back({idx, min_d2});
+                }
+            }
+            if (!bridges.empty()) {
+                std::sort(bridges.begin(), bridges.end(), [](const BridgeCand &a, const BridgeCand &b) {
+                    return a.d2 < b.d2;
+                });
+                const size_t take_b = std::min<size_t>(bridges.size(), 32);
+                for (size_t k = 0; k < take_b; ++k) {
+                    scratch_lasso_frontier.push_back(bridges[k].idx);
+                }
             }
         }
 
         if (sim_tick % 6 == 0 && !scratch_lasso_attackers.empty()) {
-            // Build compact ordered sector anchors from reachable frontier (or frontmost leading edge if deep-drawn!)
+            // Build compact ordered sector anchors from reachable frontier (or full remaining target cells without NW bias!)
             struct SectorPt { float x; float y; float lat; };
             SectorPt anchors[64];
             size_t anchor_n = 0;
@@ -11758,7 +11797,7 @@ void PixelWarSim::step_lasso_capture() {
             const float lat_y = adv_dx;
 
             const auto &src_pts = !scratch_lasso_frontier.empty() ? scratch_lasso_frontier : order.target_cells;
-            const size_t src_cap = !scratch_lasso_frontier.empty() ? src_pts.size() : std::min<size_t>(src_pts.size(), 96);
+            const size_t src_cap = src_pts.size();
             const size_t f_stride = std::max<size_t>(1, src_cap / 64);
             for (size_t fi = 0; fi < src_cap && anchor_n < 64; fi += f_stride) {
                 uint32_t fidx = src_pts[fi];
@@ -11889,32 +11928,49 @@ void PixelWarSim::step_lasso_capture() {
                 if (u.domain == 0 && !is_land_cell_steppable_ex(cid, u.cached_nav_class,
                                                                 static_cast<int32_t>(std::round(goal_x)),
                                                                 static_cast<int32_t>(std::round(goal_y)), 0)) {
-                    // Walk back along ray from frontier anchor toward unit to find exact steppable border contact
-                    float rdx = u.x - raw_fx;
-                    float rdy = u.y - raw_fy;
-                    float rlen = std::hypot(rdx, rdy);
-                    if (rlen > 1.0f) {
-                        rdx /= rlen; rdy /= rlen;
-                        float step_r = std::max(2.0f, 1.5f * sc);
-                        for (float rd = step_r; rd <= std::min(rlen, 28.0f * sc); rd += step_r) {
-                            int32_t rx = std::clamp(static_cast<int32_t>(std::round(raw_fx + rdx * rd)), 1, grid_w - 2);
-                            int32_t ry = std::clamp(static_cast<int32_t>(std::round(raw_fy + rdy * rd)), 1, grid_h - 2);
-                            if (is_land_cell_steppable_ex(cid, u.cached_nav_class, rx, ry, 0)) {
-                                goal_x = static_cast<float>(rx);
-                                goal_y = static_cast<float>(ry);
-                                break;
+                    bool snapped = false;
+                    // First try nearest steppable border tile directly around the frontier anchor (stays inside capture range!)
+                    Vector2 near_f = find_nearest_allowed_land_cell(cid, raw_fx, raw_fy, 18.0f * sc);
+                    if (near_f.x >= 0.0f &&
+                        is_land_cell_steppable_ex(cid, u.cached_nav_class,
+                                                  static_cast<int32_t>(std::round(near_f.x)),
+                                                  static_cast<int32_t>(std::round(near_f.y)), 0)) {
+                        goal_x = near_f.x;
+                        goal_y = near_f.y;
+                        snapped = true;
+                    }
+                    if (!snapped) {
+                        // Fallback: walk back along ray from frontier anchor toward unit to find exact steppable border contact
+                        float rdx = u.x - raw_fx;
+                        float rdy = u.y - raw_fy;
+                        float rlen = std::hypot(rdx, rdy);
+                        if (rlen > 1.0f) {
+                            rdx /= rlen; rdy /= rlen;
+                            float step_r = std::max(2.0f, 1.5f * sc);
+                            for (float rd = step_r; rd <= std::min(rlen, 28.0f * sc); rd += step_r) {
+                                int32_t rx = std::clamp(static_cast<int32_t>(std::round(raw_fx + rdx * rd)), 1, grid_w - 2);
+                                int32_t ry = std::clamp(static_cast<int32_t>(std::round(raw_fy + rdy * rd)), 1, grid_h - 2);
+                                if (is_land_cell_steppable_ex(cid, u.cached_nav_class, rx, ry, 0)) {
+                                    goal_x = static_cast<float>(rx);
+                                    goal_y = static_cast<float>(ry);
+                                    break;
+                                }
                             }
                         }
                     }
                 }
 
                 const float d_prev = std::hypot(goal_x - u.target_x, goal_y - u.target_y);
-                if (d_prev > 2.2f * sc || u.path_waypoints.empty() || u.no_progress_ticks >= 6) {
-                    const float d_move = std::hypot(goal_x - u.x, goal_y - u.y);
+                const float d_move = std::hypot(goal_x - u.x, goal_y - u.y);
+                const bool asleep_away = (u.combat_state == static_cast<uint8_t>(UnitCombatState::IDLE) && d_move > 1.2f * sc);
+                if (d_prev > 2.2f * sc || u.path_waypoints.empty() || u.no_progress_ticks >= 6 || asleep_away) {
                     const bool direct_ok = (u.domain != 0) ||
                         ((d_move <= 44.0f * sc) && has_clear_land_los(cid, u.cached_nav_class, u.x, u.y, goal_x, goal_y, false, 0));
                     assign_unit_nav_path(u, direct_ok ? std::vector<Vector2>{Vector2(goal_x, goal_y)} : std::vector<Vector2>{},
                                          goal_x, goal_y, raw_fx, raw_fy);
+                    if (d_move > 0.75f * sc && !u.in_combat) {
+                        u.combat_state = static_cast<uint8_t>(UnitCombatState::MOVING);
+                    }
                     if (u.domain == 0 && !direct_ok) {
                         u.needs_repath = true;
                         u.reroute_cooldown = 0;
@@ -11942,11 +11998,44 @@ void PixelWarSim::step_lasso_capture() {
         const bool has_nav = (!nav_full_rebuild && nav_w > 0 && nav_h > 0 && nav_stride > 0);
 
         for (uint32_t uidx : scratch_free_war_dense) {
-            const UnitData &u = uvec[uidx];
+            UnitData &u = uvec[uidx];
             // Expeditionary units liberate enemy-occupied land directly in the name of their defended ally (host_id)!
             const int32_t cid = (u.expeditionary_host_id > 0) ? u.expeditionary_host_id : u.country_id;
             const int ux = std::clamp(static_cast<int>(u.x), 0, grid_w - 1);
             const int uy = std::clamp(static_cast<int>(u.y), 0, grid_h - 1);
+
+            // Continuous Deep-Advance for RMB / Group-Move orders targeting undefended enemy territory:
+            // When a player clicks deep inside enemy land, cmd_move_unit initially clamps target_x/y to the border
+            // while storing the true destination in group_goal_x/y. As border pixels flip, smoothly advance target_x/y
+            // deeper toward group_goal_x/y so divisions NEVER stall at the old border with zero enemies ahead!
+            if (u.domain == 0 && u.lasso_order_id == 0 && u.heading_to_base_id == 0 && !u.hold_position &&
+                u.group_goal_x > 0.5f && u.group_goal_y > 0.5f && ((sim_tick + u.id) % 8ULL == 0ULL)) {
+                const float gg_dist = std::hypot(u.group_goal_x - u.x, u.group_goal_y - u.y);
+                const float tgt_dist = std::hypot(u.target_x - u.x, u.target_y - u.y);
+                if (gg_dist > 3.0f * sc && (tgt_dist <= 4.5f * sc || u.combat_state == static_cast<uint8_t>(UnitCombatState::IDLE))) {
+                    const int ggx = std::clamp(static_cast<int>(std::round(u.group_goal_x)), 0, grid_w - 1);
+                    const int ggy = std::clamp(static_cast<int>(std::round(u.group_goal_y)), 0, grid_h - 1);
+                    const uint16_t gg_own = cell_owner[static_cast<size_t>(ggy) * static_cast<size_t>(grid_w) + static_cast<size_t>(ggx)];
+                    const bool gg_is_enemy = (gg_own > 0 && gg_own != static_cast<uint16_t>(cid) && are_at_war(cid, static_cast<int32_t>(gg_own)));
+                    const bool gg_now_ours = (gg_own == static_cast<uint16_t>(cid));
+                    if (gg_is_enemy || gg_now_ours) {
+                        Vector2 next_dest = clamp_move_to_allowed_border(cid, u.x, u.y, u.group_goal_x, u.group_goal_y, nullptr);
+                        const float next_to_gg = std::hypot(next_dest.x - u.group_goal_x, next_dest.y - u.group_goal_y);
+                        if (std::hypot(next_dest.x - u.x, next_dest.y - u.y) > 1.0f * sc &&
+                            next_to_gg + 0.5f < gg_dist) {
+                            const bool los_ok = (std::hypot(next_dest.x - u.x, next_dest.y - u.y) <= 44.0f * sc) &&
+                                has_clear_land_los(cid, u.cached_nav_class, u.x, u.y, next_dest.x, next_dest.y, false, 0);
+                            assign_unit_nav_path(u, los_ok ? std::vector<Vector2>{next_dest} : std::vector<Vector2>{},
+                                                 next_dest.x, next_dest.y, u.group_goal_x, u.group_goal_y);
+                            if (!los_ok) {
+                                u.needs_repath = true;
+                                u.reroute_cooldown = 0;
+                            }
+                            if (!u.in_combat) u.combat_state = static_cast<uint8_t>(UnitCombatState::MOVING);
+                        }
+                    }
+                }
+            }
 
             if (has_nav) {
                 const int nx0 = std::clamp((ux - rad_i) / nav_stride, 0, nav_w - 1);
@@ -11991,7 +12080,7 @@ void PixelWarSim::step_lasso_capture() {
                     const uint32_t idx = static_cast<uint32_t>(row_off + static_cast<size_t>(nx));
                     const uint16_t own = cell_owner[idx];
                     if (own > 0 && own != static_cast<uint16_t>(cid) &&
-                        are_at_war(cid, own) && (d2i <= 5 || is_border_cell_adjacent_to(idx, cid))) {
+                        are_at_war(cid, own) && (d2i <= 9 || is_border_cell_adjacent_to(idx, cid))) {
                         cands[cand_n++] = {idx, d2i};
                         if (cand_n >= 64) break;
                     }
@@ -14186,10 +14275,13 @@ Dictionary PixelWarSim::cmd_sign_peace_treaty(int32_t actor_id, int32_t target_i
     }
 
     relocate_stranded_units_after_border_change(actor_id, target_id);
+    rebuild_region_cell_counts();
     recompute_country_aggregates();
     rebuild_country_neighbors();
     recompute_supply_encirclements();
     mark_all_chunks_dirty(true);
+    rebuild_nav_grid_full();
+    regions_version++;
     palette_dirty = true;
 
     push_event("peace", msg, a.cap_x, a.cap_y, actor_id, target_id);
@@ -14259,6 +14351,130 @@ Dictionary PixelWarSim::get_territory_deal_assets(int32_t country_id, int32_t pa
     out["relations"] = std::round(get_relations_internal(country_id, partner_id));
     out["proposer"] = collect_side(a, b);
     out["partner"] = collect_side(b, a);
+    return out;
+}
+
+Dictionary PixelWarSim::preview_deal_lasso_polygon(int32_t proposer_cid, int32_t partner_cid,
+                                                   const PackedVector2Array &polygon, const String &mode) const {
+    Dictionary out;
+    out["valid"] = false;
+    out["give_cells"] = 0;
+    out["take_cells"] = 0;
+    out["give_has_capital"] = false;
+    out["take_has_capital"] = false;
+    out["give_region_ids"] = PackedInt32Array();
+    out["take_region_ids"] = PackedInt32Array();
+    out["give_summary"] = String();
+    out["take_summary"] = String();
+    if (!initialized || polygon.size() < 3 || proposer_cid <= 0 || partner_cid <= 0 || proposer_cid == partner_cid) {
+        return out;
+    }
+
+    std::vector<float> vx, vy;
+    vx.reserve(static_cast<size_t>(polygon.size()));
+    vy.reserve(static_cast<size_t>(polygon.size()));
+    float minx = 1e9f, maxx = -1e9f, miny = 1e9f, maxy = -1e9f;
+    for (int i = 0; i < polygon.size(); ++i) {
+        float px = std::clamp(polygon[i].x, 0.0f, static_cast<float>(grid_w - 1));
+        float py = std::clamp(polygon[i].y, 0.0f, static_cast<float>(grid_h - 1));
+        vx.push_back(px);
+        vy.push_back(py);
+        minx = std::min(minx, px); maxx = std::max(maxx, px);
+        miny = std::min(miny, py); maxy = std::max(maxy, py);
+    }
+    if (vx.size() < 3) return out;
+
+    const std::string mstr = mode.utf8().get_data();
+    const bool want_give = (mstr == "give" || mstr == "auto" || mstr == "both");
+    const bool want_take = (mstr == "take" || mstr == "auto" || mstr == "both");
+
+    const int x0 = std::clamp(static_cast<int>(std::floor(minx)), 0, grid_w - 1);
+    const int x1 = std::clamp(static_cast<int>(std::ceil(maxx)), 0, grid_w - 1);
+    const int y0 = std::clamp(static_cast<int>(std::floor(miny)), 0, grid_h - 1);
+    const int y1 = std::clamp(static_cast<int>(std::ceil(maxy)), 0, grid_h - 1);
+
+    int32_t give_cells = 0;
+    int32_t take_cells = 0;
+    std::unordered_map<int32_t, int32_t> give_reg_hits;
+    std::unordered_map<int32_t, int32_t> take_reg_hits;
+    const uint16_t u_prop = static_cast<uint16_t>(proposer_cid);
+    const uint16_t u_part = static_cast<uint16_t>(partner_cid);
+
+    for (int y = y0; y <= y1; ++y) {
+        const size_t row_off = static_cast<size_t>(y) * static_cast<size_t>(grid_w);
+        const float fy = static_cast<float>(y) + 0.5f;
+        for (int x = x0; x <= x1; ++x) {
+            const size_t idx = row_off + static_cast<size_t>(x);
+            const uint16_t own = cell_owner[idx];
+            if (own == 0) continue;
+            if ((own == u_prop && want_give) || (own == u_part && want_take)) {
+                if (point_in_polygon(static_cast<float>(x) + 0.5f, fy, vx, vy)) {
+                    int32_t rid = static_cast<int32_t>(cell_region[idx]);
+                    if (own == u_prop) {
+                        give_cells++;
+                        if (rid > 0) give_reg_hits[rid]++;
+                    } else {
+                        take_cells++;
+                        if (rid > 0) take_reg_hits[rid]++;
+                    }
+                }
+            }
+        }
+    }
+
+    auto build_side = [&](int32_t owner_cid, int32_t cells_cnt,
+                          const std::unordered_map<int32_t, int32_t> &hits,
+                          PackedInt32Array &out_rids, bool &out_has_cap) -> String {
+        out_has_cap = false;
+        if (cells_cnt <= 0) return String();
+        std::vector<const RegionData *> matched;
+        for (const auto &rkv : regions) {
+            const RegionData &r = rkv.second;
+            if (r.owner_id != owner_cid) continue;
+            bool center_in = point_in_polygon(r.cx, r.cy, vx, vy);
+            auto hit_it = hits.find(r.id);
+            bool hit_in = (hit_it != hits.end() && hit_it->second >= 6);
+            if (center_in || hit_in) {
+                matched.push_back(&r);
+                if (r.is_capital && center_in) out_has_cap = true;
+            }
+        }
+        std::sort(matched.begin(), matched.end(), [](const RegionData *a, const RegionData *b) {
+            return a->population > b->population;
+        });
+        for (const RegionData *rp : matched) {
+            out_rids.append(rp->id);
+        }
+        std::string sum;
+        if (!matched.empty()) {
+            sum = std::to_string(matched.size()) + " обл. (";
+            const size_t show_n = std::min<size_t>(matched.size(), 3);
+            for (size_t i = 0; i < show_n; ++i) {
+                if (i > 0) sum += ", ";
+                sum += matched[i]->city_name.empty() ? matched[i]->name : matched[i]->city_name;
+            }
+            if (matched.size() > show_n) sum += " +" + std::to_string(matched.size() - show_n);
+            sum += ") | " + std::to_string(cells_cnt) + " кл.";
+        } else {
+            sum = "Участок на карте | " + std::to_string(cells_cnt) + " кл.";
+        }
+        return String::utf8(sum.c_str());
+    };
+
+    PackedInt32Array g_rids, t_rids;
+    bool g_cap = false, t_cap = false;
+    String g_sum = build_side(proposer_cid, give_cells, give_reg_hits, g_rids, g_cap);
+    String t_sum = build_side(partner_cid, take_cells, take_reg_hits, t_rids, t_cap);
+
+    out["valid"] = (give_cells > 0 || take_cells > 0);
+    out["give_cells"] = give_cells;
+    out["take_cells"] = take_cells;
+    out["give_has_capital"] = g_cap;
+    out["take_has_capital"] = t_cap;
+    out["give_region_ids"] = g_rids;
+    out["take_region_ids"] = t_rids;
+    out["give_summary"] = g_sum;
+    out["take_summary"] = t_sum;
     return out;
 }
 
@@ -14435,18 +14651,22 @@ Dictionary PixelWarSim::evaluate_territory_deal(const Dictionary &deal) const {
     double required_offer = request_val * rel_mult;
 
     bool accepted = false;
+    const bool target_is_human = !b.is_ai;
     std::string summary;
     if (offer_val < 1.0 && request_val < 1.0) {
-        summary = "Выберите территории на карте, сумму, технику или технологии для обмена.";
-    } else if (take_has_cap) {
-        summary = b.name + " категорически откажется передавать свою столицу мирным путём.";
+        summary = "Обведите лассо территории на карте (Отдать / Взять) либо укажите деньги, технику или технологии.";
     } else if (take_cells > 0 && static_cast<uint32_t>(take_cells) >= b.current_cells) {
-        summary = b.name + " не согласится отдать всю свою территорию целиком.";
+        summary = b.name + " не может отдать 100% своей территории целиком — оставьте хотя бы один регион.";
     } else if (give_cells > 0 && static_cast<uint32_t>(give_cells) >= a.current_cells) {
-        summary = "Нельзя отдать всю собственную территорию.";
+        summary = "Нельзя отдать 100% собственной территории целиком — оставьте хотя бы один регион.";
+    } else if (target_is_human) {
+        accepted = true;
+        summary = "Игрок за " + b.name + " получит ваш запрос с подсвеченной зоной на карте и сам решит: принять или отклонить.";
+    } else if (take_has_cap) {
+        summary = b.name + " (ИИ) откажется передавать свою столицу мирным путём — обведите области без столицы или используйте ультиматум.";
     } else if (request_val < 1.0 && offer_val >= 1.0) {
         accepted = true;
-        summary = b.name + " с готовностью примет безвозмездную передачу.";
+        summary = b.name + " с готовностью примет безвозмездную передачу территорий и ресурсов.";
     } else if (offer_val >= required_offer * 0.96) {
         accepted = true;
         summary = (offer_val >= required_offer * 1.15)
@@ -14454,7 +14674,7 @@ Dictionary PixelWarSim::evaluate_territory_deal(const Dictionary &deal) const {
             : (b.name + " считает условия равноценными и готова подписать сделку.");
     } else {
         double deficit = std::round(required_offer - offer_val);
-        summary = b.name + " откажется: не хватает ценности предложения (дефицит ~" + std::to_string(static_cast<int>(deficit)) + ").";
+        summary = b.name + " (ИИ) откажется: не хватает ценности предложения (дефицит ~" + std::to_string(static_cast<int>(deficit)) + ").";
     }
 
     double bal_pct = 50.0;
@@ -14462,8 +14682,10 @@ Dictionary PixelWarSim::evaluate_territory_deal(const Dictionary &deal) const {
         bal_pct = std::clamp(100.0 * offer_val / (offer_val + required_offer), 0.0, 100.0);
     }
 
-    out["valid"] = (offer_val >= 1.0 || request_val >= 1.0) && !take_has_cap &&
-                   !(give_cells > 0 && static_cast<uint32_t>(give_cells) >= a.current_cells);
+    const bool full_annex_blocked = (take_cells > 0 && static_cast<uint32_t>(take_cells) >= b.current_cells) ||
+                                    (give_cells > 0 && static_cast<uint32_t>(give_cells) >= a.current_cells);
+    out["valid"] = (offer_val >= 1.0 || request_val >= 1.0) && !full_annex_blocked && (target_is_human || !take_has_cap);
+    out["target_is_human"] = target_is_human;
     out["accepted"] = accepted;
     out["offer_value"] = std::round(offer_val);
     out["request_value"] = std::round(request_val);
@@ -14533,14 +14755,17 @@ Dictionary PixelWarSim::cmd_execute_territory_deal(const Dictionary &deal, bool 
             }
         }
         if (!reg_set.empty()) {
+            for (int32_t rid : reg_set) net_dirty_regions.insert(rid);
             for (size_t idx = 0; idx < cell_owner.size(); ++idx) {
                 if (cell_owner[idx] == static_cast<uint16_t>(from_cid) && reg_set.count(static_cast<int32_t>(cell_region[idx]))) {
                     cell_owner[idx] = static_cast<uint16_t>(to_cid);
+                    clear_cell_capture(static_cast<uint32_t>(idx));
                     mark_cell_dirty(static_cast<uint32_t>(idx), false);
                 }
             }
         }
         auto polys = extract_polygons(poly_arr);
+        std::unordered_map<int32_t, int32_t> flipped_by_reg;
         for (const auto &poly : polys) {
             const auto &vx = poly.first;
             const auto &vy = poly.second;
@@ -14559,20 +14784,28 @@ Dictionary PixelWarSim::cmd_execute_territory_deal(const Dictionary &deal, bool 
                     if (cell_owner[idx] != static_cast<uint16_t>(from_cid)) continue;
                     if (point_in_polygon(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f, vx, vy)) {
                         cell_owner[idx] = static_cast<uint16_t>(to_cid);
+                        clear_cell_capture(idx);
                         mark_cell_dirty(idx, false);
+                        int32_t crid = static_cast<int32_t>(cell_region[idx]);
+                        if (crid > 0) flipped_by_reg[crid]++;
                     }
                 }
             }
-            // Align region centers that fell inside the transferred polygon
+            // Align region ownership when city center OR majority (>= 55%) of region cells transferred!
             for (auto &rkv : regions) {
                 RegionData &reg = rkv.second;
                 if (reg.owner_id != from_cid) continue;
                 int rx = std::clamp(static_cast<int>(reg.cx), 0, grid_w - 1);
                 int ry = std::clamp(static_cast<int>(reg.cy), 0, grid_h - 1);
-                if (cell_owner[static_cast<size_t>(ry) * grid_w + rx] == static_cast<uint16_t>(to_cid)) {
+                bool center_flipped = (cell_owner[static_cast<size_t>(ry) * static_cast<size_t>(grid_w) + static_cast<size_t>(rx)] == static_cast<uint16_t>(to_cid));
+                auto fit = flipped_by_reg.find(reg.id);
+                bool majority_flipped = (fit != flipped_by_reg.end() && reg.cell_count > 0 &&
+                                         fit->second * 100 >= static_cast<int32_t>(reg.cell_count) * 55);
+                if (center_flipped || majority_flipped) {
                     reg.owner_id = to_cid;
                     reg.core_owner_id = to_cid;
                     reg.is_capital = false;
+                    net_dirty_regions.insert(reg.id);
                 }
             }
         }
@@ -14606,10 +14839,18 @@ Dictionary PixelWarSim::cmd_execute_territory_deal(const Dictionary &deal, bool 
                     u.garrison_base_id = 0;
                     u.heading_to_base_id = 0;
                     u.in_combat = false;
-                    u.x = recv.cap_x;
-                    u.y = recv.cap_y;
-                    u.target_x = recv.cap_x;
-                    u.target_y = recv.cap_y;
+                    if (u.domain == 2) {
+                        Vector2 wp = find_country_naval_water_spawn(to_cid, recv.cap_x, recv.cap_y);
+                        u.x = wp.x;
+                        u.y = wp.y;
+                        u.target_x = wp.x;
+                        u.target_y = wp.y;
+                    } else {
+                        u.x = recv.cap_x;
+                        u.y = recv.cap_y;
+                        u.target_x = recv.cap_x;
+                        u.target_y = recv.cap_y;
+                    }
                     u.path_waypoints.clear();
                     need--;
                 }
@@ -14638,10 +14879,13 @@ Dictionary PixelWarSim::cmd_execute_territory_deal(const Dictionary &deal, bool 
     a.starting_cells = std::max<uint32_t>(1u, a.current_cells);
     b.starting_cells = std::max<uint32_t>(1u, b.current_cells);
     relocate_stranded_units_after_border_change(proposer_id, target_id);
+    rebuild_region_cell_counts();
     recompute_country_aggregates();
     rebuild_country_neighbors();
     recompute_supply_encirclements();
     mark_all_chunks_dirty(true);
+    rebuild_nav_grid_full();
+    regions_version++;
     palette_dirty = true;
     adjust_relations_internal(proposer_id, target_id, 12.0);
 

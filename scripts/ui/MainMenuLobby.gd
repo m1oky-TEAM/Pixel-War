@@ -1468,6 +1468,7 @@ func _enter_host_lobby(save_path: String) -> void:
 func _enter_client_lobby(host_ip: String, room_name: String, password: String = "") -> void:
 	if _mp_nick_edit != null and _mp_nick_edit.text.strip_edges() != "":
 		GameBridge.set_player_nickname(_mp_nick_edit.text)
+	GameBridge.reset_multiplayer_session()
 	GameBridge.active_room_name = room_name
 	GameBridge.is_multiplayer = true
 	GameBridge.is_host = false

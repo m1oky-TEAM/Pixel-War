@@ -279,10 +279,10 @@ bool PixelWarNet::connect_to_host(const String &host_ip, int port) {
         return false;
     }
     server_peer->mtu = PW_VPN_MTU;
-    // VPN-tuned timeouts: fast dead-peer detection without dropping brief 1-3s VPN spikes
+    // VPN-tuned timeouts: tolerate 3+ player Radmin VPN relay spikes & multi-client snapshot bursts without premature disconnect!
     // Note: enet_peer_throttle_configure MUST only be called AFTER ENET_EVENT_TYPE_CONNECT (ENet verifies throttle params in VERIFY_CONNECT!)
-    enet_peer_timeout(server_peer, 16, 4500, 12000);
-    enet_peer_ping_interval(server_peer, 350);
+    enet_peer_timeout(server_peer, 32, 8000, 28000);
+    enet_peer_ping_interval(server_peer, 400);
     enet_host_flush(host); // Immediately transmit ENet SYN
 
     hosting = false;
@@ -365,7 +365,7 @@ void PixelWarNet::disconnect_all() {
     ids_by_peer.clear();
     snapshot_tx_by_peer.clear();
     peer_links.clear();
-    reset_client_snapshot_rx();
+    snapshot_rx = SnapshotRxState{};
     client_link = PeerLinkState{};
     incoming_queue.clear();
     hosting = false;
@@ -380,8 +380,8 @@ void PixelWarNet::flush_network() {
     }
 }
 
-void PixelWarNet::send_raw_to_peer(_ENetPeer *peer, const uint8_t *buf, size_t len, uint8_t channel, uint32_t enet_flags) {
-    if (!host || !peer || !buf || len == 0) return;
+bool PixelWarNet::send_raw_to_peer(_ENetPeer *peer, const uint8_t *buf, size_t len, uint8_t channel, uint32_t enet_flags) {
+    if (!host || !peer || !buf || len == 0) return false;
     ENetPacket *pkt = enet_packet_create(buf, len, enet_flags);
     if (pkt) {
         if (enet_peer_send(peer, channel, pkt) == 0) {
@@ -397,10 +397,12 @@ void PixelWarNet::send_raw_to_peer(_ENetPeer *peer, const uint8_t *buf, size_t l
             if (len > max_pkt_bytes_sent) {
                 max_pkt_bytes_sent = static_cast<uint32_t>(len);
             }
+            return true;
         } else {
             enet_packet_destroy(pkt);
         }
     }
+    return false;
 }
 
 void PixelWarNet::send_packet_to_peer(_ENetPeer *peer, uint8_t pkt_type, const PackedByteArray &payload,
@@ -516,7 +518,9 @@ void PixelWarNet::cancel_peer_snapshot_transfer(int peer_id) {
 }
 
 void PixelWarNet::reset_client_snapshot_rx() {
+    uint32_t last_done = snapshot_rx.last_completed_transfer_id;
     snapshot_rx = SnapshotRxState{};
+    snapshot_rx.last_completed_transfer_id = last_done;
 }
 
 bool PixelWarNet::is_peer_syncing(int peer_id) const {
@@ -543,6 +547,14 @@ void PixelWarNet::pump_snapshot_transfers() {
     std::vector<uint8_t> pkt_buf;
     pkt_buf.reserve(1 + CHUNK_HDR_BYTES + PW_MAX_CHUNK_PAYLOAD);
 
+    int active_sync_peers = 0;
+    for (const auto &kv : snapshot_tx_by_peer) {
+        if (kv.second.active && !kv.second.completed && kv.second.next_chunk < kv.second.total_chunks) {
+            active_sync_peers++;
+        }
+    }
+    if (active_sync_peers == 0) return;
+
     for (auto &kv : snapshot_tx_by_peer) {
         int pid = kv.first;
         PeerSnapshotTx &tx = kv.second;
@@ -550,12 +562,15 @@ void PixelWarNet::pump_snapshot_transfers() {
         auto pit = peers_by_id.find(pid);
         if (pit == peers_by_id.end() || !pit->second) continue;
         _ENetPeer *peer = pit->second;
+        if (peer->state != ENET_PEER_STATE_CONNECTED) continue;
 
-        // Adaptive congestion-aware pacing window so Ch 1 NEVER saturates VPN or blocks Ch 0 pings/commands!
+        // Adaptive congestion-aware pacing window scaled cleanly for 2+ concurrent syncing clients over Radmin VPN!
         double loss_ratio = static_cast<double>(peer->packetLoss) / static_cast<double>(ENET_PEER_PACKET_LOSS_SCALE);
-        uint32_t transit_cap = (loss_ratio > 0.10 || peer->roundTripTime > 320) ? 14336u :
-                               (loss_ratio > 0.04 || peer->roundTripTime > 150) ? 22528u : 32768u;
-        int max_chunks_this_frame = (loss_ratio > 0.10) ? 6 : (loss_ratio > 0.04 ? 10 : 16);
+        uint32_t transit_cap = (loss_ratio > 0.10 || peer->roundTripTime > 320) ? 12288u :
+                               (loss_ratio > 0.04 || peer->roundTripTime > 150) ? 18432u :
+                               (active_sync_peers >= 2 ? 22528u : 32768u);
+        int max_chunks_this_frame = (loss_ratio > 0.10) ? 5 :
+                                    (loss_ratio > 0.04 ? 8 : (active_sync_peers >= 2 ? 10 : 16));
         int sent_now = 0;
 
         while (tx.next_chunk < tx.total_chunks && sent_now < max_chunks_this_frame) {
@@ -576,7 +591,10 @@ void PixelWarNet::pump_snapshot_transfers() {
             put_u16_le(pkt_buf.data() + 27, tx.total_chunks);
             std::memcpy(pkt_buf.data() + 1 + CHUNK_HDR_BYTES, tx.data.data() + offset, chunk_len);
 
-            send_raw_to_peer(peer, pkt_buf.data(), pkt_buf.size(), 1, ENET_PACKET_FLAG_RELIABLE);
+            if (!send_raw_to_peer(peer, pkt_buf.data(), pkt_buf.size(), 1, ENET_PACKET_FLAG_RELIABLE)) {
+                // Never advance next_chunk on failed send (prevents permanent 99% stall!)
+                break;
+            }
             tx.next_chunk++;
             sent_now++;
         }
@@ -604,7 +622,11 @@ void PixelWarNet::handle_snapshot_chunk_rx(const uint8_t *data, size_t len) {
     size_t offset = static_cast<size_t>(chunk_idx) * PW_MAX_CHUNK_PAYLOAD;
     if (offset >= total_size || payload_len == 0 || offset + payload_len > total_size) return;
 
-    // Start new transfer if transfer_id changed
+    // Ignore late/stale chunks belonging to an older already-superseded or completed transfer!
+    if (transfer_id <= snapshot_rx.last_completed_transfer_id) return;
+    if (snapshot_rx.active && transfer_id < snapshot_rx.transfer_id) return;
+
+    // Start new transfer if transfer_id changed (newer transfer strictly supersedes older one)
     if (!snapshot_rx.active || snapshot_rx.transfer_id != transfer_id) {
         snapshot_rx.transfer_id = transfer_id;
         snapshot_rx.match_id = match_id;
@@ -653,6 +675,7 @@ void PixelWarNet::handle_snapshot_chunk_rx(const uint8_t *data, size_t len) {
             return;
         }
         // Emit reassembled verified snapshot as type 3 (FULL_SNAPSHOT) to GameBridge!
+        snapshot_rx.last_completed_transfer_id = snapshot_rx.transfer_id;
         QueuedNetPacket q;
         q.peer_id = 0;
         q.type = 3;
@@ -958,8 +981,8 @@ void PixelWarNet::poll_network() {
             case ENET_EVENT_TYPE_CONNECT: {
                 if (event.peer) {
                     event.peer->mtu = PW_VPN_MTU;
-                    enet_peer_timeout(event.peer, 16, 4500, 12000);
-                    enet_peer_ping_interval(event.peer, 350);
+                    enet_peer_timeout(event.peer, 32, 8000, 28000);
+                    enet_peer_ping_interval(event.peer, 400);
                     // Disable ENet random unreliable packet drops (deceleration=0) — we run explicit C++20 AoI + RTT-adaptive pacing!
                     enet_peer_throttle_configure(event.peer, 5000, 2, 0);
                 }
@@ -977,7 +1000,7 @@ void PixelWarNet::poll_network() {
                     connected = true;
                     connecting = false;
                     client_link = PeerLinkState{};
-                    reset_client_snapshot_rx();
+                    snapshot_rx = SnapshotRxState{}; // Fresh connection -> reset last_completed_transfer_id too!
                     status_text = "Connected";
                     QueuedNetPacket q_conn;
                     q_conn.peer_id = 0;

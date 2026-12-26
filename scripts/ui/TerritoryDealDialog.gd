@@ -18,6 +18,10 @@ var _give_regions: Array[int] = []
 var _take_regions: Array[int] = []
 var _give_polygons: Array = [] # Array of PackedVector2Array
 var _take_polygons: Array = []
+var _give_poly_labels: Array[String] = []
+var _take_poly_labels: Array[String] = []
+var _minimized_for_map: bool = false
+var _current_sel_mode: String = "deal_lasso_take"
 
 var _give_money_slider: HSlider
 var _give_money_spin: SpinBox
@@ -34,9 +38,13 @@ var _title_lbl: Label
 var _partner_opt: OptionButton
 var _partner_row: HBoxContainer
 var _mode_bar: HBoxContainer
+var _btn_mode_lasso_give: Button
+var _btn_mode_lasso_take: Button
 var _btn_mode_region: Button
-var _btn_mode_lasso: Button
 var _btn_clear_sel: Button
+var _btn_minimize: Button
+var _chk_whole_regions: CheckBox
+var _body_container: VBoxContainer
 var _hint_lbl: Label
 
 var _give_land_box: VBoxContainer
@@ -72,7 +80,14 @@ func _fit_to_viewport() -> void:
 	var vp := get_viewport_rect().size
 	if vp.x < 100.0 or vp.y < 100.0:
 		vp = Vector2(1600, 900)
-	var w := minf(580.0, vp.x - 66.0)
+	if _minimized_for_map:
+		var mw := minf(480.0, vp.x - 66.0)
+		offset_right = -10.0
+		offset_left = -10.0 - mw
+		offset_top = 48.0
+		offset_bottom = 178.0 - vp.y
+		return
+	var w := minf(560.0, vp.x - 66.0)
 	offset_right = -10.0
 	offset_left = -10.0 - w
 	offset_top = 48.0
@@ -96,6 +111,8 @@ func bind_map(ctrl: WorldMapController) -> void:
 			map_ctrl.deal_region_toggled.connect(_on_map_region_toggled)
 		if not map_ctrl.deal_polygon_added.is_connected(_on_map_polygon_added):
 			map_ctrl.deal_polygon_added.connect(_on_map_polygon_added)
+		if map_ctrl.has_signal("deal_lasso_completed") and not map_ctrl.deal_lasso_completed.is_connected(_on_map_lasso_completed):
+			map_ctrl.deal_lasso_completed.connect(_on_map_lasso_completed)
 
 
 func _build_ui() -> void:
@@ -125,6 +142,14 @@ func _build_ui() -> void:
 	_title_lbl.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0))
 	hdr.add_child(_title_lbl)
 
+	_btn_minimize = Button.new()
+	_btn_minimize.text = "На карту"
+	_btn_minimize.tooltip_text = "Свернуть панель, чтобы удобно обводить территории лассо на карте"
+	_btn_minimize.custom_minimum_size = Vector2(88, 28)
+	DesignTokens.style_button(_btn_minimize, "recessed", 8, 4)
+	_btn_minimize.pressed.connect(_toggle_minimize)
+	hdr.add_child(_btn_minimize)
+
 	var close_b := Button.new()
 	close_b.icon = IconLibrary.get_icon("close")
 	close_b.tooltip_text = "Закрыть окно сделки"
@@ -148,47 +173,67 @@ func _build_ui() -> void:
 	_partner_opt.item_selected.connect(_on_partner_selected)
 	_partner_row.add_child(_partner_opt)
 
-	# On-map selection mode bar
+	# On-map selection mode bar (Dedicated Give-Lasso, Take-Lasso, and Region Click!)
 	_mode_bar = HBoxContainer.new()
 	_mode_bar.add_theme_constant_override("separation", 6)
 	root.add_child(_mode_bar)
 
+	_btn_mode_lasso_give = Button.new()
+	_btn_mode_lasso_give.text = "Лассо: Отдать"
+	_btn_mode_lasso_give.icon = IconLibrary.get_icon("lasso")
+	_btn_mode_lasso_give.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_mode_lasso_give.custom_minimum_size = Vector2(0, 32)
+	_btn_mode_lasso_give.pressed.connect(func(): _set_map_selection_mode("deal_lasso_give"))
+	_mode_bar.add_child(_btn_mode_lasso_give)
+
+	_btn_mode_lasso_take = Button.new()
+	_btn_mode_lasso_take.text = "Лассо: Взять"
+	_btn_mode_lasso_take.icon = IconLibrary.get_icon("lasso")
+	_btn_mode_lasso_take.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_mode_lasso_take.custom_minimum_size = Vector2(0, 32)
+	_btn_mode_lasso_take.pressed.connect(func(): _set_map_selection_mode("deal_lasso_take"))
+	_mode_bar.add_child(_btn_mode_lasso_take)
+
 	_btn_mode_region = Button.new()
-	_btn_mode_region.text = "По областям / городам"
+	_btn_mode_region.text = "Области"
 	_btn_mode_region.icon = IconLibrary.get_icon("city")
-	_btn_mode_region.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_btn_mode_region.custom_minimum_size = Vector2(0, 32)
+	_btn_mode_region.custom_minimum_size = Vector2(102, 32)
 	_btn_mode_region.pressed.connect(func(): _set_map_selection_mode("deal_region"))
 	_mode_bar.add_child(_btn_mode_region)
 
-	_btn_mode_lasso = Button.new()
-	_btn_mode_lasso.text = "Лассо сделки"
-	_btn_mode_lasso.icon = IconLibrary.get_icon("lasso")
-	_btn_mode_lasso.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_btn_mode_lasso.custom_minimum_size = Vector2(0, 32)
-	_btn_mode_lasso.pressed.connect(func(): _set_map_selection_mode("deal_lasso"))
-	_mode_bar.add_child(_btn_mode_lasso)
-
 	_btn_clear_sel = Button.new()
-	_btn_clear_sel.text = "Очистить"
+	_btn_clear_sel.text = "Сброс"
 	_btn_clear_sel.icon = IconLibrary.get_icon("close")
-	_btn_clear_sel.custom_minimum_size = Vector2(98, 32)
+	_btn_clear_sel.custom_minimum_size = Vector2(82, 32)
 	_btn_clear_sel.pressed.connect(_clear_land_selections)
 	_mode_bar.add_child(_btn_clear_sel)
+
+	_chk_whole_regions = CheckBox.new()
+	_chk_whole_regions.text = "Захватывать лассом целые области (иначе — точный контур границ)"
+	_chk_whole_regions.button_pressed = false
+	_chk_whole_regions.add_theme_font_size_override("font_size", 11)
+	_chk_whole_regions.add_theme_color_override("font_color", Color(0.76, 0.84, 0.94))
+	root.add_child(_chk_whole_regions)
 
 	_hint_lbl = Label.new()
 	_hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
 	_hint_lbl.add_theme_font_size_override("font_size", 11)
 	_hint_lbl.add_theme_color_override("font_color", Color(0.64, 0.78, 0.94))
-	_hint_lbl.text = "Кликайте по карте или обводите Лассо: бирюзовый — отдаёте вы, золотой — получаете себе."
+	_hint_lbl.text = "Зажмите ЛКМ и обведите территории лассо (ПКМ — двигать карту). Затем нажмите «Спросить / Отправить»."
 	root.add_child(_hint_lbl)
+
+	_body_container = VBoxContainer.new()
+	_body_container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_body_container.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_body_container.add_theme_constant_override("separation", 8)
+	root.add_child(_body_container)
 
 	# Two-Column Deal Conditions Area
 	var cols := HBoxContainer.new()
 	cols.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	cols.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	cols.add_theme_constant_override("separation", 8)
-	root.add_child(cols)
+	_body_container.add_child(cols)
 
 	# Left Column: GIVE
 	var give_card := _make_column_card("ВАШЕ ПРЕДЛОЖЕНИЕ (ОТДАЮ)", DesignTokens.ACCENT_BLUE, DesignTokens.BG_RECESSED, DesignTokens.ACCENT_BLUE)
@@ -249,7 +294,7 @@ func _build_ui() -> void:
 	# Bottom Balance Meter
 	var bal_card := PanelContainer.new()
 	bal_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 8))
-	root.add_child(bal_card)
+	_body_container.add_child(bal_card)
 	var bvb := VBoxContainer.new()
 	bvb.add_theme_constant_override("separation", 5)
 	bal_card.add_child(bvb)
@@ -297,7 +342,7 @@ func _build_ui() -> void:
 	_normal_ftr.add_child(cancel_b)
 
 	_btn_send = Button.new()
-	_btn_send.text = "ОТПРАВИТЬ ПРЕДЛОЖЕНИЕ"
+	_btn_send.text = "СПРОСИТЬ / ОТПРАВИТЬ ПРЕДЛОЖЕНИЕ"
 	_btn_send.icon = IconLibrary.get_icon("deal")
 	_btn_send.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_btn_send.custom_minimum_size = Vector2(0, 38)
@@ -419,22 +464,61 @@ func _make_money_section(parent: VBoxContainer, title: String) -> Dictionary:
 	return {"slider": sl, "spin": sp}
 
 
-func open_deal(partner_cid: int = 0) -> void:
+func _toggle_minimize() -> void:
+	_minimized_for_map = not _minimized_for_map
+	if _body_container != null:
+		_body_container.visible = not _minimized_for_map
+	if _partner_row != null and not _incoming_mode:
+		_partner_row.visible = not _minimized_for_map
+	if _chk_whole_regions != null and not _incoming_mode:
+		_chk_whole_regions.visible = not _minimized_for_map
+	if _btn_minimize != null:
+		_btn_minimize.text = "Развернуть" if _minimized_for_map else "На карту"
+		DesignTokens.style_button(_btn_minimize, "amber" if _minimized_for_map else "recessed", 8, 4)
+	_fit_to_viewport()
+	AudioSynth.play_click()
+
+
+func _decode_polys_array(raw_polys: Array) -> Array:
+	var out: Array = []
+	for rp in raw_polys:
+		var pv := PackedVector2Array()
+		if rp is PackedVector2Array:
+			pv = rp.duplicate()
+		elif rp is Array:
+			for pt in rp:
+				if pt is Vector2:
+					pv.append(pt)
+				elif pt is Array and (pt as Array).size() >= 2:
+					pv.append(Vector2(float(pt[0]), float(pt[1])))
+		if pv.size() >= 3:
+			out.append(pv)
+	return out
+
+
+func open_deal(partner_cid: int = 0, initial_mode: String = "deal_lasso_take") -> void:
 	if GameBridge.sim == null:
 		return
 	_incoming_mode = false
 	_incoming_deal = {}
-	_title_lbl.text = "ТЕРРИТОРИАЛЬНАЯ СДЕЛКА И ОБМЕН"
+	_minimized_for_map = false
+	_body_container.visible = true
+	_btn_minimize.visible = true
+	_btn_minimize.text = "На карту"
+	DesignTokens.style_button(_btn_minimize, "recessed", 8, 4)
+	_title_lbl.text = "ПЕРЕДАЧА И ОБМЕН ТЕРРИТОРИЯМИ"
 	_partner_row.visible = true
 	_mode_bar.visible = true
+	_chk_whole_regions.visible = true
 	_normal_ftr.visible = true
 	_incoming_ftr.visible = false
+	_fit_to_viewport()
 
 	_populate_partners(partner_cid)
 	_clear_land_selections(false)
 	_rebuild_assets_ui()
 	visible = true
-	_set_map_selection_mode("deal_region")
+	_set_map_selection_mode(initial_mode)
 	_sync_map_highlights()
 	_reevaluate()
 
@@ -444,14 +528,22 @@ func open_incoming_proposal(deal: Dictionary) -> void:
 		return
 	_incoming_mode = true
 	_incoming_deal = deal.duplicate(true)
+	_minimized_for_map = false
+	_body_container.visible = true
+	_btn_minimize.visible = true
+	_btn_minimize.text = "На карту"
+	DesignTokens.style_button(_btn_minimize, "recessed", 8, 4)
 	var prop_id := int(deal.get("proposer_id", 0))
 	var pinfo: Dictionary = GameBridge.sim.call("get_country_info", prop_id)
-	_title_lbl.text = "ВХОДЯЩАЯ СДЕЛКА ОТ: %s" % str(pinfo.get("name", "Игрок"))
+	_title_lbl.text = "ЗАПРОС НА ТЕРРИТОРИИ ОТ: %s" % str(pinfo.get("name", "Игрок"))
 	_partner_id = prop_id
 	_partner_row.visible = false
 	_mode_bar.visible = false
+	_chk_whole_regions.visible = false
 	_normal_ftr.visible = false
 	_incoming_ftr.visible = true
+	_hint_lbl.text = "Бирюзовый контур — отдаёте вы, золотой — получаете вы. Осмотрите карту (ПКМ для сдвига) и примите решение."
+	_fit_to_viewport()
 
 	# From receiver's perspective, proposer's take = what receiver GIVES, proposer's give = what receiver GETS
 	_give_regions.clear()
@@ -460,8 +552,16 @@ func open_incoming_proposal(deal: Dictionary) -> void:
 	_take_regions.clear()
 	for r in deal.get("give_regions", []):
 		_take_regions.append(int(r))
-	_give_polygons = deal.get("take_polygons", []).duplicate()
-	_take_polygons = deal.get("give_polygons", []).duplicate()
+	_give_polygons = _decode_polys_array(deal.get("take_polygons", []))
+	_take_polygons = _decode_polys_array(deal.get("give_polygons", []))
+	_give_poly_labels.clear()
+	for gp in _give_polygons:
+		var pr_g: Dictionary = GameBridge.sim.call("preview_deal_lasso_polygon", GameBridge.player_country_id, _partner_id, gp, "give")
+		_give_poly_labels.append(str(pr_g.get("give_summary", "Зона Лассо")))
+	_take_poly_labels.clear()
+	for tp in _take_polygons:
+		var pr_t: Dictionary = GameBridge.sim.call("preview_deal_lasso_polygon", GameBridge.player_country_id, _partner_id, tp, "take")
+		_take_poly_labels.append(str(pr_t.get("take_summary", "Зона Лассо")))
 
 	_rebuild_assets_ui()
 	_syncing_money = true
@@ -471,8 +571,26 @@ func open_incoming_proposal(deal: Dictionary) -> void:
 	_take_money_slider.value = float(deal.get("give_money", 0.0))
 	_syncing_money = false
 
+	# Mirror requested/offered units & techs into UI controls so receiver sees full deal details!
+	var in_give_units: Dictionary = deal.get("take_units", {})
+	for k in in_give_units.keys():
+		if _give_unit_spins.has(k):
+			(_give_unit_spins[k] as SpinBox).value = float(in_give_units[k])
+	var in_take_units: Dictionary = deal.get("give_units", {})
+	for k in in_take_units.keys():
+		if _take_unit_spins.has(k):
+			(_take_unit_spins[k] as SpinBox).value = float(in_take_units[k])
+	for tk in deal.get("take_techs", []):
+		if _give_tech_checks.has(str(tk)):
+			(_give_tech_checks[str(tk)] as CheckBox).button_pressed = true
+	for tk in deal.get("give_techs", []):
+		if _take_tech_checks.has(str(tk)):
+			(_take_tech_checks[str(tk)] as CheckBox).button_pressed = true
+
 	_rebuild_land_lists()
 	_sync_map_highlights()
+	if map_ctrl != null and map_ctrl.has_method("focus_on_deal_zones"):
+		map_ctrl.call("focus_on_deal_zones")
 	var ev: Dictionary = GameBridge.sim.call("evaluate_territory_deal", _incoming_deal)
 	_apply_eval_display(ev)
 	visible = true
@@ -481,9 +599,10 @@ func open_incoming_proposal(deal: Dictionary) -> void:
 func close_dialog() -> void:
 	visible = false
 	_incoming_mode = false
+	_minimized_for_map = false
 	if map_ctrl != null:
 		map_ctrl.clear_deal_highlights()
-		if map_ctrl.tool_mode == "deal_region" or map_ctrl.tool_mode == "deal_lasso":
+		if map_ctrl.tool_mode in ["deal_region", "deal_lasso", "deal_lasso_give", "deal_lasso_take"]:
 			map_ctrl.set_tool_mode("select")
 	deal_closed.emit()
 
@@ -539,17 +658,19 @@ func _on_partner_selected(idx: int) -> void:
 
 
 func _set_map_selection_mode(mode: String) -> void:
+	_current_sel_mode = mode
 	if map_ctrl != null:
 		map_ctrl.set_deal_context(_partner_id, _give_regions, _take_regions, _give_polygons, _take_polygons)
 		map_ctrl.set_tool_mode(mode)
-	var is_reg := (mode == "deal_region")
-	DesignTokens.style_button(_btn_mode_region, "steel" if is_reg else "recessed", 8, 4)
-	DesignTokens.style_button(_btn_mode_lasso, "amber" if not is_reg else "recessed", 8, 4)
-	_hint_lbl.text = (
-		"Режим «По областям»: кликните ЛКМ по вашей области (бирюзовый) или области партнёра (золотой). Повторный клик снимает выделение."
-		if is_reg else
-		"Режим «Лассо сделки»: зажмите ЛКМ и обведите произвольный участок своей или чужой земли на карте."
-	)
+	DesignTokens.style_button(_btn_mode_lasso_give, "steel" if mode == "deal_lasso_give" else "recessed", 8, 4)
+	DesignTokens.style_button(_btn_mode_lasso_take, "amber" if mode == "deal_lasso_take" else "recessed", 8, 4)
+	DesignTokens.style_button(_btn_mode_region, "steel" if mode == "deal_region" else "recessed", 8, 4)
+	if mode == "deal_lasso_give":
+		_hint_lbl.text = "ЛАССО ОТДАТЬ (бирюзовый): зажмите ЛКМ и обведите СВОИ земли, которые хотите передать партнёру (ПКМ — двигать карту). Затем нажмите «Спросить»."
+	elif mode == "deal_lasso_take":
+		_hint_lbl.text = "ЛАССО ВЗЯТЬ (золотой): зажмите ЛКМ и обведите земли ПАРТНЁРА, которые хотите запросить себе (ПКМ — двигать карту). Затем нажмите «Спросить»."
+	else:
+		_hint_lbl.text = "ПО ОБЛАСТЯМ: кликайте ЛКМ по своим областям (отдать) или областям партнёра (взять). Повторный клик снимает выделение."
 
 
 func _clear_land_selections(play_snd: bool = true) -> void:
@@ -557,6 +678,8 @@ func _clear_land_selections(play_snd: bool = true) -> void:
 	_take_regions.clear()
 	_give_polygons.clear()
 	_take_polygons.clear()
+	_give_poly_labels.clear()
+	_take_poly_labels.clear()
 	_rebuild_land_lists()
 	_sync_map_highlights()
 	_reevaluate()
@@ -589,12 +712,65 @@ func _on_map_polygon_added(poly: PackedVector2Array, is_give: bool) -> void:
 		return
 	if is_give:
 		_give_polygons.append(poly)
+		_give_poly_labels.append("Зона Лассо #%d" % _give_polygons.size())
 	else:
 		_take_polygons.append(poly)
+		_take_poly_labels.append("Зона Лассо #%d" % _take_polygons.size())
 	_rebuild_land_lists()
 	_sync_map_highlights()
 	_reevaluate()
 	AudioSynth.play_confirm()
+
+
+func _on_map_lasso_completed(poly: PackedVector2Array, preview: Dictionary, mode: String) -> void:
+	if not visible or _incoming_mode or poly.size() < 3:
+		return
+	var whole_regs := _chk_whole_regions != null and _chk_whole_regions.button_pressed
+	var added_any := false
+	var g_cells := int(preview.get("give_cells", 0))
+	var t_cells := int(preview.get("take_cells", 0))
+
+	if (mode == "give" or mode == "auto") and g_cells > 0:
+		if whole_regs:
+			var g_rids: PackedInt32Array = preview.get("give_region_ids", PackedInt32Array())
+			for rid in g_rids:
+				if rid > 0 and _give_regions.find(rid) < 0:
+					_give_regions.append(rid)
+					added_any = true
+			if not added_any:
+				_give_polygons.append(poly)
+				_give_poly_labels.append(str(preview.get("give_summary", "Участок")))
+				added_any = true
+		else:
+			_give_polygons.append(poly)
+			_give_poly_labels.append(str(preview.get("give_summary", "Участок")))
+			added_any = true
+
+	if (mode == "take" or mode == "auto") and t_cells > 0:
+		if whole_regs:
+			var t_rids: PackedInt32Array = preview.get("take_region_ids", PackedInt32Array())
+			for rid in t_rids:
+				if rid > 0 and _take_regions.find(rid) < 0:
+					_take_regions.append(rid)
+					added_any = true
+			if not added_any:
+				_take_polygons.append(poly)
+				_take_poly_labels.append(str(preview.get("take_summary", "Участок")))
+				added_any = true
+		else:
+			_take_polygons.append(poly)
+			_take_poly_labels.append(str(preview.get("take_summary", "Участок")))
+			added_any = true
+
+	if added_any:
+		_rebuild_land_lists()
+		_sync_map_highlights()
+		_reevaluate()
+		AudioSynth.play_confirm()
+		if _minimized_for_map:
+			var g_cnt := _give_regions.size() + _give_polygons.size()
+			var t_cnt := _take_regions.size() + _take_polygons.size()
+			_hint_lbl.text = "Выделено зон — Отдать: %d | Взять: %d. Обведите ещё или нажмите «Развернуть», чтобы спросить страну." % [g_cnt, t_cnt]
 
 
 func _rebuild_land_lists() -> void:
@@ -603,14 +779,14 @@ func _rebuild_land_lists() -> void:
 	for ch in _take_land_box.get_children():
 		ch.queue_free()
 
-	_populate_land_box(_give_land_box, _give_regions, _give_polygons, true)
-	_populate_land_box(_take_land_box, _take_regions, _take_polygons, false)
+	_populate_land_box(_give_land_box, _give_regions, _give_polygons, _give_poly_labels, true)
+	_populate_land_box(_take_land_box, _take_regions, _take_polygons, _take_poly_labels, false)
 
 
-func _populate_land_box(box: VBoxContainer, regs: Array[int], polys: Array, is_give: bool) -> void:
+func _populate_land_box(box: VBoxContainer, regs: Array[int], polys: Array, poly_labels: Array[String], is_give: bool) -> void:
 	if regs.is_empty() and polys.is_empty():
 		var empty := Label.new()
-		empty.text = "Нет выделенных земель — кликните по карте"
+		empty.text = "Обведите лассо на карте или кликните по области"
 		empty.add_theme_font_size_override("font_size", 10)
 		empty.add_theme_color_override("font_color", Color(0.50, 0.58, 0.70))
 		box.add_child(empty)
@@ -629,13 +805,16 @@ func _populate_land_box(box: VBoxContainer, regs: Array[int], polys: Array, is_g
 		)
 		box.add_child(row["node"])
 	for pi in range(polys.size()):
-		var row_p := _make_chip_row("Зона Лассо #%d" % (pi + 1), is_give)
+		var plbl := poly_labels[pi] if pi < poly_labels.size() and poly_labels[pi] != "" else ("Зона Лассо #%d" % (pi + 1))
+		var row_p := _make_chip_row("Лассо #%d: %s" % [pi + 1, plbl], is_give)
 		var del_p: Button = row_p["del"]
 		del_p.visible = not _incoming_mode
 		var cap_idx := pi
 		del_p.pressed.connect(func():
 			if cap_idx < polys.size():
 				polys.remove_at(cap_idx)
+			if cap_idx < poly_labels.size():
+				poly_labels.remove_at(cap_idx)
 			_rebuild_land_lists()
 			_sync_map_highlights()
 			_reevaluate()
@@ -823,19 +1002,21 @@ func _apply_eval_display(ev: Dictionary) -> void:
 	var bal := float(ev.get("balance_pct", 50.0))
 	var acc := bool(ev.get("accepted", false))
 	var valid := bool(ev.get("valid", false))
+	var is_hum := bool(ev.get("target_is_human", false))
 	var ov := int(ev.get("offer_value", 0))
 	var rv := int(ev.get("request_value", 0))
-	_balance_bar.value = bal
-	_balance_val_lbl.text = "Отдаю: %d  |  Получаю: %d" % [ov, rv]
+	_balance_bar.value = 100.0 if (is_hum and valid) else bal
+	_balance_val_lbl.text = "Отдаю: %d  |  Получаю: %d%s" % [ov, rv, "  [ИГРОК]" if is_hum else ""]
 	_summary_lbl.text = str(ev.get("summary", ""))
 
-	var fill_col := DesignTokens.ACCENT_GREEN if acc else (DesignTokens.ACCENT_AMBER if bal >= 38.0 else DesignTokens.ACCENT_RED)
+	var fill_col := DesignTokens.ACCENT_BLUE if (is_hum and valid) else (DesignTokens.ACCENT_GREEN if acc else (DesignTokens.ACCENT_AMBER if bal >= 38.0 else DesignTokens.ACCENT_RED))
 	_balance_bar.add_theme_stylebox_override("background", DesignTokens.make_progress_bg())
 	_balance_bar.add_theme_stylebox_override("fill", DesignTokens.make_progress_fill(fill_col))
 	_summary_lbl.add_theme_color_override("font_color", fill_col)
 
 	if not _incoming_mode:
 		_btn_send.disabled = not valid
+		_btn_send.text = "СПРОСИТЬ ИГРОКА (ОТПРАВИТЬ)" if is_hum else "СПРОСИТЬ / ОТПРАВИТЬ ПРЕДЛОЖЕНИЕ"
 
 
 func _on_send_pressed() -> void:
@@ -858,6 +1039,9 @@ func _on_send_pressed() -> void:
 
 func _on_deal_resolved(ok: bool, msg: String) -> void:
 	deal_executed.emit(ok, msg)
-	if visible and not ok and msg != "":
-		_summary_lbl.text = msg
-		_summary_lbl.add_theme_color_override("font_color", Color(0.96, 0.44, 0.40))
+	if visible:
+		if ok:
+			close_dialog()
+		elif msg != "":
+			_summary_lbl.text = msg
+			_summary_lbl.add_theme_color_override("font_color", Color(0.96, 0.44, 0.40))

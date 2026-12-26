@@ -4546,6 +4546,7 @@ func _on_territory_deal_requested(target_cid: int) -> void:
 
 func _on_incoming_territory_deal(deal: Dictionary, _from_peer_id: int) -> void:
 	if territory_deal_dlg != null:
+		AudioSynth.play_confirm()
 		territory_deal_dlg.open_incoming_proposal(deal)
 
 

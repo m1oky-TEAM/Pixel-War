@@ -18,6 +18,7 @@ signal military_base_clicked(base_id: int)
 signal battle_clicked(attacker_id: int, defender_id: int)
 signal deal_region_toggled(region_id: int, is_give: bool)
 signal deal_polygon_added(poly: PackedVector2Array, is_give: bool)
+signal deal_lasso_completed(poly: PackedVector2Array, preview: Dictionary, mode: String)
 
 const UNIT_VISUAL_RANK := {
 	"carrier": 17, "cruiser": 16, "destroyer": 15, "submarine": 14,
@@ -626,6 +627,38 @@ func clear_deal_highlights() -> void:
 	tactical_overlay.queue_redraw()
 
 
+func _decode_poly_point(pt: Variant) -> Vector2:
+	if pt is Vector2:
+		return pt
+	if pt is Array and (pt as Array).size() >= 2:
+		return Vector2(float(pt[0]), float(pt[1]))
+	return Vector2.ZERO
+
+
+func focus_on_deal_zones() -> void:
+	var sum := Vector2.ZERO
+	var cnt := 0
+	for c in _deal_give_coords:
+		sum += c
+		cnt += 1
+	for c in _deal_take_coords:
+		sum += c
+		cnt += 1
+	for gp in _deal_give_polygons:
+		for pt in gp:
+			sum += _decode_poly_point(pt)
+			cnt += 1
+	for tp in _deal_take_polygons:
+		for pt in tp:
+			sum += _decode_poly_point(pt)
+			cnt += 1
+	if cnt > 0:
+		var center := (sum / float(cnt)) * map_scale
+		_has_zoom_anchor = false
+		_target_cam_pos = _clamped_pos(center)
+		_target_zoom = clampf(maxf(_target_zoom, 1.35), MIN_ZOOM, MAX_ZOOM)
+
+
 func _sync_packed_selection() -> void:
 	_selected_unit_ids_packed.resize(selected_unit_ids.size())
 	for i in range(selected_unit_ids.size()):
@@ -994,7 +1027,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			_apply_cursor_zoom(z_step)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
 			_apply_cursor_zoom(1.0 / z_step)
-		elif mb.button_index == MOUSE_BUTTON_MIDDLE or (mb.button_index == MOUSE_BUTTON_RIGHT and tool_mode == "select" and selected_unit_ids.is_empty()):
+		elif mb.button_index == MOUSE_BUTTON_MIDDLE or (mb.button_index == MOUSE_BUTTON_RIGHT and ((tool_mode == "select" and selected_unit_ids.is_empty()) or tool_mode == "deal_region" or tool_mode == "deal_lasso" or tool_mode == "deal_lasso_give" or tool_mode == "deal_lasso_take")):
 			_panning = mb.pressed
 			_has_zoom_anchor = false
 			_last_mouse_screen = mb.position
@@ -1135,45 +1168,27 @@ func _handle_left_click(pressed: bool, vp_pos: Vector2 = Vector2(-1.0, -1.0)) ->
 			GameBridge.notification_received.emit("info_toast", "Кликните по вашей области или области выбранного партнёра")
 		return
 
-	if tool_mode == "deal_lasso":
+	if tool_mode == "deal_lasso" or tool_mode == "deal_lasso_give" or tool_mode == "deal_lasso_take":
 		if pressed:
 			_drawing_lasso = true
 			_lasso_points = PackedVector2Array([cell])
 			tactical_overlay.queue_redraw()
 		elif _drawing_lasso:
 			_drawing_lasso = false
-			if _lasso_points.size() >= 3:
-				# Determine whether the drawn zone covers player's territory (give) or partner's territory (take)
-				var own_hits := 0
-				var part_hits := 0
-				var minx := _lasso_points[0].x
-				var maxx := _lasso_points[0].x
-				var miny := _lasso_points[0].y
-				var maxy := _lasso_points[0].y
-				for p in _lasso_points:
-					minx = minf(minx, p.x)
-					maxx = maxf(maxx, p.x)
-					miny = minf(miny, p.y)
-					maxy = maxf(maxy, p.y)
-				var step_x := maxf(1.0, (maxx - minx) / 14.0)
-				var step_y := maxf(1.0, (maxy - miny) / 14.0)
-				var sy := miny
-				while sy <= maxy:
-					var sx := minx
-					while sx <= maxx:
-						var scid: int = GameBridge.sim.call("get_country_at_cell", int(sx), int(sy))
-						if scid == GameBridge.player_country_id:
-							own_hits += 1
-						elif scid == _deal_partner_id:
-							part_hits += 1
-						sx += step_x
-					sy += step_y
-				if own_hits > 0 or part_hits > 0:
-					var is_give := own_hits >= part_hits
-					deal_polygon_added.emit(_lasso_points.duplicate(), is_give)
+			if _lasso_points.size() >= 3 and _deal_partner_id > 0:
+				var dmode := "give" if tool_mode == "deal_lasso_give" else ("take" if tool_mode == "deal_lasso_take" else "auto")
+				var prev: Dictionary = GameBridge.sim.call("preview_deal_lasso_polygon", GameBridge.player_country_id, _deal_partner_id, _lasso_points, dmode)
+				if bool(prev.get("valid", false)):
+					var poly_dup := _lasso_points.duplicate()
+					deal_lasso_completed.emit(poly_dup, prev, dmode)
 				else:
 					AudioSynth.play_diplo_reject()
-					GameBridge.notification_received.emit("info_toast", "Внутри Лассо нет земель вашей страны или партнёра")
+					if dmode == "give":
+						GameBridge.notification_received.emit("info_toast", "Внутри Лассо (Отдать) нет ваших территорий — обведите свои земли")
+					elif dmode == "take":
+						GameBridge.notification_received.emit("info_toast", "Внутри Лассо (Запросить) нет территорий выбранного партнёра")
+					else:
+						GameBridge.notification_received.emit("info_toast", "Внутри Лассо нет земель вашей страны или партнёра")
 			_lasso_points.clear()
 			tactical_overlay.queue_redraw()
 		return
@@ -1494,7 +1509,10 @@ func _draw_tactical_overlay() -> void:
 		var preview := PackedVector2Array()
 		for p in _lasso_points:
 			preview.append(p * map_scale)
-		var pcol := Color(0.24, 0.92, 0.56, 0.95) if editor_active else (Color(0.28, 0.88, 0.84, 0.96) if tool_mode == "deal_lasso" else Color(0.98, 0.84, 0.24, 0.95))
+		var pcol := Color(0.24, 0.92, 0.56, 0.95) if editor_active else (
+			Color(0.18, 0.88, 0.78, 0.96) if (tool_mode == "deal_lasso_give" or tool_mode == "deal_lasso") else (
+			Color(0.98, 0.74, 0.22, 0.96) if tool_mode == "deal_lasso_take" else Color(0.98, 0.84, 0.24, 0.95))
+		)
 		if tool_mode != "lasso_arrow" and preview.size() >= 3:
 			tactical_overlay.draw_colored_polygon(preview, Color(pcol.r, pcol.g, pcol.b, 0.20))
 			preview.append(preview[0])
@@ -1525,7 +1543,7 @@ func _draw_tactical_overlay() -> void:
 		for gp in _deal_give_polygons:
 			var sc_gp := PackedVector2Array()
 			for pt in gp:
-				sc_gp.append(Vector2(pt) * map_scale)
+				sc_gp.append(_decode_poly_point(pt) * map_scale)
 			if sc_gp.size() >= 3:
 				tactical_overlay.draw_colored_polygon(sc_gp, Color(0.16, 0.82, 0.74, 0.26))
 				sc_gp.append(sc_gp[0])
@@ -1533,7 +1551,7 @@ func _draw_tactical_overlay() -> void:
 		for tp in _deal_take_polygons:
 			var sc_tp := PackedVector2Array()
 			for pt in tp:
-				sc_tp.append(Vector2(pt) * map_scale)
+				sc_tp.append(_decode_poly_point(pt) * map_scale)
 			if sc_tp.size() >= 3:
 				tactical_overlay.draw_colored_polygon(sc_tp, Color(0.98, 0.70, 0.18, 0.26))
 				sc_tp.append(sc_tp[0])

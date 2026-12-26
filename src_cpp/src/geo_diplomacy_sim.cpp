@@ -2606,7 +2606,7 @@ bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, 
     ultimatum_cooldown_until_day.clear();
     fear_memory_bonus.clear();
     next_ultimatum_id = 1;
-    if (r.ok && pos + sizeof(uint32_t) <= size) {
+    if (r.ok && r.pos + sizeof(uint32_t) <= size) {
         uint32_t magic = r.pod<uint32_t>();
         if (r.ok && magic == 0x554C5431u) {
             next_ultimatum_id = r.pod<int32_t>();
@@ -2644,6 +2644,7 @@ bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, 
         }
     }
     sync_all_legacy_from_eco();
+    pos = r.pos;
     return r.ok;
 }
 

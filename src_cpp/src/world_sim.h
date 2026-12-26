@@ -1743,6 +1743,8 @@ public:
     Dictionary get_peace_conference_preview(int32_t winner_id, int32_t loser_id) const;
     Dictionary cmd_sign_peace_treaty(int32_t actor_id, int32_t target_id, const String &treaty_type);
     Dictionary get_territory_deal_assets(int32_t country_id, int32_t partner_id) const;
+    Dictionary preview_deal_lasso_polygon(int32_t proposer_cid, int32_t partner_cid,
+                                          const PackedVector2Array &polygon, const String &mode) const;
     Dictionary evaluate_territory_deal(const Dictionary &deal) const;
     Dictionary cmd_execute_territory_deal(const Dictionary &deal, bool force_accept = false);
     Dictionary get_un_and_charters_info(int32_t country_id) const;

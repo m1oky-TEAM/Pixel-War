@@ -59,6 +59,7 @@ struct PeerSnapshotTx {
 
 struct SnapshotRxState {
     uint32_t transfer_id = 0;
+    uint32_t last_completed_transfer_id = 0;
     uint32_t match_id = 0;
     uint64_t snapshot_tick = 0;
     uint32_t total_size = 0;
@@ -134,7 +135,7 @@ private:
     static uint32_t compute_crc32(const uint8_t *data, size_t len);
     static uint64_t now_msec();
     void update_bandwidth_window();
-    void send_raw_to_peer(_ENetPeer *peer, const uint8_t *buf, size_t len, uint8_t channel, uint32_t enet_flags);
+    bool send_raw_to_peer(_ENetPeer *peer, const uint8_t *buf, size_t len, uint8_t channel, uint32_t enet_flags);
     void send_packet_to_peer(_ENetPeer *peer, uint8_t pkt_type, const PackedByteArray &payload,
                              uint8_t channel, bool reliable);
     void pump_snapshot_transfers();
