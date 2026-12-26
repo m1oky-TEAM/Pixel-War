@@ -362,6 +362,9 @@ void PixelWarSim::init_geo_economy_for_world(bool is_migration) {
     relation_modifiers.clear();
     aid_requests.clear();
     security_guarantees.clear();
+    active_ultimatums.clear();
+    ultimatum_cooldown_until_day.clear();
+    fear_memory_bonus.clear();
 
     next_trade_offer_id = 1;
     next_trade_contract_id = 1;
@@ -373,6 +376,7 @@ void PixelWarSim::init_geo_economy_for_world(bool is_migration) {
     next_fund_prop_id = 1;
     next_sanction_id = 1;
     next_aid_req_id = 1;
+    next_ultimatum_id = 1;
     next_action_seq_id = 1;
 
     // Initialize world market prices from catalog base prices
@@ -2512,14 +2516,35 @@ Dictionary PixelWarSim::cmd_respond_trade_offer(int32_t actor_id, int32_t offer_
             if (of.kind == TradeDealKind::ARMS_EXPORT && !of.arms_unit_type.empty() && of.arms_unit_count > 0) {
                 int32_t moved = 0;
                 const CountryData *cb = get_country_ptr(of.buyer_id);
+                // Precompute coastal water spawn for naval units so ships NEVER spawn in inland capitals!
+                Vector2 naval_port_w(-1.0f, -1.0f);
+                bool checked_naval_port = false;
                 for (UnitData &u : units.dense()) {
                     if (moved >= of.arms_unit_count) break;
                     if (u.country_id == of.seller_id && u.type_id == of.arms_unit_type && u.hp > 50.0f && !u.in_combat) {
+                        if (u.domain == 2 && cb) {
+                            if (!checked_naval_port) {
+                                checked_naval_port = true;
+                                naval_port_w = find_country_naval_water_spawn(of.buyer_id, cb->cap_x, cb->cap_y);
+                            }
+                            if (naval_port_w.x < 0.0f || naval_port_w.y < 0.0f) {
+                                // Landlocked buyer has no sea access: do not strand ship on dry land!
+                                continue;
+                            }
+                        }
                         u.country_id = of.buyer_id;
                         u.garrison_base_id = 0;
+                        u.heading_to_base_id = 0;
+                        u.embarked_ship_id = 0;
                         u.lasso_order_id = 0;
+                        u.naval_mission = 0;
+                        u.air_mission = 0;
+                        u.path_waypoints.clear();
+                        u.combat_state = static_cast<uint8_t>(UnitCombatState::IDLE);
                         if (cb) {
-                            Vector2 sp = find_free_spawn_cell_spiral(of.buyer_id, u.domain, cb->cap_x, cb->cap_y, 2.0f);
+                            Vector2 sp = (u.domain == 2)
+                                ? find_free_spawn_cell_spiral(of.buyer_id, 2, naval_port_w.x, naval_port_w.y, 2.2f)
+                                : find_free_spawn_cell_spiral(of.buyer_id, u.domain, cb->cap_x, cb->cap_y, 2.0f);
                             u.x = sp.x; u.y = sp.y; u.target_x = sp.x; u.target_y = sp.y;
                         }
                         moved++;

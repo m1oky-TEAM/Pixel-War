@@ -68,6 +68,27 @@ var _war_confirm_box: VBoxContainer
 var _war_warn_lbl: Label
 var _goal_btns: Dictionary = {}
 
+# Fear Scale & Ultimatum Builder UI
+var _fear_val_lbl: Label
+var _fear_bar: ProgressBar
+var _fear_factors_lbl: Label
+var _btn_ultimatum: Button
+var _ultimatum_mode: bool = false
+var _ultimatum_box: VBoxContainer
+var _ult_money_pct: int = 0
+var _ult_money_btns: Dictionary = {}
+var _ult_money_lbl: Label
+var _ult_comm_opt: OptionButton
+var _ult_comm_pct: int = 0
+var _ult_comm_btns: Dictionary = {}
+var _ult_regions_box: VBoxContainer
+var _ult_selected_regions: Array[int] = []
+var _ult_chk_access: CheckBox
+var _ult_chk_vassal: CheckBox
+var _ult_eval_lbl: Label
+var _ult_verdict_lbl: Label
+var _ult_send_btn: Button
+
 
 func _ready() -> void:
 	visible = false
@@ -233,6 +254,45 @@ func _build_ui() -> void:
 	_wars_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	DesignTokens.apply_ui(_wars_lbl, 11, "regular", DesignTokens.ACCENT_RED)
 	dvb.add_child(_wars_lbl)
+
+	# ==================== FEAR SCALE CARD (0..100%) ====================
+	var fear_card := PanelContainer.new()
+	fear_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 7))
+	root.add_child(fear_card)
+	var fvb := VBoxContainer.new()
+	fvb.add_theme_constant_override("separation", 4)
+	fear_card.add_child(fvb)
+
+	var fhdr := HBoxContainer.new()
+	fhdr.add_theme_constant_override("separation", 6)
+	fvb.add_child(fhdr)
+
+	var ft := Label.new()
+	ft.text = "СТРАХ ПЕРЕД ВАМИ"
+	ft.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.apply_display(ft, 11, true, DesignTokens.ACCENT_AMBER)
+	fhdr.add_child(ft)
+
+	_fear_val_lbl = Label.new()
+	_fear_val_lbl.text = "0% — Бесстрашна"
+	DesignTokens.apply_mono(_fear_val_lbl, 11, true, DesignTokens.TEXT_PRIMARY)
+	fhdr.add_child(_fear_val_lbl)
+
+	_fear_bar = ProgressBar.new()
+	_fear_bar.min_value = 0.0
+	_fear_bar.max_value = 100.0
+	_fear_bar.value = 0.0
+	_fear_bar.show_percentage = false
+	_fear_bar.custom_minimum_size = Vector2(0, 10)
+	_fear_bar.add_theme_stylebox_override("background", DesignTokens.make_flat(DesignTokens.BG_BASE, DesignTokens.BORDER_GRID, 1, 1, 0, 0))
+	fvb.add_child(_fear_bar)
+
+	_fear_factors_lbl = Label.new()
+	_fear_factors_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_fear_factors_lbl.custom_minimum_size = Vector2(10, 0)
+	_fear_factors_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.apply_mono(_fear_factors_lbl, 9, false, DesignTokens.TEXT_SECONDARY)
+	fvb.add_child(_fear_factors_lbl)
 
 	root.add_child(HSeparator.new())
 
@@ -484,6 +544,19 @@ func _build_ui() -> void:
 	)
 	_actions_box.add_child(_btn_war)
 
+	_btn_ultimatum = Button.new()
+	_btn_ultimatum.text = "УГРОЖАТЬ (УЛЬТИМАТУМ)"
+	_btn_ultimatum.icon = IconLibrary.get_icon("sanctions")
+	_btn_ultimatum.custom_minimum_size = Vector2(0, 36)
+	DesignTokens.style_chamfer_cta(_btn_ultimatum, "amber", 8.0, 12, 5)
+	_btn_ultimatum.add_theme_font_size_override("font_size", 12)
+	_btn_ultimatum.tooltip_text = "Потребовать деньги, ресурсы, территории или вассалитет под угрозой немедленной войны"
+	_btn_ultimatum.pressed.connect(func():
+		_set_ultimatum_mode(true)
+		AudioSynth.play_click()
+	)
+	_actions_box.add_child(_btn_ultimatum)
+
 	_btn_peace = Button.new()
 	_btn_peace.text = "ПОДПИСАТЬ МИР / ЗАВЕРШИТЬ ВОЙНУ"
 	_btn_peace.icon = IconLibrary.get_icon("peace")
@@ -559,7 +632,7 @@ func _build_ui() -> void:
 	)
 	_actions_box.add_child(_btn_passport)
 
-	for wb in [_btn_war, _btn_peace, _btn_territory_deal, _btn_alliance, _btn_mil_access, _btn_unify, _btn_colony, _btn_nuke, _btn_passport]:
+	for wb in [_btn_war, _btn_ultimatum, _btn_peace, _btn_territory_deal, _btn_alliance, _btn_mil_access, _btn_unify, _btn_colony, _btn_nuke, _btn_passport]:
 		wb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		wb.clip_text = true
 		wb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -628,6 +701,169 @@ func _build_ui() -> void:
 	)
 	crow.add_child(confirm_b)
 
+	# ==================== ULTIMATUM (THREAT OF WAR) BUILDER ====================
+	_ultimatum_box = VBoxContainer.new()
+	_ultimatum_box.visible = false
+	_ultimatum_box.add_theme_constant_override("separation", 8)
+	root.add_child(_ultimatum_box)
+
+	var uh := Label.new()
+	uh.text = "УЛЬТИМАТУМ — УГРОЗА ВОЙНОЙ"
+	DesignTokens.apply_display(uh, 13, true, DesignTokens.ACCENT_AMBER)
+	_ultimatum_box.add_child(uh)
+
+	# 1. Money tribute selector
+	var m_card := PanelContainer.new()
+	m_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 6))
+	_ultimatum_box.add_child(m_card)
+	var m_vb := VBoxContainer.new()
+	m_vb.add_theme_constant_override("separation", 4)
+	m_card.add_child(m_vb)
+	_ult_money_lbl = Label.new()
+	_ult_money_lbl.text = "Дань из казны цели: 0"
+	DesignTokens.apply_ui(_ult_money_lbl, 11, "semibold", DesignTokens.TEXT_PRIMARY)
+	m_vb.add_child(_ult_money_lbl)
+	var m_row := HBoxContainer.new()
+	m_row.add_theme_constant_override("separation", 4)
+	m_vb.add_child(m_row)
+	for pct in [0, 15, 35, 60]:
+		var mb := Button.new()
+		mb.text = "Нет" if pct == 0 else ("%d%%" % pct)
+		mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		mb.custom_minimum_size = Vector2(0, 26)
+		var p_val: int = pct
+		mb.pressed.connect(func():
+			_ult_money_pct = p_val
+			_update_ultimatum_preview()
+			AudioSynth.play_click()
+		)
+		m_row.add_child(mb)
+		_ult_money_btns[pct] = mb
+
+	# 2. Strategic resource tribute selector
+	var r_card := PanelContainer.new()
+	r_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 6))
+	_ultimatum_box.add_child(r_card)
+	var r_vb := VBoxContainer.new()
+	r_vb.add_theme_constant_override("separation", 4)
+	r_card.add_child(r_vb)
+	var r_t := Label.new()
+	r_t.text = "Потребовать стратегические ресурсы"
+	DesignTokens.apply_ui(r_t, 11, "semibold", DesignTokens.TEXT_PRIMARY)
+	r_vb.add_child(r_t)
+	var r_row := HBoxContainer.new()
+	r_row.add_theme_constant_override("separation", 4)
+	r_vb.add_child(r_row)
+	_ult_comm_opt = OptionButton.new()
+	_ult_comm_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ult_comm_opt.custom_minimum_size = Vector2(0, 26)
+	_ult_comm_opt.add_item("Не требовать", 0)
+	_ult_comm_opt.add_item("Топливо (нефть/газ)", 120)
+	_ult_comm_opt.add_item("Сталь", 121)
+	_ult_comm_opt.add_item("Золото (Au)", 79)
+	_ult_comm_opt.add_item("Редкоземельные (РЗМ)", 126)
+	_ult_comm_opt.add_item("Вооружения (ВПК)", 127)
+	_ult_comm_opt.item_selected.connect(func(_idx: int):
+		if _ult_comm_opt.get_selected_id() == 0:
+			_ult_comm_pct = 0
+		elif _ult_comm_pct == 0:
+			_ult_comm_pct = 25
+		_update_ultimatum_preview()
+	)
+	r_row.add_child(_ult_comm_opt)
+	for cpct in [25, 50]:
+		var cb := Button.new()
+		cb.text = "%d%%" % cpct
+		cb.custom_minimum_size = Vector2(46, 26)
+		var cp_val: int = cpct
+		cb.pressed.connect(func():
+			if _ult_comm_opt.get_selected_id() == 0:
+				_ult_comm_opt.select(1)
+			_ult_comm_pct = cp_val
+			_update_ultimatum_preview()
+			AudioSynth.play_click()
+		)
+		r_row.add_child(cb)
+		_ult_comm_btns[cpct] = cb
+
+	# 3. Territory (regions) checkboxes
+	var t_card := PanelContainer.new()
+	t_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 6))
+	_ultimatum_box.add_child(t_card)
+	var t_vb := VBoxContainer.new()
+	t_vb.add_theme_constant_override("separation", 4)
+	t_card.add_child(t_vb)
+	var t_lbl := Label.new()
+	t_lbl.text = "Потребовать передачу территорий (регионы):"
+	DesignTokens.apply_ui(t_lbl, 11, "semibold", DesignTokens.TEXT_PRIMARY)
+	t_vb.add_child(t_lbl)
+	var t_scroll := ScrollContainer.new()
+	t_scroll.custom_minimum_size = Vector2(0, 108)
+	t_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	t_vb.add_child(t_scroll)
+	_ult_regions_box = VBoxContainer.new()
+	_ult_regions_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ult_regions_box.add_theme_constant_override("separation", 2)
+	t_scroll.add_child(_ult_regions_box)
+
+	# 4. Political concessions
+	var p_row := HBoxContainer.new()
+	p_row.add_theme_constant_override("separation", 10)
+	_ultimatum_box.add_child(p_row)
+	_ult_chk_access = CheckBox.new()
+	_ult_chk_access.text = "Право прохода войск"
+	DesignTokens.apply_ui(_ult_chk_access, 11, "medium", DesignTokens.TEXT_PRIMARY)
+	_ult_chk_access.toggled.connect(func(_v: bool): _update_ultimatum_preview())
+	p_row.add_child(_ult_chk_access)
+
+	_ult_chk_vassal = CheckBox.new()
+	_ult_chk_vassal.text = "Стать вассалом"
+	DesignTokens.apply_ui(_ult_chk_vassal, 11, "medium", DesignTokens.ACCENT_AMBER)
+	_ult_chk_vassal.toggled.connect(func(_v: bool): _update_ultimatum_preview())
+	p_row.add_child(_ult_chk_vassal)
+
+	# 5. Live Fear vs Demand Weight forecast
+	var ev_card := PanelContainer.new()
+	ev_card.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_RECESSED, DesignTokens.ACCENT_AMBER, 3, 1, 1, 1, 1, 8, 6))
+	_ultimatum_box.add_child(ev_card)
+	var ev_vb := VBoxContainer.new()
+	ev_vb.add_theme_constant_override("separation", 3)
+	ev_card.add_child(ev_vb)
+	_ult_eval_lbl = Label.new()
+	_ult_eval_lbl.text = "Страх: 0% | Вес требований: 0 | Шанс уступки: 0%"
+	DesignTokens.apply_mono(_ult_eval_lbl, 10, true, DesignTokens.TEXT_PRIMARY)
+	ev_vb.add_child(_ult_eval_lbl)
+	_ult_verdict_lbl = Label.new()
+	_ult_verdict_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_ult_verdict_lbl.custom_minimum_size = Vector2(10, 0)
+	_ult_verdict_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.apply_ui(_ult_verdict_lbl, 10, "regular", DesignTokens.TEXT_SECONDARY)
+	ev_vb.add_child(_ult_verdict_lbl)
+
+	# 6. Confirm / Cancel buttons
+	var urow := HBoxContainer.new()
+	urow.add_theme_constant_override("separation", 8)
+	_ultimatum_box.add_child(urow)
+	var ucancel := Button.new()
+	ucancel.text = "Отмена"
+	ucancel.icon = IconLibrary.get_icon("back")
+	ucancel.custom_minimum_size = Vector2(100, 38)
+	DesignTokens.style_button(ucancel, "normal", 10, 5)
+	ucancel.pressed.connect(func():
+		_set_ultimatum_mode(false)
+		AudioSynth.play_click()
+	)
+	urow.add_child(ucancel)
+
+	_ult_send_btn = Button.new()
+	_ult_send_btn.text = "ПРЕДЪЯВИТЬ УЛЬТИМАТУМ"
+	_ult_send_btn.icon = IconLibrary.get_icon("military")
+	_ult_send_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ult_send_btn.custom_minimum_size = Vector2(0, 38)
+	DesignTokens.style_chamfer_cta(_ult_send_btn, "danger", 8.0, 12, 5)
+	_ult_send_btn.pressed.connect(_on_send_ultimatum_pressed)
+	urow.add_child(_ult_send_btn)
+
 
 func _update_goal_btn_styles() -> void:
 	for k in _goal_btns.keys():
@@ -637,8 +873,138 @@ func _update_goal_btn_styles() -> void:
 
 func _set_war_confirm_mode(on: bool) -> void:
 	_confirm_war_mode = on
-	_actions_box.visible = not on
+	if on:
+		_ultimatum_mode = false
+		if _ultimatum_box != null:
+			_ultimatum_box.visible = false
+	_actions_box.visible = (not on) and (not _ultimatum_mode)
 	_war_confirm_box.visible = on
+
+
+func _set_ultimatum_mode(on: bool) -> void:
+	_ultimatum_mode = on
+	if on:
+		_confirm_war_mode = false
+		if _war_confirm_box != null:
+			_war_confirm_box.visible = false
+		_populate_ultimatum_builder()
+	_actions_box.visible = (not on) and (not _confirm_war_mode)
+	if _ultimatum_box != null:
+		_ultimatum_box.visible = on
+
+
+func _populate_ultimatum_builder() -> void:
+	_ult_money_pct = 15
+	_ult_comm_pct = 0
+	if _ult_comm_opt != null:
+		_ult_comm_opt.select(0)
+	_ult_selected_regions.clear()
+	if _ult_chk_access != null:
+		_ult_chk_access.button_pressed = false
+	if _ult_chk_vassal != null:
+		_ult_chk_vassal.button_pressed = false
+	if _ult_regions_box != null:
+		for ch in _ult_regions_box.get_children():
+			ch.queue_free()
+		if GameBridge.sim != null and _target_cid > 0:
+			var regs: Array = GameBridge.sim.call("get_country_regions", _target_cid)
+			regs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+				var ca := 1 if bool(a.get("is_capital", false)) else 0
+				var cb := 1 if bool(b.get("is_capital", false)) else 0
+				if ca != cb:
+					return ca < cb
+				return int(a.get("population", 0)) < int(b.get("population", 0))
+			)
+			for reg in regs:
+				var rid := int(reg.get("id", 0))
+				var rname := str(reg.get("city_name", "Регион #%d" % rid))
+				var pop_m := float(reg.get("population", 0)) / 1000000.0
+				var cap_tag := " [Столица]" if bool(reg.get("is_capital", false)) else ""
+				var chk := CheckBox.new()
+				chk.text = "%s%s (%.1f млн)" % [rname, cap_tag, pop_m]
+				DesignTokens.apply_ui(chk, 10, "regular", DesignTokens.ACCENT_AMBER if cap_tag != "" else DesignTokens.TEXT_PRIMARY)
+				chk.toggled.connect(func(pressed: bool):
+					if pressed:
+						if not _ult_selected_regions.has(rid):
+							_ult_selected_regions.append(rid)
+					else:
+						_ult_selected_regions.erase(rid)
+					_update_ultimatum_preview()
+				)
+				_ult_regions_box.add_child(chk)
+	_update_ultimatum_preview()
+
+
+func _build_ultimatum_demand_dict() -> Dictionary:
+	var money_cents := 0
+	var comm_id := _ult_comm_opt.get_selected_id() if _ult_comm_opt != null else 0
+	var comm_qty := 0
+	if GameBridge.sim != null and _target_cid > 0 and GameBridge.sim.has_method("get_country_economy_snapshot"):
+		var eco: Dictionary = GameBridge.sim.call("get_country_economy_snapshot", _target_cid)
+		var treas_cents := int(eco.get("treasury_cents", 0))
+		if _ult_money_pct > 0 and treas_cents > 0:
+			money_cents = int((treas_cents * _ult_money_pct) / 100)
+		if comm_id > 0 and _ult_comm_pct > 0:
+			for st in eco.get("core_stocks", []):
+				if int(st.get("id", 0)) == comm_id:
+					var stk_raw := int(st.get("stock_raw", int(float(st.get("stock", 0.0)) * 100.0)))
+					comm_qty = int((stk_raw * _ult_comm_pct) / 100)
+					break
+	var regs_copy: Array = []
+	for rid in _ult_selected_regions:
+		regs_copy.append(rid)
+	return {
+		"money_cents": money_cents,
+		"commodity_id": comm_id,
+		"commodity_qty": comm_qty,
+		"region_ids": regs_copy,
+		"mil_access": _ult_chk_access.button_pressed if _ult_chk_access != null else false,
+		"vassalize": _ult_chk_vassal.button_pressed if _ult_chk_vassal != null else false,
+	}
+
+
+func _update_ultimatum_preview() -> void:
+	if GameBridge.sim == null or _target_cid <= 0:
+		return
+	for k in _ult_money_btns.keys():
+		var b: Button = _ult_money_btns[k]
+		DesignTokens.style_button(b, "amber" if int(k) == _ult_money_pct else "recessed", 6, 3)
+	for k in _ult_comm_btns.keys():
+		var b: Button = _ult_comm_btns[k]
+		DesignTokens.style_button(b, "amber" if (int(k) == _ult_comm_pct and _ult_comm_opt.get_selected_id() > 0) else "recessed", 6, 3)
+	var dem := _build_ultimatum_demand_dict()
+	var money_val := float(dem.get("money_cents", 0)) / 100.0
+	if _ult_money_lbl != null:
+		_ult_money_lbl.text = "Дань из казны цели: %.0f (%d%%)" % [money_val, _ult_money_pct]
+	if GameBridge.sim.has_method("evaluate_ultimatum"):
+		var ev: Dictionary = GameBridge.sim.call("evaluate_ultimatum", GameBridge.player_country_id, _target_cid, dem)
+		var valid := bool(ev.get("valid", false))
+		var fear := int(ev.get("fear", 0))
+		var w := int(ev.get("demand_weight", 0))
+		var ch := int(ev.get("acceptance_chance", 0))
+		var will_acc := bool(ev.get("will_accept", false))
+		if _ult_eval_lbl != null:
+			_ult_eval_lbl.text = "Страх: %d%% | Вес требований: %d | Шанс уступки: %d%%" % [fear, w, ch]
+			_ult_eval_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN if will_acc else DesignTokens.ACCENT_RED)
+		if _ult_verdict_lbl != null:
+			_ult_verdict_lbl.text = str(ev.get("verdict_ru", ""))
+		if _ult_send_btn != null:
+			_ult_send_btn.disabled = not valid
+
+
+func _on_send_ultimatum_pressed() -> void:
+	if GameBridge.sim == null or _target_cid <= 0:
+		return
+	var dem := _build_ultimatum_demand_dict()
+	GameBridge.submit_command({
+		"action": "issue_ultimatum",
+		"target_id": _target_cid,
+		"demand": dem,
+	})
+	AudioSynth.play_confirm()
+	_set_ultimatum_mode(false)
+	refresh_content()
+	action_completed.emit()
 
 
 func open_for_country(cid: int, direct_war_confirm: bool = false) -> void:
@@ -647,6 +1013,9 @@ func open_for_country(cid: int, direct_war_confirm: bool = false) -> void:
 		return
 	_target_cid = cid
 	_selected_war_goal = "conquest"
+	_ultimatum_mode = false
+	if _ultimatum_box != null:
+		_ultimatum_box.visible = false
 	if _reply_panel != null:
 		_reply_panel.visible = false
 	_update_goal_btn_styles()
@@ -819,6 +1188,30 @@ func refresh_content() -> void:
 	_btn_colony.disabled = is_my_colony
 	_btn_colony.text = "Потребовать капитуляцию в колонию" if at_war else "Сделать колонией"
 	_btn_colony.tooltip_text = "Государство уже является вашей колонией" if is_my_colony else ("Потребовать перехода под протекторат после победы" if at_war else "Предложить или потребовать статус зависимой колонии")
+
+	# Refresh Fear Scale Card (0..100%) & Ultimatum button state
+	if _fear_bar != null and GameBridge.sim.has_method("get_country_fear_profile"):
+		var fp: Dictionary = GameBridge.sim.call("get_country_fear_profile", GameBridge.player_country_id, _target_cid)
+		var fscore := int(fp.get("fear", 0))
+		var flbl := str(fp.get("label_ru", "Бесстрашна"))
+		var fcd := int(fp.get("cooldown_days", 0))
+		_fear_bar.value = float(fscore)
+		var fcol := DesignTokens.ACCENT_RED if fscore >= 70 else (DesignTokens.ACCENT_AMBER if fscore >= 45 else (DesignTokens.ACCENT_BLUE if fscore >= 20 else DesignTokens.TEXT_SECONDARY))
+		_fear_bar.add_theme_stylebox_override("fill", DesignTokens.make_flat(fcol, fcol, 1, 0, 0, 0))
+		_fear_val_lbl.text = "%d%% — %s" % [fscore, flbl]
+		_fear_val_lbl.add_theme_color_override("font_color", fcol)
+		var fparts: Array[String] = []
+		for fac in fp.get("factors", []):
+			var dval := int(fac.get("delta", 0))
+			fparts.append("%s %s%d" % [str(fac.get("label", "")), "+" if dval > 0 else "", dval])
+		_fear_factors_lbl.text = " | ".join(fparts) if not fparts.is_empty() else "Нет значимых факторов страха."
+		if _btn_ultimatum != null:
+			var ult_ally := bool(tc.get("ally_with_player", false))
+			_btn_ultimatum.visible = not at_war
+			_btn_ultimatum.disabled = ult_ally or fcd > 0
+			_btn_ultimatum.text = ("УГРОЖАТЬ (кулдаун %d дн.)" % fcd) if fcd > 0 else "УГРОЖАТЬ (УЛЬТИМАТУМ)"
+			if _ultimatum_mode:
+				_update_ultimatum_preview()
 
 	var nt := int(me.get("nukes_tactical", 0))
 	var ns := int(me.get("nukes_strategic", 0))

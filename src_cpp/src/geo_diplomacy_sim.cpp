@@ -117,6 +117,8 @@ ActionSpec get_action_spec(DiploActionType t) {
         case DiploActionType::AID_REFUSED_EXPIRED:   return {-240,  40, -15,  730, -420, -45};
         case DiploActionType::PEACE_SIGNED:          return { 180,  25, -10,  365,  250,  20};
         case DiploActionType::ALLIANCE_FORMED:       return { 200,  35, -35,  730,  280,  10};
+        case DiploActionType::ULTIMATUM_YIELDED:     return {-380,  55, -20, 1095, -600, -65};
+        case DiploActionType::ULTIMATUM_REFUSED:     return {-420,  55, -25, 1095, -600, -70};
     }
     return {50, 20, -10, 180, 150, 0};
 }
@@ -1330,6 +1332,36 @@ void PixelWarSim::step_diplomacy_and_aid_daily() {
                                      ally ? 130 : 20, ally ? DCTX_PACT_VIOLATION : 0);
         }
     }
+
+    // 4. Expire ignored UltimatumOffers -> automatic refusal & war declaration!
+    for (auto &u : active_ultimatums) {
+        if (u.status == UltimatumStatus::OPEN && total_sim_days >= u.expires_day) {
+            u.status = UltimatumStatus::EXPIRED;
+            const CountryData *ca = get_country_ptr(u.actor_id);
+            const CountryData *ct = get_country_ptr(u.target_id);
+            if (ca && ct && ca->alive && ct->alive && !are_at_war(u.actor_id, u.target_id) && !are_allies(u.actor_id, u.target_id)) {
+                record_diplomatic_action(u.actor_id, u.target_id, DiploActionType::ULTIMATUM_REFUSED, 120, DCTX_AGGRESSIVE);
+                cmd_diplomacy_action(u.actor_id, u.target_id, "declare_war", "conquest");
+                push_event("diplomacy",
+                           ct->name + " проигнорировала ультиматум " + ca->name + " — объявлена война!",
+                           ct->cap_x, ct->cap_y, u.actor_id, u.target_id);
+            }
+            geo_net_version++;
+            geo_net_dirty = true;
+        }
+    }
+
+    // 5. Gradual decay of fear_memory_bonus every 30 days
+    if (total_sim_days > 0 && (total_sim_days % 30) == 0) {
+        for (auto it = fear_memory_bonus.begin(); it != fear_memory_bonus.end(); ) {
+            if (it->second > 1) {
+                it->second--;
+                ++it;
+            } else {
+                it = fear_memory_bonus.erase(it);
+            }
+        }
+    }
 }
 
 Dictionary PixelWarSim::get_aid_requests_snapshot(int32_t country_id) const {
@@ -1447,6 +1479,681 @@ Dictionary PixelWarSim::cmd_sign_peace_treaty_ex(int32_t actor_id, int32_t targe
 // ============================================================================
 // .pwsave v10 BINARY SERIALIZATION & COMPACT ENet DELTA SYNC
 // ============================================================================
+
+// ============================================================================
+// COERCIVE DIPLOMACY: FEAR SCALE (0..100%) & ULTIMATUMS (THREAT OF WAR)
+// ============================================================================
+
+namespace {
+
+inline uint64_t make_pair_key(int32_t actor_id, int32_t target_id) {
+    return (static_cast<uint64_t>(static_cast<uint32_t>(actor_id)) << 32) |
+           static_cast<uint64_t>(static_cast<uint32_t>(target_id));
+}
+
+inline const char *fear_level_label_ru(int32_t fear) {
+    if (fear >= 90) return "Паника";
+    if (fear >= 70) return "В ужасе";
+    if (fear >= 45) return "Опасается";
+    if (fear >= 20) return "Насторожена";
+    return "Бесстрашна";
+}
+
+} // namespace
+
+Dictionary PixelWarSim::get_country_fear_profile(int32_t viewer_cid, int32_t target_cid) const {
+    Dictionary out;
+    out["fear"] = 0;
+    out["label_ru"] = String::utf8("Бесстрашна");
+    out["cooldown_days"] = 0;
+    Array factors;
+
+    const CountryData *ca = get_country_ptr(viewer_cid);
+    const CountryData *ct = get_country_ptr(target_cid);
+    if (!ca || !ct || !ca->alive || !ct->alive || viewer_cid == target_cid) {
+        out["factors"] = factors;
+        return out;
+    }
+
+    auto compute_mil_power = [&](int32_t cid) -> double {
+        double p = 0.0;
+        const CountryData *c = get_country_ptr(cid);
+        if (!c || !c->alive) return 0.0;
+        for (const UnitData &u : units.dense()) {
+            if (u.country_id != cid || u.hp <= 0.0f) continue;
+            double w = 1.0;
+            if (u.domain == 1) w = 1.8;      // Naval
+            else if (u.domain == 2) w = 1.6; // Air
+            else if (u.type_id.find("tank") != std::string::npos || u.type_id == "mbt") w = 1.55;
+            else if (u.type_id == "artillery" || u.type_id == "mlrs") w = 1.35;
+            p += w * std::clamp(static_cast<double>(u.hp) / std::max(1.0, static_cast<double>(u.max_hp)), 0.2, 1.5);
+        }
+        p += std::sqrt(std::max(0.0, static_cast<double>(c->manpower)) / 50000.0) * 1.4;
+        p += std::sqrt(std::max(0.0, c->gdp_billions)) * 0.22;
+        return std::max(1.0, p);
+    };
+
+    double actor_pow = compute_mil_power(viewer_cid);
+    double target_pow = compute_mil_power(target_cid);
+
+    // Account for target's alliance & security guarantors (reduces fear!)
+    double ally_shield = 0.0;
+    int32_t ally_cnt = 0;
+    if (ct->alliance_id > 0) {
+        for (const auto &ckv : countries) {
+            const CountryData &oc = ckv.second;
+            if (oc.id == target_cid || oc.id == viewer_cid || !oc.alive) continue;
+            if (oc.alliance_id == ct->alliance_id) {
+                ally_shield += compute_mil_power(oc.id) * 0.45;
+                ally_cnt++;
+            }
+        }
+    }
+    for (const auto &g : security_guarantees) {
+        if (g.beneficiary_id == target_cid && g.guarantor_id != viewer_cid && g.days_remaining > 0) {
+            ally_shield += compute_mil_power(g.guarantor_id) * 0.40;
+            ally_cnt++;
+        }
+    }
+
+    // 1. Military superiority (0..+42)
+    double effective_def = target_pow + ally_shield * 0.65;
+    double ratio = actor_pow / std::max(1.0, effective_def);
+    int32_t mil_pts = 0;
+    if (ratio >= 1.0) {
+        mil_pts = std::clamp<int32_t>(static_cast<int32_t>(std::lround(std::log2(ratio) * 18.0 + 4.0)), 0, 42);
+    } else {
+        mil_pts = std::clamp<int32_t>(static_cast<int32_t>(std::lround(std::log2(std::max(0.125, ratio)) * 10.0)), -18, 0);
+    }
+    if (mil_pts != 0) {
+        Dictionary f;
+        f["label"] = String::utf8("Военный перевес");
+        f["delta"] = mil_pts;
+        factors.append(f);
+    }
+
+    // 2. Nuclear deterrence asymmetry (0..+24)
+    int32_t a_nukes = ca->nukes_tactical + ca->nukes_strategic * 2;
+    int32_t t_nukes = ct->nukes_tactical + ct->nukes_strategic * 2;
+    int32_t nuke_pts = 0;
+    if (a_nukes > 0 && t_nukes == 0) {
+        nuke_pts = std::clamp(12 + a_nukes, 12, 24);
+    } else if (a_nukes > t_nukes * 2 && a_nukes >= 4) {
+        nuke_pts = std::clamp(6 + (a_nukes - t_nukes) / 2, 6, 14);
+    } else if (t_nukes > 0 && a_nukes == 0) {
+        nuke_pts = -14;
+    }
+    if (nuke_pts != 0) {
+        Dictionary f;
+        f["label"] = String::utf8("Ядерный фактор");
+        f["delta"] = nuke_pts;
+        factors.append(f);
+    }
+
+    // 3. Border proximity & troop concentration near target territory (0..+18)
+    bool neighbors = are_neighbors(viewer_cid, target_cid);
+    int32_t border_units = 0;
+    const float sc = static_cast<float>(std::max(1, grid_w)) / 320.0f;
+    const float near_r2 = (42.0f * sc) * (42.0f * sc);
+    for (const UnitData &u : units.dense()) {
+        if (u.country_id != viewer_cid || u.hp <= 0.0f || u.garrison_base_id > 0) continue;
+        float dx = u.x - ct->cap_x;
+        float dy = u.y - ct->cap_y;
+        if (dx * dx + dy * dy <= near_r2 * 2.25f) {
+            border_units++;
+            if (border_units >= 25) break;
+        }
+    }
+    int32_t prox_pts = (neighbors ? 8 : 0) + std::min(10, border_units / 2);
+    if (!neighbors && border_units == 0) {
+        float dx = ca->cap_x - ct->cap_x;
+        float dy = ca->cap_y - ct->cap_y;
+        float dist = std::sqrt(dx * dx + dy * dy);
+        if (dist > 140.0f * sc) prox_pts -= 8; // Far away with no forward presence
+    }
+    if (prox_pts != 0) {
+        Dictionary f;
+        f["label"] = String::utf8(neighbors ? "Войска у границ" : "Близость сил");
+        f["delta"] = prox_pts;
+        factors.append(f);
+    }
+
+    // 4. Target exhaustion: active wars & low stability (0..+16)
+    int32_t exh_pts = 0;
+    if (!ct->wars_with.empty()) exh_pts += std::min<int32_t>(12, static_cast<int32_t>(ct->wars_with.size()) * 7);
+    if (ct->stability < 55.0) exh_pts += static_cast<int32_t>(std::lround((55.0 - ct->stability) * 0.16));
+    exh_pts = std::clamp(exh_pts, 0, 16);
+    if (exh_pts > 0) {
+        Dictionary f;
+        f["label"] = String::utf8("Истощение и войны цели");
+        f["delta"] = exh_pts;
+        factors.append(f);
+    }
+
+    // 5. Alliance & guarantee deterrence (-20..0)
+    int32_t ally_pen = 0;
+    if (ally_shield > target_pow * 0.6 && ally_cnt > 0) {
+        ally_pen = -std::clamp<int32_t>(static_cast<int32_t>(std::lround(std::min(20.0, 5.0 + (ally_shield / std::max(1.0, actor_pow)) * 12.0))), 4, 20);
+        Dictionary f;
+        f["label"] = String::utf8("Защита альянса / гарантов");
+        f["delta"] = ally_pen;
+        factors.append(f);
+    }
+
+    // 6. Reputation of aggression + past threat memory (0..+20)
+    int32_t rep_pts = 0;
+    const CountryEcoProfile *ea = get_eco_ptr(viewer_cid);
+    if (ea && ea->global_trust < 600) {
+        rep_pts += std::min(10, (600 - ea->global_trust) / 35);
+    }
+    auto fmit = fear_memory_bonus.find(make_pair_key(viewer_cid, target_cid));
+    if (fmit != fear_memory_bonus.end()) {
+        rep_pts += std::min(14, fmit->second);
+    }
+    if (rep_pts > 0) {
+        Dictionary f;
+        f["label"] = String::utf8("Репутация и прошлые угрозы");
+        f["delta"] = rep_pts;
+        factors.append(f);
+    }
+
+    int32_t raw_fear = mil_pts + nuke_pts + prox_pts + exh_pts + ally_pen + rep_pts;
+    if (are_allies(viewer_cid, target_cid)) raw_fear = std::min(raw_fear, 15);
+    if (ct->overlord_id == viewer_cid) raw_fear = std::max(raw_fear, 78);
+    int32_t fear = std::clamp(raw_fear, 0, 100);
+
+    int32_t cd_left = 0;
+    auto cdit = ultimatum_cooldown_until_day.find(make_pair_key(viewer_cid, target_cid));
+    if (cdit != ultimatum_cooldown_until_day.end() && cdit->second > total_sim_days) {
+        cd_left = cdit->second - total_sim_days;
+    }
+
+    out["fear"] = fear;
+    out["label_ru"] = String::utf8(fear_level_label_ru(fear));
+    out["factors"] = factors;
+    out["cooldown_days"] = cd_left;
+    out["actor_power"] = actor_pow;
+    out["target_power"] = target_pow;
+    out["ally_shield"] = ally_shield;
+    return out;
+}
+
+Dictionary PixelWarSim::evaluate_ultimatum(int32_t actor_id, int32_t target_id, const Dictionary &demand) const {
+    Dictionary res;
+    res["valid"] = false;
+    res["will_accept"] = false;
+    res["acceptance_chance"] = 0;
+    res["fear"] = 0;
+    res["demand_weight"] = 0;
+    res["verdict_ru"] = String::utf8("Некорректные параметры ультиматума.");
+
+    const CountryData *ca = get_country_ptr(actor_id);
+    const CountryData *ct = get_country_ptr(target_id);
+    if (!ca || !ct || !ca->alive || !ct->alive || actor_id == target_id) {
+        return res;
+    }
+    if (are_at_war(actor_id, target_id)) {
+        res["verdict_ru"] = String::utf8("Вы уже находитесь в состоянии войны с этой страной.");
+        return res;
+    }
+    if (are_allies(actor_id, target_id)) {
+        res["verdict_ru"] = String::utf8("Нельзя предъявить ультиматум военному союзнику.");
+        return res;
+    }
+    auto cdit = ultimatum_cooldown_until_day.find(make_pair_key(actor_id, target_id));
+    if (cdit != ultimatum_cooldown_until_day.end() && cdit->second > total_sim_days) {
+        int32_t left = cdit->second - total_sim_days;
+        res["verdict_ru"] = String::utf8(("Повторный ультиматум возможен через " + std::to_string(left) + " дн.").c_str());
+        return res;
+    }
+
+    // Check if an open ultimatum already exists between these two countries
+    for (const auto &u : active_ultimatums) {
+        if (u.status == UltimatumStatus::OPEN && u.actor_id == actor_id && u.target_id == target_id) {
+            res["verdict_ru"] = String::utf8("Ультиматум этой стране уже отправлен и ожидает ответа.");
+            return res;
+        }
+    }
+
+    Dictionary fp = get_country_fear_profile(actor_id, target_id);
+    int32_t fear = int32_t(fp.get("fear", 0));
+    const CountryEcoProfile *et = get_eco_ptr(target_id);
+
+    int64_t money_cents = std::max<int64_t>(0, int64_t(demand.get("money_cents", 0)));
+    if (money_cents == 0 && double(demand.get("money", 0.0)) > 0.0) {
+        money_cents = double_to_cents(double(demand.get("money", 0.0)));
+    }
+    if (et) money_cents = std::min(money_cents, std::max<int64_t>(0, et->treasury_cents));
+
+    int32_t comm_id = int32_t(demand.get("commodity_id", 0));
+    int64_t comm_qty = std::max<int64_t>(0, int64_t(demand.get("commodity_qty", 0)));
+    if (et && comm_id > 0 && static_cast<size_t>(comm_id) < COMMODITY_COUNT) {
+        comm_qty = std::min(comm_qty, std::max<int64_t>(0, et->stock[static_cast<size_t>(comm_id)]));
+    } else {
+        comm_qty = 0;
+    }
+
+    Array reg_arr = demand.get("region_ids", Array());
+    std::vector<int32_t> valid_regs;
+    int32_t total_target_regs = 0;
+    for (const auto &rkv : regions) {
+        if (rkv.second.owner_id == target_id) total_target_regs++;
+    }
+    bool includes_capital = false;
+    int64_t req_pop = 0;
+    for (int i = 0; i < reg_arr.size(); ++i) {
+        int32_t rid = int32_t(reg_arr[i]);
+        auto rit = regions.find(rid);
+        if (rit != regions.end() && rit->second.owner_id == target_id) {
+            if (std::find(valid_regs.begin(), valid_regs.end(), rid) == valid_regs.end()) {
+                valid_regs.push_back(rid);
+                if (rit->second.is_capital) includes_capital = true;
+                req_pop += rit->second.population;
+            }
+        }
+    }
+    if (total_target_regs > 0 && static_cast<int32_t>(valid_regs.size()) >= total_target_regs) {
+        res["verdict_ru"] = String::utf8("Нельзя забрать все регионы страны сразу — оставьте хотя бы один регион или потребуйте вассалитет.");
+        return res;
+    }
+
+    bool want_access = bool(demand.get("mil_access", false)) && !has_military_access(actor_id, target_id);
+    bool want_vassal = bool(demand.get("vassalize", false)) && (ct->overlord_id != actor_id);
+
+    if (money_cents <= 0 && comm_qty <= 0 && valid_regs.empty() && !want_access && !want_vassal) {
+        res["verdict_ru"] = String::utf8("Выберите хотя бы одно требование (деньги, ресурсы, территории, проход или вассалитет).");
+        return res;
+    }
+
+    // Calculate demand weight (0..135)
+    int32_t weight = 12; // Base sovereignty pride against any threat
+    if (money_cents > 0) {
+        double treas = et ? std::max(10000.0, static_cast<double>(et->treasury_cents)) : 100000.0;
+        double frac = std::clamp(static_cast<double>(money_cents) / treas, 0.0, 1.0);
+        weight += std::clamp<int32_t>(static_cast<int32_t>(std::lround(8.0 + frac * 34.0)), 8, 42);
+    }
+    if (comm_qty > 0 && et) {
+        double stk = std::max(100.0, static_cast<double>(et->stock[static_cast<size_t>(comm_id)]));
+        double frac = std::clamp(static_cast<double>(comm_qty) / stk, 0.0, 1.0);
+        weight += std::clamp<int32_t>(static_cast<int32_t>(std::lround(7.0 + frac * 24.0)), 7, 31);
+    }
+    if (!valid_regs.empty()) {
+        double reg_frac = static_cast<double>(valid_regs.size()) / static_cast<double>(std::max(1, total_target_regs));
+        double pop_frac = static_cast<double>(req_pop) / static_cast<double>(std::max<int64_t>(1, ct->total_population));
+        weight += static_cast<int32_t>(std::lround(22.0 + valid_regs.size() * 11.0 + reg_frac * 35.0 + pop_frac * 20.0));
+        if (includes_capital) weight += 32;
+    }
+    if (want_access) weight += 16;
+    if (want_vassal) {
+        weight += 62;
+        if (ct->gdp_billions > 800.0 || ct->total_population > 45000000) weight += 28; // Great powers resist vassalization!
+    }
+
+    // Target pride for major powers
+    if (ct->nukes_strategic > 0) weight += 14;
+    if (ct->gdp_billions > 1500.0) weight += 10;
+
+    int32_t margin = fear - weight;
+    int32_t chance = std::clamp(50 + margin * 3, 0, 100);
+    bool will_accept = (margin >= 0);
+
+    std::string verdict;
+    if (!ct->is_ai) {
+        verdict = "Цель управляется игроком: ультиматум будет отправлен на рассмотрение (10 дн., при отказе или истечении срока — война).";
+    } else if (margin >= 15) {
+        verdict = ct->name + " в панике перед вашей мощью и почти наверняка выполнит требования.";
+    } else if (margin >= 0) {
+        verdict = ct->name + " опасается войны и с высокой вероятностью уступит ультиматуму.";
+    } else if (margin >= -15) {
+        verdict = ct->name + " скорее откажется и примет бой — снизьте требования или усильте давление у границ.";
+    } else {
+        verdict = ct->name + " не боится вас достаточно для таких уступок и гарантированно выберет войну!";
+    }
+
+    res["valid"] = true;
+    res["fear"] = fear;
+    res["fear_label"] = fp.get("label_ru", String::utf8("Бесстрашна"));
+    res["demand_weight"] = weight;
+    res["margin"] = margin;
+    res["acceptance_chance"] = chance;
+    res["will_accept"] = will_accept;
+    res["target_is_ai"] = ct->is_ai;
+    res["verdict_ru"] = String::utf8(verdict.c_str());
+    return res;
+}
+
+Dictionary PixelWarSim::execute_ultimatum_terms(UltimatumOffer &u) {
+    Dictionary res;
+    res["ok"] = false;
+    CountryData *ca = get_country_ptr(u.actor_id);
+    CountryData *ct = get_country_ptr(u.target_id);
+    if (!ca || !ct || !ca->alive || !ct->alive) return res;
+
+    std::vector<std::string> done_parts;
+
+    // 1. Money tribute (strict int64 double-entry transfer!)
+    if ((u.demand_flags & ULTI_FLAG_MONEY) && u.demand_money_cents > 0) {
+        const CountryEcoProfile *et = get_eco_ptr(u.target_id);
+        int64_t pay = et ? std::min(u.demand_money_cents, std::max<int64_t>(0, et->treasury_cents)) : 0;
+        if (pay > 0 && ledger_transfer_money(u.target_id, u.actor_id, pay)) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.0f казны", static_cast<double>(pay) / 100.0);
+            done_parts.push_back(buf);
+        }
+    }
+
+    // 2. Strategic resource tribute
+    if ((u.demand_flags & ULTI_FLAG_COMMODITY) && u.demand_commodity_qty > 0 &&
+        u.demand_commodity_id > 0 && u.demand_commodity_id < COMMODITY_COUNT) {
+        const CountryEcoProfile *et = get_eco_ptr(u.target_id);
+        int64_t qty = et ? std::min(u.demand_commodity_qty, std::max<int64_t>(0, et->stock[u.demand_commodity_id])) : 0;
+        if (qty > 0 && ledger_transfer_commodity(u.target_id, u.actor_id, u.demand_commodity_id, qty)) {
+            const auto &cat = get_commodity_catalog();
+            std::string cname = cat[u.demand_commodity_id].name_ru;
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "%lld ед. (%s)", static_cast<long long>(qty / QTY_SCALE), cname.c_str());
+            done_parts.push_back(buf);
+        }
+    }
+
+    // 3. Territory transfer (regions + all owned cells)
+    if ((u.demand_flags & ULTI_FLAG_REGIONS) && !u.demand_region_ids.empty()) {
+        std::unordered_set<int32_t> reg_set;
+        for (int32_t rid : u.demand_region_ids) {
+            auto rit = regions.find(rid);
+            if (rit != regions.end() && rit->second.owner_id == u.target_id) {
+                reg_set.insert(rid);
+                rit->second.owner_id = u.actor_id;
+                rit->second.core_owner_id = u.actor_id;
+                rit->second.is_capital = false;
+                net_dirty_regions.insert(rid);
+            }
+        }
+        if (!reg_set.empty()) {
+            for (size_t idx = 0; idx < cell_owner.size(); ++idx) {
+                if (cell_owner[idx] == static_cast<uint16_t>(u.target_id) &&
+                    reg_set.count(static_cast<int32_t>(cell_region[idx]))) {
+                    cell_owner[idx] = static_cast<uint16_t>(u.actor_id);
+                    clear_cell_capture(static_cast<uint32_t>(idx));
+                    mark_cell_dirty(static_cast<uint32_t>(idx), false);
+                }
+            }
+            // Relocate target units standing on ceded land back to target capital so none get stranded
+            for (UnitData &un : units.dense()) {
+                if (un.country_id == u.target_id && un.domain == 0 && un.hp > 0.0f) {
+                    int gx = std::clamp(static_cast<int>(un.x), 0, grid_w - 1);
+                    int gy = std::clamp(static_cast<int>(un.y), 0, grid_h - 1);
+                    uint32_t cidx = static_cast<uint32_t>(gy * grid_w + gx);
+                    if (cidx < cell_owner.size() && cell_owner[cidx] == static_cast<uint16_t>(u.actor_id)) {
+                        un.x = ct->cap_x;
+                        un.y = ct->cap_y;
+                        un.target_x = ct->cap_x;
+                        un.target_y = ct->cap_y;
+                        un.path_waypoints.clear();
+                    }
+                }
+            }
+            regions_version++;
+            cap_regions_dirty = true;
+            supply_dirty = true;
+            palette_dirty = true;
+            recompute_country_aggregates();
+            rebuild_country_neighbors();
+            done_parts.push_back(std::to_string(reg_set.size()) + " рег.");
+        }
+    }
+
+    // 4. Forced Military Access
+    if (u.demand_flags & ULTI_FLAG_MIL_ACCESS) {
+        if (std::find(ca->mil_access_with.begin(), ca->mil_access_with.end(), u.target_id) == ca->mil_access_with.end()) {
+            ca->mil_access_with.push_back(u.target_id);
+        }
+        if (std::find(ct->mil_access_with.begin(), ct->mil_access_with.end(), u.actor_id) == ct->mil_access_with.end()) {
+            ct->mil_access_with.push_back(u.actor_id);
+        }
+        invalidate_nav_diplomacy();
+        done_parts.push_back("право прохода");
+    }
+
+    // 5. Forced Vassalization / Protectorate
+    if (u.demand_flags & ULTI_FLAG_VASSALIZE) {
+        ct->overlord_id = u.actor_id;
+        ct->alliance_id = ca->alliance_id;
+        if (std::find(ca->mil_access_with.begin(), ca->mil_access_with.end(), u.target_id) == ca->mil_access_with.end()) {
+            ca->mil_access_with.push_back(u.target_id);
+        }
+        if (std::find(ct->mil_access_with.begin(), ct->mil_access_with.end(), u.actor_id) == ct->mil_access_with.end()) {
+            ct->mil_access_with.push_back(u.actor_id);
+        }
+        palette_dirty = true;
+        invalidate_nav_diplomacy();
+        done_parts.push_back("вассалитет");
+    }
+
+    sync_all_legacy_from_eco();
+    record_diplomatic_action(u.actor_id, u.target_id, DiploActionType::ULTIMATUM_YIELDED, 120, DCTX_AGGRESSIVE);
+    fear_memory_bonus[make_pair_key(u.actor_id, u.target_id)] =
+        std::min(20, fear_memory_bonus[make_pair_key(u.actor_id, u.target_id)] + 12);
+    ultimatum_cooldown_until_day[make_pair_key(u.actor_id, u.target_id)] = total_sim_days + 30;
+    geo_net_version++;
+    geo_net_dirty = true;
+
+    std::string summary;
+    for (size_t i = 0; i < done_parts.size(); ++i) {
+        if (i > 0) summary += ", ";
+        summary += done_parts[i];
+    }
+    if (summary.empty()) summary = "уступки";
+    std::string msg = ct->name + " испугалась войны и приняла ультиматум " + ca->name + " (" + summary + ").";
+    push_event("diplomacy", msg, ct->cap_x, ct->cap_y, u.actor_id, u.target_id);
+
+    res["ok"] = true;
+    res["accepted"] = true;
+    res["war_started"] = false;
+    res["message"] = String::utf8(msg.c_str());
+    return res;
+}
+
+Dictionary PixelWarSim::cmd_issue_ultimatum(int32_t actor_id, int32_t target_id, const Dictionary &demand) {
+    Dictionary ev = evaluate_ultimatum(actor_id, target_id, demand);
+    if (!bool(ev.get("valid", false))) {
+        Dictionary err;
+        err["ok"] = false;
+        err["accepted"] = false;
+        err["war_started"] = false;
+        err["message"] = ev.get("verdict_ru", String::utf8("Невозможно предъявить ультиматум."));
+        return err;
+    }
+
+    CountryData *ca = get_country_ptr(actor_id);
+    CountryData *ct = get_country_ptr(target_id);
+    const CountryEcoProfile *et = get_eco_ptr(target_id);
+
+    UltimatumOffer u;
+    u.id = next_ultimatum_id++;
+    u.actor_id = actor_id;
+    u.target_id = target_id;
+    u.fear_at_issue = int32_t(ev.get("fear", 0));
+    u.demand_weight = int32_t(ev.get("demand_weight", 0));
+    u.created_day = total_sim_days;
+    u.expires_day = total_sim_days + 10;
+    u.status = UltimatumStatus::OPEN;
+
+    int64_t money_cents = std::max<int64_t>(0, int64_t(demand.get("money_cents", 0)));
+    if (money_cents == 0 && double(demand.get("money", 0.0)) > 0.0) {
+        money_cents = double_to_cents(double(demand.get("money", 0.0)));
+    }
+    if (et) money_cents = std::min(money_cents, std::max<int64_t>(0, et->treasury_cents));
+    if (money_cents > 0) {
+        u.demand_flags |= ULTI_FLAG_MONEY;
+        u.demand_money_cents = money_cents;
+    }
+
+    int32_t comm_id = int32_t(demand.get("commodity_id", 0));
+    int64_t comm_qty = std::max<int64_t>(0, int64_t(demand.get("commodity_qty", 0)));
+    if (et && comm_id > 0 && static_cast<size_t>(comm_id) < COMMODITY_COUNT && comm_qty > 0) {
+        comm_qty = std::min(comm_qty, std::max<int64_t>(0, et->stock[static_cast<size_t>(comm_id)]));
+        if (comm_qty > 0) {
+            u.demand_flags |= ULTI_FLAG_COMMODITY;
+            u.demand_commodity_id = static_cast<uint16_t>(comm_id);
+            u.demand_commodity_qty = comm_qty;
+        }
+    }
+
+    Array reg_arr = demand.get("region_ids", Array());
+    for (int i = 0; i < reg_arr.size(); ++i) {
+        int32_t rid = int32_t(reg_arr[i]);
+        auto rit = regions.find(rid);
+        if (rit != regions.end() && rit->second.owner_id == target_id) {
+            if (std::find(u.demand_region_ids.begin(), u.demand_region_ids.end(), rid) == u.demand_region_ids.end()) {
+                u.demand_region_ids.push_back(rid);
+            }
+        }
+    }
+    if (!u.demand_region_ids.empty()) u.demand_flags |= ULTI_FLAG_REGIONS;
+    if (bool(demand.get("mil_access", false)) && !has_military_access(actor_id, target_id)) {
+        u.demand_flags |= ULTI_FLAG_MIL_ACCESS;
+    }
+    if (bool(demand.get("vassalize", false)) && ct->overlord_id != actor_id) {
+        u.demand_flags |= ULTI_FLAG_VASSALIZE;
+    }
+
+    // Build human-readable summary
+    std::vector<std::string> parts;
+    if (u.demand_flags & ULTI_FLAG_MONEY) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.0f казны", static_cast<double>(u.demand_money_cents) / 100.0);
+        parts.push_back(buf);
+    }
+    if (u.demand_flags & ULTI_FLAG_COMMODITY) {
+        const auto &cat = get_commodity_catalog();
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "%lld ед. %s", static_cast<long long>(u.demand_commodity_qty / QTY_SCALE), cat[u.demand_commodity_id].name_ru);
+        parts.push_back(buf);
+    }
+    if (u.demand_flags & ULTI_FLAG_REGIONS) {
+        std::string rnames;
+        for (size_t i = 0; i < std::min<size_t>(u.demand_region_ids.size(), 3); ++i) {
+            if (i > 0) rnames += ", ";
+            auto rit = regions.find(u.demand_region_ids[i]);
+            rnames += (rit != regions.end()) ? rit->second.city_name : ("#" + std::to_string(u.demand_region_ids[i]));
+        }
+        if (u.demand_region_ids.size() > 3) rnames += " (+" + std::to_string(u.demand_region_ids.size() - 3) + ")";
+        parts.push_back("территории: " + rnames);
+    }
+    if (u.demand_flags & ULTI_FLAG_MIL_ACCESS) parts.push_back("право прохода");
+    if (u.demand_flags & ULTI_FLAG_VASSALIZE) parts.push_back("вассалитет");
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0) u.summary_ru += "; ";
+        u.summary_ru += parts[i];
+    }
+
+    // Case 1: Target is controlled by a HUMAN player (multiplayer) -> queue pending ultimatum for response
+    if (!ct->is_ai) {
+        active_ultimatums.push_back(u);
+        geo_net_version++;
+        geo_net_dirty = true;
+        std::string ev_msg = ca->name + " предъявила ультиматум " + ct->name + " (" + u.summary_ru + ")! Срок ответа: 10 дн.";
+        push_event("diplomacy", ev_msg, ct->cap_x, ct->cap_y, actor_id, target_id);
+        Dictionary out;
+        out["ok"] = true;
+        out["pending_player"] = true;
+        out["accepted"] = false;
+        out["war_started"] = false;
+        out["ultimatum_id"] = u.id;
+        out["message"] = String::utf8(("Ультиматум отправлен игроку (" + ct->name + "). Ожидание ответа (10 дн.)...").c_str());
+        return out;
+    }
+
+    // Case 2: Target is AI -> immediate deterministic resolution based on Fear vs Demand Weight
+    bool accepts = bool(ev.get("will_accept", false));
+    if (accepts) {
+        u.status = UltimatumStatus::ACCEPTED;
+        return execute_ultimatum_terms(u);
+    } else {
+        u.status = UltimatumStatus::REJECTED;
+        record_diplomatic_action(actor_id, target_id, DiploActionType::ULTIMATUM_REFUSED, 120, DCTX_AGGRESSIVE);
+        ultimatum_cooldown_until_day[make_pair_key(actor_id, target_id)] = total_sim_days + 30;
+        cmd_diplomacy_action(actor_id, target_id, "declare_war", "conquest");
+        geo_net_version++;
+        geo_net_dirty = true;
+        std::string msg = ct->name + " отвергла ультиматум " + ca->name + " (" + u.summary_ru + ") — началась война!";
+        push_event("diplomacy", msg, ct->cap_x, ct->cap_y, actor_id, target_id);
+        Dictionary out;
+        out["ok"] = true;
+        out["accepted"] = false;
+        out["war_started"] = true;
+        out["message"] = String::utf8(msg.c_str());
+        return out;
+    }
+}
+
+Dictionary PixelWarSim::cmd_respond_ultimatum(int32_t responder_id, int32_t ultimatum_id, bool accept) {
+    Dictionary err;
+    err["ok"] = false;
+    err["message"] = String::utf8("Ультиматум не найден или уже закрыт.");
+
+    for (auto &u : active_ultimatums) {
+        if (u.id != ultimatum_id || u.status != UltimatumStatus::OPEN) continue;
+        if (u.target_id != responder_id) {
+            err["message"] = String::utf8("Вы не являетесь адресатом этого ультиматума.");
+            return err;
+        }
+        const CountryData *ca = get_country_ptr(u.actor_id);
+        const CountryData *ct = get_country_ptr(u.target_id);
+        if (!ca || !ct || !ca->alive || !ct->alive) {
+            u.status = UltimatumStatus::EXPIRED;
+            return err;
+        }
+        if (accept) {
+            u.status = UltimatumStatus::ACCEPTED;
+            return execute_ultimatum_terms(u);
+        } else {
+            u.status = UltimatumStatus::REJECTED;
+            record_diplomatic_action(u.actor_id, u.target_id, DiploActionType::ULTIMATUM_REFUSED, 120, DCTX_AGGRESSIVE);
+            ultimatum_cooldown_until_day[make_pair_key(u.actor_id, u.target_id)] = total_sim_days + 30;
+            cmd_diplomacy_action(u.actor_id, u.target_id, "declare_war", "conquest");
+            geo_net_version++;
+            geo_net_dirty = true;
+            std::string msg = ct->name + " отклонила ультиматум " + ca->name + " — объявлена война!";
+            push_event("diplomacy", msg, ct->cap_x, ct->cap_y, u.actor_id, u.target_id);
+            Dictionary out;
+            out["ok"] = true;
+            out["accepted"] = false;
+            out["war_started"] = true;
+            out["message"] = String::utf8(msg.c_str());
+            return out;
+        }
+    }
+    return err;
+}
+
+Dictionary PixelWarSim::get_ultimatums_snapshot(int32_t country_id) const {
+    Dictionary out;
+    Array inc, outg;
+    for (const auto &u : active_ultimatums) {
+        if (u.status != UltimatumStatus::OPEN) continue;
+        if (u.target_id != country_id && u.actor_id != country_id) continue;
+        Dictionary d;
+        d["id"] = u.id;
+        d["actor_id"] = u.actor_id;
+        d["target_id"] = u.target_id;
+        const CountryData *ca = get_country_ptr(u.actor_id);
+        const CountryData *ct = get_country_ptr(u.target_id);
+        d["actor_name"] = String::utf8(ca ? ca->name.c_str() : "?");
+        d["target_name"] = String::utf8(ct ? ct->name.c_str() : "?");
+        d["demand_flags"] = static_cast<int32_t>(u.demand_flags);
+        d["money"] = static_cast<double>(u.demand_money_cents) / 100.0;
+        d["summary_ru"] = String::utf8(u.summary_ru.c_str());
+        d["fear_at_issue"] = u.fear_at_issue;
+        d["days_left"] = std::max(0, u.expires_day - total_sim_days);
+        if (u.target_id == country_id) inc.append(d);
+        else outg.append(d);
+    }
+    out["incoming"] = inc;
+    out["outgoing"] = outg;
+    return out;
+}
 
 void PixelWarSim::serialize_geo_economy_v10(std::vector<uint8_t> &out_buf) const {
     GeoBinW w{out_buf};
@@ -1608,6 +2315,28 @@ void PixelWarSim::serialize_geo_economy_v10(std::vector<uint8_t> &out_buf) const
         w.pod(u.expeditionary_host_id);
         w.pod(u.expeditionary_mode);
         w.pod(u.surrogate_built);
+    }
+
+    // Optional backward-compatible tail: Ultimatums & Fear Memory ("ULT1")
+    constexpr uint32_t kUltMagic = 0x554C5431u;
+    w.pod(kUltMagic);
+    w.pod(next_ultimatum_id);
+    w.pod(static_cast<uint32_t>(active_ultimatums.size()));
+    for (const auto &u : active_ultimatums) {
+        w.pod(u.id); w.pod(u.actor_id); w.pod(u.target_id); w.pod(u.demand_flags);
+        w.pod(u.demand_money_cents); w.pod(u.demand_commodity_id); w.pod(u.demand_commodity_qty);
+        w.i32_vec(u.demand_region_ids);
+        w.pod(u.fear_at_issue); w.pod(u.demand_weight);
+        w.pod(u.created_day); w.pod(u.expires_day); w.pod(u.status);
+        w.str(u.summary_ru);
+    }
+    w.pod(static_cast<uint32_t>(ultimatum_cooldown_until_day.size()));
+    for (const auto &kv : ultimatum_cooldown_until_day) {
+        w.pod(kv.first); w.pod(kv.second);
+    }
+    w.pod(static_cast<uint32_t>(fear_memory_bonus.size()));
+    for (const auto &kv : fear_memory_bonus) {
+        w.pod(kv.first); w.pod(kv.second);
     }
 }
 
@@ -1871,6 +2600,47 @@ bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, 
             up->expeditionary_host_id = eh;
             up->expeditionary_mode = em;
             up->surrogate_built = sb;
+        }
+    }
+    active_ultimatums.clear();
+    ultimatum_cooldown_until_day.clear();
+    fear_memory_bonus.clear();
+    next_ultimatum_id = 1;
+    if (r.ok && pos + sizeof(uint32_t) <= size) {
+        uint32_t magic = r.pod<uint32_t>();
+        if (r.ok && magic == 0x554C5431u) {
+            next_ultimatum_id = r.pod<int32_t>();
+            uint32_t un = r.pod<uint32_t>();
+            if (r.ok && un < 4096) {
+                active_ultimatums.reserve(un);
+                for (uint32_t i = 0; i < un && r.ok; ++i) {
+                    UltimatumOffer u;
+                    u.id = r.pod<int32_t>(); u.actor_id = r.pod<int32_t>(); u.target_id = r.pod<int32_t>();
+                    u.demand_flags = r.pod<uint32_t>(); u.demand_money_cents = r.pod<int64_t>();
+                    u.demand_commodity_id = r.pod<uint16_t>(); u.demand_commodity_qty = r.pod<int64_t>();
+                    u.demand_region_ids = r.i32_vec();
+                    u.fear_at_issue = r.pod<int32_t>(); u.demand_weight = r.pod<int32_t>();
+                    u.created_day = r.pod<int32_t>(); u.expires_day = r.pod<int32_t>();
+                    u.status = r.pod<UltimatumStatus>(); u.summary_ru = r.str();
+                    active_ultimatums.push_back(std::move(u));
+                }
+            }
+            uint32_t cdn = r.pod<uint32_t>();
+            if (r.ok && cdn < 16384) {
+                for (uint32_t i = 0; i < cdn && r.ok; ++i) {
+                    uint64_t k = r.pod<uint64_t>();
+                    int32_t v = r.pod<int32_t>();
+                    ultimatum_cooldown_until_day[k] = v;
+                }
+            }
+            uint32_t fbn = r.pod<uint32_t>();
+            if (r.ok && fbn < 16384) {
+                for (uint32_t i = 0; i < fbn && r.ok; ++i) {
+                    uint64_t k = r.pod<uint64_t>();
+                    int32_t v = r.pod<int32_t>();
+                    fear_memory_bonus[k] = v;
+                }
+            }
         }
     }
     sync_all_legacy_from_eco();

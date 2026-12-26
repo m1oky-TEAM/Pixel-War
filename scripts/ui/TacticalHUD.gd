@@ -4877,12 +4877,22 @@ func _refresh_aid_requests_cards() -> void:
 	var outg: Array = snap.get("outgoing", [])
 	var exp_arr: Array = snap.get("expeditionary_sent", [])
 	var exp_cnt: int = exp_arr.size()
+	var ult_inc: Array = []
+	var ult_out: Array = []
+	if GameBridge.sim.has_method("get_ultimatums_snapshot"):
+		var usnap: Dictionary = GameBridge.sim.call("get_ultimatums_snapshot", cid)
+		ult_inc = usnap.get("incoming", [])
+		ult_out = usnap.get("outgoing", [])
 
-	var sig_parts: Array[String] = [str(inc.size()), str(outg.size()), str(exp_cnt)]
+	var sig_parts: Array[String] = [str(inc.size()), str(outg.size()), str(exp_cnt), str(ult_inc.size()), str(ult_out.size())]
 	for r in inc:
 		sig_parts.append("%d:%d:%d" % [int(r.get("id", 0)), int(r.get("status", 0)), int(r.get("days_left", 0))])
 	for r in outg:
 		sig_parts.append("o%d:%d" % [int(r.get("id", 0)), int(r.get("status", 0))])
+	for u in ult_inc:
+		sig_parts.append("ui%d:%d" % [int(u.get("id", 0)), int(u.get("days_left", 0))])
+	for u in ult_out:
+		sig_parts.append("uo%d:%d" % [int(u.get("id", 0)), int(u.get("days_left", 0))])
 	var sig := "|".join(sig_parts)
 	if sig == _aid_sig:
 		return
@@ -4891,19 +4901,27 @@ func _refresh_aid_requests_cards() -> void:
 	if _ev_aid_box != null:
 		for ch in _ev_aid_box.get_children():
 			ch.queue_free()
-		_ev_aid_box.visible = not inc.is_empty()
+		_ev_aid_box.visible = (not inc.is_empty()) or (not ult_inc.is_empty())
+		for u in ult_inc:
+			_ev_aid_box.add_child(_build_ultimatum_card(u, true))
 		for r in inc:
 			_ev_aid_box.add_child(_build_aid_request_card(r, true))
+		if not ult_inc.is_empty() and _ev_panel != null and not _ev_panel.visible:
+			_set_event_feed_collapsed(false)
 
 	if _aid_requests_box != null:
 		for ch in _aid_requests_box.get_children():
 			ch.queue_free()
-		if inc.is_empty() and outg.is_empty() and exp_cnt <= 0:
+		if inc.is_empty() and outg.is_empty() and exp_cnt <= 0 and ult_inc.is_empty() and ult_out.is_empty():
 			var nl := Label.new()
-			nl.text = "Входящих и исходящих запросов о помощи сейчас нет."
+			nl.text = "Входящих и исходящих запросов о помощи и ультиматумов сейчас нет."
 			DesignTokens.apply_ui(nl, 10, "regular", DesignTokens.TEXT_SECONDARY)
 			_aid_requests_box.add_child(nl)
 		else:
+			for u in ult_inc:
+				_aid_requests_box.add_child(_build_ultimatum_card(u, true))
+			for u in ult_out:
+				_aid_requests_box.add_child(_build_ultimatum_card(u, false))
 			for r in inc:
 				_aid_requests_box.add_child(_build_aid_request_card(r, true))
 			for r in outg:
@@ -4919,6 +4937,58 @@ func _refresh_aid_requests_cards() -> void:
 					AudioSynth.play_click()
 				)
 				_aid_requests_box.add_child(rec_b)
+
+
+func _build_ultimatum_card(ult: Dictionary, is_incoming: bool) -> PanelContainer:
+	var pc := PanelContainer.new()
+	pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pc.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_RECESSED, DesignTokens.ACCENT_RED if is_incoming else DesignTokens.ACCENT_AMBER, 3, 1, 1, 1, 1, 8, 6))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 4)
+	pc.add_child(vb)
+
+	var uid := int(ult.get("id", 0))
+	var days_l := int(ult.get("days_left", 0))
+	var hdr := Label.new()
+	hdr.autowrap_mode = TextServer.AUTOWRAP_WORD
+	hdr.text = ("УЛЬТИМАТУМ ОТ %s (осталось %d дн.)" % [str(ult.get("actor_name", "")), days_l]) if is_incoming else ("Ультиматум -> %s (ожидание, %d дн.)" % [str(ult.get("target_name", "")), days_l])
+	DesignTokens.apply_display(hdr, 10, true, DesignTokens.ACCENT_RED if is_incoming else DesignTokens.ACCENT_AMBER)
+	vb.add_child(hdr)
+
+	var body := Label.new()
+	body.autowrap_mode = TextServer.AUTOWRAP_WORD
+	body.text = "Требования: %s. При отказе начнётся война." % str(ult.get("summary_ru", ""))
+	DesignTokens.apply_ui(body, 10, "regular", DesignTokens.TEXT_PRIMARY)
+	vb.add_child(body)
+
+	if is_incoming:
+		var brow := HBoxContainer.new()
+		brow.add_theme_constant_override("separation", 6)
+		vb.add_child(brow)
+		var acc_b := Button.new()
+		acc_b.text = "Уступить"
+		acc_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		acc_b.custom_minimum_size = Vector2(0, 26)
+		DesignTokens.style_button(acc_b, "amber", 6, 3)
+		acc_b.pressed.connect(func():
+			GameBridge.submit_command({"action": "respond_ultimatum", "ultimatum_id": uid, "accept": true})
+			_aid_sig = ""
+			AudioSynth.play_confirm()
+		)
+		brow.add_child(acc_b)
+
+		var rej_b := Button.new()
+		rej_b.text = "Отклонить (Война!)"
+		rej_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rej_b.custom_minimum_size = Vector2(0, 26)
+		DesignTokens.style_button(rej_b, "danger", 6, 3)
+		rej_b.pressed.connect(func():
+			GameBridge.submit_command({"action": "respond_ultimatum", "ultimatum_id": uid, "accept": false})
+			_aid_sig = ""
+			AudioSynth.play_click()
+		)
+		brow.add_child(rej_b)
+	return pc
 
 
 func _build_aid_request_card(req: Dictionary, is_incoming: bool) -> PanelContainer:

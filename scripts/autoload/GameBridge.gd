@@ -60,7 +60,7 @@ const MAP_TERRAIN_PNG := "res://data/world_map/terrain.png"
 const READY_BARRIER_TIMEOUT_MS := 30000
 const SYNC_BEACON_TICK_INTERVAL := 60
 
-var sim: PixelWarSim = null
+var sim: Node = null
 var net: Node = null
 var radmin: Node = null
 var native_loaded: bool = false
@@ -227,7 +227,7 @@ func set_player_nickname(nick: String) -> void:
 
 func _init_native_modules() -> void:
 	if ClassDB.class_exists("PixelWarSim"):
-		sim = ClassDB.instantiate("PixelWarSim") as PixelWarSim
+		sim = ClassDB.instantiate("PixelWarSim")
 		sim.name = "PixelWarSim"
 		add_child(sim)
 		native_loaded = true
@@ -2355,6 +2355,20 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 		"respond_aid_request":
 			var ra_r: Dictionary = sim.call("cmd_respond_aid_request", cid, int(cmd.get("req_id", 0)), cmd.get("response", {}))
 			geo_action_feedback.emit(bool(ra_r.get("ok", false)), str(ra_r.get("message", "")))
+		"issue_ultimatum":
+			var ul_r: Dictionary = sim.call("cmd_issue_ultimatum", cid, int(cmd.get("target_id", 0)), cmd.get("demand", {}))
+			cmd_fb = {
+				"kind": "geo",
+				"ok": bool(ul_r.get("ok", false)),
+				"message": str(ul_r.get("message", "")),
+			}
+		"respond_ultimatum":
+			var ru_r: Dictionary = sim.call("cmd_respond_ultimatum", cid, int(cmd.get("ultimatum_id", 0)), bool(cmd.get("accept", false)))
+			cmd_fb = {
+				"kind": "geo",
+				"ok": bool(ru_r.get("ok", false)),
+				"message": str(ru_r.get("message", "")),
+			}
 		"recall_expeditionary":
 			var rcnt: int = int(sim.call("cmd_recall_expeditionary", cid, int(cmd.get("host_id", 0))))
 			cmd_fb = {

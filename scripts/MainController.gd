@@ -106,6 +106,9 @@ func _ready() -> void:
 
 	_build_sync_overlay(ui_layer)
 
+	if not GameBridge.native_loaded:
+		_show_native_module_error_overlay(ui_layer)
+
 	hud.bind_controllers(map_ctrl, passport_dlg, country_action_dlg, war_analyzer_dlg, un_charter_dlg, military_base_dlg, peace_treaty_dlg, territory_deal_dlg, economy_trade_dlg)
 
 	menu_lobby.start_modern_world.connect(_on_start_modern_world)
@@ -167,6 +170,51 @@ func _build_sync_overlay(ui_layer: CanvasLayer) -> void:
 	DesignTokens.style_button(cancel_btn, "red", 12, 4)
 	cancel_btn.pressed.connect(_on_return_to_menu)
 	btn_row.add_child(cancel_btn)
+
+
+func _show_native_module_error_overlay(ui_layer: CanvasLayer) -> void:
+	var backdrop := ColorRect.new()
+	backdrop.name = "NativeErrorBackdrop"
+	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	backdrop.color = Color(0.04, 0.05, 0.07, 0.92)
+	ui_layer.add_child(backdrop)
+
+	var panel := PanelContainer.new()
+	panel.anchor_left = 0.5
+	panel.anchor_right = 0.5
+	panel.anchor_top = 0.5
+	panel.anchor_bottom = 0.5
+	panel.offset_left = -310
+	panel.offset_right = 310
+	panel.offset_top = -135
+	panel.offset_bottom = 135
+	panel.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_BASE, DesignTokens.ACCENT_RED, 1, 2, 22, 18))
+	backdrop.add_child(panel)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 12)
+	panel.add_child(vb)
+
+	var title := Label.new()
+	title.text = "НАТИВНЫЙ МОДУЛЬ C++20 НЕ ЗАГРУЖЕН"
+	DesignTokens.apply_display(title, 16, true, DesignTokens.ACCENT_RED)
+	vb.add_child(title)
+
+	var body := Label.new()
+	body.text = "Библиотека bin/libpixelwar_core.windows.template_release.x86_64.dll не была инициализирована движком Godot 4.\n\nРекомендуемое действие:\n1. Закройте это окно и запустите игру через Pixel-War-Launcher.exe (он автоматически обновит кэш Godot 4).\n2. Проверьте, что антивирус не поместил файл DLL в карантин, и используется Godot 4.5 или новее (64-bit)."
+	body.autowrap_mode = TextServer.AUTOWRAP_WORD
+	DesignTokens.apply_ui(body, 13, "regular", DesignTokens.TEXT_PRIMARY)
+	vb.add_child(body)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_END
+	vb.add_child(btn_row)
+
+	var quit_btn := Button.new()
+	quit_btn.text = "Закрыть игру"
+	DesignTokens.style_button(quit_btn, "red", 13, 6)
+	quit_btn.pressed.connect(func(): get_tree().quit(1))
+	btn_row.add_child(quit_btn)
 
 
 func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,

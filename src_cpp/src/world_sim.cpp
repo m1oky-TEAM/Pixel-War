@@ -588,6 +588,16 @@ void PixelWarSim::_bind_methods() {
                          &PixelWarSim::cmd_recall_expeditionary);
     ClassDB::bind_method(D_METHOD("cmd_sign_peace_treaty_ex", "actor_id", "target_id", "treaty_type", "clauses"),
                          &PixelWarSim::cmd_sign_peace_treaty_ex);
+    ClassDB::bind_method(D_METHOD("get_country_fear_profile", "viewer_cid", "target_cid"),
+                         &PixelWarSim::get_country_fear_profile);
+    ClassDB::bind_method(D_METHOD("evaluate_ultimatum", "actor_id", "target_id", "demand"),
+                         &PixelWarSim::evaluate_ultimatum);
+    ClassDB::bind_method(D_METHOD("cmd_issue_ultimatum", "actor_id", "target_id", "demand"),
+                         &PixelWarSim::cmd_issue_ultimatum);
+    ClassDB::bind_method(D_METHOD("cmd_respond_ultimatum", "responder_id", "ultimatum_id", "accept"),
+                         &PixelWarSim::cmd_respond_ultimatum);
+    ClassDB::bind_method(D_METHOD("get_ultimatums_snapshot", "country_id"),
+                         &PixelWarSim::get_ultimatums_snapshot);
 
     ClassDB::bind_method(D_METHOD("set_show_trade_routes_layer", "enabled"), &PixelWarSim::set_show_trade_routes_layer);
     ClassDB::bind_method(D_METHOD("get_show_trade_routes_layer"), &PixelWarSim::get_show_trade_routes_layer);
@@ -3957,11 +3967,11 @@ Vector2 PixelWarSim::find_free_spawn_cell_in_region(int32_t country_id, int32_t 
         return Vector2(gx, gy);
     }
     if (domain == 2) {
-        if (!is_water_cell(static_cast<int>(gx), static_cast<int>(gy))) {
-            Vector2 wp = find_nearest_water_cell(gx, gy, 90.0f * sc);
-            if (wp.x >= 0.0f && wp.y >= 0.0f) { gx = wp.x; gy = wp.y; }
+        Vector2 wp = find_country_naval_water_spawn(country_id, gx, gy);
+        if (wp.x < 0.0f || wp.y < 0.0f) {
+            return Vector2(-1.0f, -1.0f);
         }
-        return find_free_spawn_cell_spiral(country_id, 2, gx, gy, min_sep_cells);
+        return find_free_spawn_cell_spiral(country_id, 2, wp.x, wp.y, min_sep_cells);
     }
 
     auto count_crowding = [&](float px, float py) -> int {
@@ -4074,6 +4084,78 @@ Vector2 PixelWarSim::find_free_spawn_cell_in_region(int32_t country_id, int32_t 
     return Vector2(-1.0f, -1.0f);
 }
 
+Vector2 PixelWarSim::find_country_naval_water_spawn(int32_t country_id, float prefer_x, float prefer_y) const {
+    float px = std::clamp(prefer_x, 2.0f, static_cast<float>(grid_w - 3));
+    float py = std::clamp(prefer_y, 2.0f, static_cast<float>(grid_h - 3));
+
+    // 1. If preferred point is already water, keep it directly
+    if (is_water_cell(static_cast<int>(std::round(px)), static_cast<int>(std::round(py)))) {
+        return Vector2(px, py);
+    }
+
+    // 2. If preferred point is right next to a coastline/port (within 48 px), use that local water (< 0.1 ms!)
+    Vector2 near_w = find_nearest_water_cell(px, py, 48.0f);
+    if (near_w.x >= 0.0f && near_w.y >= 0.0f) {
+        return near_w;
+    }
+
+    // 3. Search owned coastal regions of country_id (preferring regions with dockyards, within 48 px of region center!)
+    Vector2 best_dock_w(-1.0f, -1.0f);
+    float best_dock_d2 = 1e30f;
+    Vector2 best_any_w(-1.0f, -1.0f);
+    float best_any_d2 = 1e30f;
+
+    for (const RegionData *rp : regions_dense) {
+        if (!rp || rp->owner_id != country_id) continue;
+        Vector2 rw = find_nearest_water_cell(rp->cx, rp->cy, 48.0f);
+        if (rw.x < 0.0f || rw.y < 0.0f) continue;
+        float dx = rw.x - px;
+        float dy = rw.y - py;
+        float d2 = dx * dx + dy * dy;
+        if (rp->dockyards > 0 && d2 < best_dock_d2) {
+            best_dock_d2 = d2;
+            best_dock_w = rw;
+        }
+        if (d2 < best_any_d2) {
+            best_any_d2 = d2;
+            best_any_w = rw;
+        }
+    }
+    if (best_dock_w.x >= 0.0f) return best_dock_w;
+    if (best_any_w.x >= 0.0f) return best_any_w;
+
+    // 4. Fast coastline sweep over actual owned land cells touching water (< 0.5 ms on 3840x1920!)
+    const int step = std::max(4, grid_w / 480);
+    float best_coast_d2 = 1e30f;
+    Vector2 best_coast_w(-1.0f, -1.0f);
+    static constexpr int kDx[4] = {-1, 1, 0, 0};
+    static constexpr int kDy[4] = {0, 0, -1, 1};
+    for (int y = 2; y < grid_h - 2; y += step) {
+        const size_t row = static_cast<size_t>(y) * static_cast<size_t>(grid_w);
+        for (int x = 2; x < grid_w - 2; x += step) {
+            const size_t idx = row + static_cast<size_t>(x);
+            if (cell_owner[idx] != static_cast<uint16_t>(country_id) || cell_terrain[idx] == 0) continue;
+            for (int d = 0; d < 4; ++d) {
+                int nx = x + kDx[d] * step;
+                int ny = y + kDy[d] * step;
+                if (nx < 1 || nx >= grid_w - 1 || ny < 1 || ny >= grid_h - 1) continue;
+                size_t nidx = static_cast<size_t>(ny) * static_cast<size_t>(grid_w) + static_cast<size_t>(nx);
+                if (cell_terrain[nidx] == 0) {
+                    float dx = static_cast<float>(nx) - px;
+                    float dy = static_cast<float>(ny) - py;
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 < best_coast_d2) {
+                        best_coast_d2 = d2;
+                        best_coast_w = Vector2(static_cast<float>(nx), static_cast<float>(ny));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    return best_coast_w;
+}
+
 Vector2 PixelWarSim::find_free_spawn_cell_spiral(int32_t country_id, int32_t domain, float gate_x, float gate_y, float min_sep_cells) const {
     const float sc = grid_scale_factor();
     const float sep_r = std::max(1.5f, min_sep_cells * sc);
@@ -4081,10 +4163,16 @@ Vector2 PixelWarSim::find_free_spawn_cell_spiral(int32_t country_id, int32_t dom
     float gx = std::clamp(gate_x, 2.0f, static_cast<float>(grid_w - 3));
     float gy = std::clamp(gate_y, 2.0f, static_cast<float>(grid_h - 3));
     if (domain == 2 && !is_water_cell(static_cast<int>(gx), static_cast<int>(gy))) {
-        Vector2 wp = find_nearest_water_cell(gx, gy, 90.0f * sc);
+        Vector2 wp = find_country_naval_water_spawn(country_id, gx, gy);
         if (wp.x >= 0.0f && wp.y >= 0.0f) {
             gx = wp.x;
             gy = wp.y;
+        } else {
+            Vector2 fb = find_nearest_water_cell(gx, gy, static_cast<float>(std::max(grid_w, grid_h)) * 0.25f);
+            if (fb.x >= 0.0f && fb.y >= 0.0f) {
+                gx = fb.x;
+                gy = fb.y;
+            }
         }
     }
 
@@ -8187,7 +8275,7 @@ bool PixelWarSim::is_border_cell_adjacent_to(uint32_t idx, int32_t country_id) c
     auto matches = [&](int nx, int ny) {
         if (nx < 0 || nx >= grid_w || ny < 0 || ny >= grid_h) return false;
         int32_t o = cell_owner[static_cast<size_t>(ny) * grid_w + nx];
-        return o == country_id || are_allies(country_id, o);
+        return o == country_id || are_allies(country_id, o) || has_military_access(country_id, o);
     };
     return matches(x - 1, y) || matches(x + 1, y) || matches(x, y - 1) || matches(x, y + 1);
 }
@@ -11377,10 +11465,15 @@ void PixelWarSim::step_lasso_capture() {
             if (reg->owner_id != cid) {
                 float cdx = reg->cx - fx;
                 float cdy = reg->cy - fy;
-                if (cdx * cdx + cdy * cdy <= city_r2) {
+                int rcx = std::clamp(static_cast<int>(std::round(reg->cx)), 0, grid_w - 1);
+                int rcy = std::clamp(static_cast<int>(std::round(reg->cy)), 0, grid_h - 1);
+                bool coastal_center_water = (cell_terrain[static_cast<size_t>(rcy) * static_cast<size_t>(grid_w) + static_cast<size_t>(rcx)] == 0);
+                float eff_city_r2 = coastal_center_water ? (city_r2 * 2.5f) : (city_r2 * 1.25f);
+                if (cdx * cdx + cdy * cdy <= eff_city_r2) {
                     int32_t prev_own = reg->owner_id;
                     bool was_cap = reg->is_capital;
                     reg->owner_id = cid;
+                    net_dirty_regions.insert(static_cast<int32_t>(rid));
                     if (was_cap) {
                         if (CountryData *pcp = get_country_ptr(prev_own)) pcp->capital_occupied_by = cid;
                     }
@@ -11879,12 +11972,15 @@ void PixelWarSim::step_lasso_capture() {
                 if (!any_war_near) continue;
             }
 
-            int touched = 0;
+            // Symmetric nearest-first capture selection (eliminates NW top-left scan bias & stall when pushing South/East!)
+            struct CapCand { uint32_t idx; int d2; };
+            CapCand cands[64];
+            int cand_n = 0;
             const int y0 = std::max(0, uy - rad_i);
             const int y1 = std::min(grid_h - 1, uy + rad_i);
             const int x0 = std::max(0, ux - rad_i);
             const int x1 = std::min(grid_w - 1, ux + rad_i);
-            for (int ny = y0; ny <= y1 && touched < 12; ++ny) {
+            for (int ny = y0; ny <= y1 && cand_n < 64; ++ny) {
                 const int dy = ny - uy;
                 const int dy2 = dy * dy;
                 const size_t row_off = static_cast<size_t>(ny) * static_cast<size_t>(grid_w);
@@ -11896,10 +11992,19 @@ void PixelWarSim::step_lasso_capture() {
                     const uint16_t own = cell_owner[idx];
                     if (own > 0 && own != static_cast<uint16_t>(cid) &&
                         are_at_war(cid, own) && (d2i <= 5 || is_border_cell_adjacent_to(idx, cid))) {
-                        apply_frontline_progress(idx, cid);
-                        if (++touched >= 12) break;
+                        cands[cand_n++] = {idx, d2i};
+                        if (cand_n >= 64) break;
                     }
                 }
+            }
+            if (cand_n > 1) {
+                std::sort(cands, cands + cand_n, [](const CapCand &a, const CapCand &b) {
+                    return a.d2 < b.d2;
+                });
+            }
+            const int apply_n = std::min(cand_n, 16);
+            for (int ci = 0; ci < apply_n; ++ci) {
+                apply_frontline_progress(cands[ci].idx, cid);
             }
         }
     }
@@ -11937,6 +12042,29 @@ void PixelWarSim::step_lasso_capture() {
                         if (++touched >= 8) break;
                     }
                 }
+            }
+        }
+    }
+
+    // Part D: Periodic cleanup & decay of stale/abandoned active_captures (prevents permanent stuck capture hatching!)
+    if ((sim_tick % 18ULL) == 0ULL && !active_captures.empty()) {
+        for (auto it = active_captures.begin(); it != active_captures.end(); ) {
+            const uint32_t idx = it->first;
+            const uint16_t own = (idx < cell_owner.size()) ? cell_owner[idx] : 0u;
+            const uint16_t cap_c = it->second.capturer;
+            if (own == 0u || own == cap_c || !are_at_war(static_cast<int32_t>(cap_c), static_cast<int32_t>(own))) {
+                if (idx < cell_capture_prog.size()) cell_capture_prog[idx] = 0u;
+                mark_cell_dirty(idx);
+                it = active_captures.erase(it);
+            } else if (it->second.progress <= 14u) {
+                if (idx < cell_capture_prog.size()) cell_capture_prog[idx] = 0u;
+                mark_cell_dirty(idx);
+                it = active_captures.erase(it);
+            } else {
+                it->second.progress = static_cast<uint8_t>(it->second.progress - 12u);
+                if (idx < cell_capture_prog.size()) cell_capture_prog[idx] = it->second.progress;
+                mark_cell_dirty(idx);
+                ++it;
             }
         }
     }

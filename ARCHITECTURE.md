@@ -2,7 +2,7 @@
 
 **Pixel-War** — 2D-мультиплеерная глобальная стратегия в реальном времени (в духе Hearts of Iron IV) на **Godot 4.7+ (GL Compatibility)** с высокопроизводительным нативным ядром **C++20 (GDExtension + ENet + Radmin VPN)**.
 
-Репозиторий готов к немедленному запуску после клонирования: запечённая карта мира `3840×1920` (`data/world_map/`), процедурные звуки (`assets/audio/`), векторные иконки (`assets/icons/`) и собранная Windows-библиотека (`bin/libpixelwar_core.windows.template_debug.x86_64.dll`) уже включены в Git.
+Репозиторий готов к немедленному запуску после клонирования: запечённая карта мира `3840×1920` (`data/world_map/`), процедурные звуки (`assets/audio/`), векторные иконки (`assets/icons/`) и собранная Windows-библиотека (`bin/libpixelwar_core.windows.template_release.x86_64.dll`) уже включены в Git.
 
 ---
 
@@ -19,7 +19,7 @@ Pixel-War/
 │   ├── sprites/                   # 2.5D-спрайты техники/пехоты (3/4, Nearest), авиакрылья, военные базы и города
 │   └── ui/                        # Тема Dark Glassmorphism (tactical_theme.tres) и иконка игры
 ├── bin/
-│   └── libpixelwar_core.windows.template_debug.x86_64.dll  # Готовое C++20 ядро для Windows
+│   └── libpixelwar_core.windows.template_release.x86_64.dll  # Готовое C++20 ядро для Windows
 ├── data/
 │   ├── technologies.json          # Древо технологий (промышленность, армия, бункеры, ЯО)
 │   ├── units.json                 # Арсенал и национальные образцы техники стран мира
@@ -134,8 +134,8 @@ Pixel-War/
 ## 3. Быстрый старт и пересборка C++20 модуля (Windows)
 
 ### Запуск игры без пересборки C++
-1. Установите **Godot Engine 4.3+** (рекомендуется 4.7.x через Steam).
-2. Запустите `Pixel-War-Launcher.exe` (автоматически найдёт Godot в Steam или по переменной `GODOT_PATH`) либо откройте `project.godot` в Godot и нажмите **F5**.
+1. Установите **Godot Engine 4.5+** (рекомендуется актуальная версия через Steam).
+2. Запустите `Pixel-War-Launcher.exe` (автоматически найдёт Godot в Steam, реестре, `PATH` или по `GODOT_PATH`, при первом запуске и после обновлений сам выполнит `--import` кэша `.godot/` без чёрного экрана) либо откройте `project.godot` в Godot и нажмите **F5**.
 
 ### Пересборка нативного модуля C++20 (`GDExtension`)
 Требования: **Visual Studio 2022/2026 (Desktop development with C++)**, **CMake 3.20+**, **Ninja**, **Git**.
@@ -150,11 +150,11 @@ Pixel-War/
    ```
    Либо напрямую через CMake + Ninja из Developer PowerShell for VS:
    ```powershell
-   cmake -S src_cpp -B src_cpp/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGODOTCPP_TARGET=template_debug
-   cmake --build src_cpp/build --parallel
+   cmake -S src_cpp -B src_cpp/build_release -G Ninja -DCMAKE_BUILD_TYPE=Release -DGODOTCPP_TARGET=template_release
+   cmake --build src_cpp/build_release --parallel
    ```
 3. Готовая библиотека автоматически сохраняется в:
-   `bin/libpixelwar_core.windows.template_debug.x86_64.dll`
+   `bin/libpixelwar_core.windows.template_release.x86_64.dll`
 
 ### Автоматическая проверка перед пушем
 ```powershell

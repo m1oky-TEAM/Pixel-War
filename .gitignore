@@ -30,6 +30,7 @@ saves/*.pwsave
 *.log
 *.tmp
 *.lnk
+launcher_godot_path.cfg
 
 # Raw downloaded GIS datasets (already baked into tracked data/world_map/)
 tools/map_data/*.geojson

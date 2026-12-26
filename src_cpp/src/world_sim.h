@@ -791,6 +791,7 @@ private:
     int32_t next_fund_prop_id = 1;
     int32_t next_sanction_id = 1;
     int32_t next_aid_req_id = 1;
+    int32_t next_ultimatum_id = 1;
     uint64_t next_action_seq_id = 1;
     uint32_t eco_ai_rr_cursor = 0;
     uint64_t geo_net_version = 1;
@@ -811,6 +812,9 @@ private:
     std::vector<RelationModifier> relation_modifiers;
     std::vector<AidRequest> aid_requests;
     std::vector<SecurityGuarantee> security_guarantees;
+    std::vector<UltimatumOffer> active_ultimatums;
+    std::unordered_map<uint64_t, int32_t> ultimatum_cooldown_until_day;
+    std::unordered_map<uint64_t, int32_t> fear_memory_bonus;
     std::vector<int32_t> scratch_silos_by_cid; // Reusable buffer (eliminates per-tick unordered_map!)
     std::array<int64_t, COMMODITY_COUNT> scratch_mkt_supply{};
     std::array<int64_t, COMMODITY_COUNT> scratch_mkt_demand{};
@@ -1431,6 +1435,7 @@ private:
     bool is_water_cell(int32_t x, int32_t y) const;
     bool has_clear_water_los(float x0, float y0, float x1, float y1) const;
     Vector2 find_nearest_water_cell(float tx, float ty, float max_radius) const;
+    Vector2 find_country_naval_water_spawn(int32_t country_id, float prefer_x, float prefer_y) const;
     Vector2 find_nearest_coastal_land_cell(int32_t country_id, float tx, float ty, float max_radius, bool allow_enemy_war = true) const;
     LandPathResult compute_naval_path_ex(float sx, float sy, float tx, float ty, int32_t max_expansions = 22000) const;
     void smooth_naval_waypoints_los(float sx, float sy, const std::vector<Vector2> &raw, std::vector<Vector2> &out) const;
@@ -1839,6 +1844,14 @@ public:
     Dictionary cmd_respond_aid_request(int32_t responder_id, int32_t req_id, const Dictionary &response);
     int32_t cmd_recall_expeditionary(int32_t owner_id, int32_t host_id);
     Dictionary cmd_sign_peace_treaty_ex(int32_t actor_id, int32_t target_id, const String &treaty_type, const Dictionary &clauses);
+
+    // Coercive Diplomacy: Fear Scale (0..100%) & Ultimatums (Money / Resources / Territories / Vassalize or War)
+    Dictionary get_country_fear_profile(int32_t viewer_cid, int32_t target_cid) const;
+    Dictionary evaluate_ultimatum(int32_t actor_id, int32_t target_id, const Dictionary &demand) const;
+    Dictionary cmd_issue_ultimatum(int32_t actor_id, int32_t target_id, const Dictionary &demand);
+    Dictionary cmd_respond_ultimatum(int32_t responder_id, int32_t ultimatum_id, bool accept);
+    Dictionary get_ultimatums_snapshot(int32_t country_id) const;
+    Dictionary execute_ultimatum_terms(UltimatumOffer &u);
 
     void set_show_trade_routes_layer(bool enabled);
     bool get_show_trade_routes_layer() const { return show_trade_routes_layer; }

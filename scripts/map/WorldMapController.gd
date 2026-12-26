@@ -1599,7 +1599,7 @@ func _draw_tactical_overlay() -> void:
 		var mp := get_global_mouse_position()
 		var mc := _screen_to_cell(mp)
 		var mcid: int = GameBridge.sim.get_country_at_cell(int(mc.x), int(mc.y)) if GameBridge.sim != null else 0
-		var valid_b := (mcid == GameBridge.player_country_id) or (mcid > 0 and GameBridge.sim != null and GameBridge.sim.is_country_ally_with_player(mcid))
+		var valid_b: bool = (mcid == GameBridge.player_country_id) or (mcid > 0 and GameBridge.sim != null and bool(GameBridge.sim.call("is_country_ally_with_player", mcid)))
 		var rcol := Color(0.26, 0.92, 0.56, 0.95) if valid_b else Color(0.96, 0.30, 0.26, 0.95)
 		tactical_overlay.draw_circle(mp, 16.0 * inv_z, Color(rcol.r, rcol.g, rcol.b, 0.20))
 		tactical_overlay.draw_arc(mp, 16.0 * inv_z, 0.0, TAU, 28, rcol, 2.0 * inv_z)

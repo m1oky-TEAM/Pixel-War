@@ -286,6 +286,8 @@ const char *diplo_action_type_to_ru(DiploActionType t) {
         case DiploActionType::AID_REFUSED_EXPIRED:   return "Отказ в помощи союзнику";
         case DiploActionType::PEACE_SIGNED:          return "Подписание мирного договора";
         case DiploActionType::ALLIANCE_FORMED:       return "Заключение военного союза";
+        case DiploActionType::ULTIMATUM_YIELDED:     return "Уступка ультиматуму под угрозой войны";
+        case DiploActionType::ULTIMATUM_REFUSED:     return "Отказ от ультиматума (начата война)";
     }
     return "Дипломатическое действие";
 }

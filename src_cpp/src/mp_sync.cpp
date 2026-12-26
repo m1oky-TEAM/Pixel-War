@@ -701,6 +701,12 @@ void PixelWarSim::reset_network_delta_trackers() {
         th = fnv_mix(th, static_cast<uint64_t>(ar.status));
     }
     th = fnv_mix(th, static_cast<uint64_t>(security_guarantees.size()));
+    th = fnv_mix(th, static_cast<uint64_t>(active_ultimatums.size()));
+    for (const auto &u : active_ultimatums) {
+        th = fnv_mix(th, static_cast<uint64_t>(u.id));
+        th = fnv_mix(th, static_cast<uint64_t>(u.status));
+    }
+    th = fnv_mix(th, static_cast<uint64_t>(fear_memory_bonus.size()));
     net_last_geo_tables_hash = th;
     net_last_diplo_ledger_seq = diplo_action_ledger.empty() ? 0ULL : diplo_action_ledger.back().seq_id;
 
@@ -1569,6 +1575,12 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
             th = fnv_mix(th, static_cast<uint64_t>(ar.status));
         }
         th = fnv_mix(th, static_cast<uint64_t>(security_guarantees.size()));
+        th = fnv_mix(th, static_cast<uint64_t>(active_ultimatums.size()));
+        for (const auto &u : active_ultimatums) {
+            th = fnv_mix(th, static_cast<uint64_t>(u.id));
+            th = fnv_mix(th, static_cast<uint64_t>(u.status));
+        }
+        th = fnv_mix(th, static_cast<uint64_t>(fear_memory_bonus.size()));
 
         if (th != net_last_geo_tables_hash) {
             net_last_geo_tables_hash = th;
@@ -1637,6 +1649,18 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
             }
             w.pod(static_cast<uint32_t>(security_guarantees.size()));
             for (const auto &g : security_guarantees) w.pod(g);
+            w.pod(static_cast<uint32_t>(active_ultimatums.size()));
+            for (const auto &u : active_ultimatums) {
+                w.pod(u.id); w.pod(u.actor_id); w.pod(u.target_id); w.pod(u.demand_flags);
+                w.pod(u.demand_money_cents); w.pod(u.demand_commodity_id); w.pod(u.demand_commodity_qty);
+                w.i32_vec(u.demand_region_ids);
+                w.pod(u.fear_at_issue); w.pod(u.demand_weight);
+                w.pod(u.created_day); w.pod(u.expires_day); w.pod(u.status); w.str(u.summary_ru);
+            }
+            w.pod(static_cast<uint32_t>(ultimatum_cooldown_until_day.size()));
+            for (const auto &kv : ultimatum_cooldown_until_day) { w.pod(kv.first); w.pod(kv.second); }
+            w.pod(static_cast<uint32_t>(fear_memory_bonus.size()));
+            for (const auto &kv : fear_memory_bonus) { w.pod(kv.first); w.pod(kv.second); }
             push_mtu_safe(w.buf.data(), w.buf.size());
         }
     }
@@ -2221,6 +2245,40 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
         if (r.ok && sgn < 8192) {
             security_guarantees.resize(sgn);
             for (uint32_t i = 0; i < sgn && r.ok; ++i) security_guarantees[i] = r.pod<SecurityGuarantee>();
+        }
+        active_ultimatums.clear();
+        uint32_t uln = r.pod<uint32_t>();
+        if (r.ok && uln < 4096) {
+            active_ultimatums.reserve(uln);
+            for (uint32_t i = 0; i < uln && r.ok; ++i) {
+                UltimatumOffer u;
+                u.id = r.pod<int32_t>(); u.actor_id = r.pod<int32_t>(); u.target_id = r.pod<int32_t>();
+                u.demand_flags = r.pod<uint32_t>(); u.demand_money_cents = r.pod<int64_t>();
+                u.demand_commodity_id = r.pod<uint16_t>(); u.demand_commodity_qty = r.pod<int64_t>();
+                u.demand_region_ids = r.i32_vec();
+                u.fear_at_issue = r.pod<int32_t>(); u.demand_weight = r.pod<int32_t>();
+                u.created_day = r.pod<int32_t>(); u.expires_day = r.pod<int32_t>();
+                u.status = r.pod<UltimatumStatus>(); u.summary_ru = r.str();
+                active_ultimatums.push_back(std::move(u));
+            }
+        }
+        ultimatum_cooldown_until_day.clear();
+        uint32_t cdn = r.pod<uint32_t>();
+        if (r.ok && cdn < 16384) {
+            for (uint32_t i = 0; i < cdn && r.ok; ++i) {
+                uint64_t k = r.pod<uint64_t>();
+                int32_t v = r.pod<int32_t>();
+                ultimatum_cooldown_until_day[k] = v;
+            }
+        }
+        fear_memory_bonus.clear();
+        uint32_t fbn = r.pod<uint32_t>();
+        if (r.ok && fbn < 16384) {
+            for (uint32_t i = 0; i < fbn && r.ok; ++i) {
+                uint64_t k = r.pod<uint64_t>();
+                int32_t v = r.pod<int32_t>();
+                fear_memory_bonus[k] = v;
+            }
         }
         return r.ok;
     }

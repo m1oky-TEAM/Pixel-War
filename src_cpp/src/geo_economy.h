@@ -616,7 +616,9 @@ enum class DiploActionType : uint8_t {
     AID_ACCEPTED_PARTIAL  = 28,
     AID_REFUSED_EXPIRED   = 29,
     PEACE_SIGNED          = 30,
-    ALLIANCE_FORMED       = 31
+    ALLIANCE_FORMED       = 31,
+    ULTIMATUM_YIELDED     = 32,
+    ULTIMATUM_REFUSED     = 33
 };
 
 // Context flags on DiplomacyActionRecord
@@ -693,6 +695,37 @@ struct SecurityGuarantee {
     int32_t guarantor_id = 0;
     int32_t beneficiary_id = 0;
     int32_t days_remaining = 365;
+};
+
+// Ultimatum / Threat demand bitflags
+constexpr uint32_t ULTI_FLAG_MONEY      = 0x01u;
+constexpr uint32_t ULTI_FLAG_COMMODITY  = 0x02u;
+constexpr uint32_t ULTI_FLAG_REGIONS    = 0x04u;
+constexpr uint32_t ULTI_FLAG_MIL_ACCESS = 0x08u;
+constexpr uint32_t ULTI_FLAG_VASSALIZE  = 0x10u;
+
+enum class UltimatumStatus : uint8_t {
+    OPEN     = 0,
+    ACCEPTED = 1,
+    REJECTED = 2,
+    EXPIRED  = 3
+};
+
+struct UltimatumOffer {
+    int32_t id = 0;
+    int32_t actor_id = 0;
+    int32_t target_id = 0;
+    uint32_t demand_flags = 0;
+    int64_t demand_money_cents = 0;
+    uint16_t demand_commodity_id = static_cast<uint16_t>(CommodityId::FUEL);
+    int64_t demand_commodity_qty = 0;
+    std::vector<int32_t> demand_region_ids;
+    int32_t fear_at_issue = 0;
+    int32_t demand_weight = 0;
+    int32_t created_day = 0;
+    int32_t expires_day = 10;
+    UltimatumStatus status = UltimatumStatus::OPEN;
+    std::string summary_ru;
 };
 
 const char *diplo_action_type_to_ru(DiploActionType t);
