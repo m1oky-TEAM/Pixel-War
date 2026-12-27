@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <sstream>
 
 namespace godot {
 
@@ -2385,6 +2386,39 @@ void PixelWarSim::serialize_geo_economy_v10(std::vector<uint8_t> &out_buf) const
             w.str(ckv.second.research_queue[qi]);
         }
     }
+
+    // Optional backward-compatible tail: RNG state, Seed, Dynamic Mode, AI Doctrines & Save Players ("AI1S")
+    constexpr uint32_t kAi1Magic = 0x41493153u;
+    w.pod(kAi1Magic);
+    w.pod(active_random_seed);
+    w.pod(dynamic_world_mode);
+    w.pod(last_global_ai_war_tick);
+    w.pod(is_custom_map_world);
+    w.pod(human_country_id);
+    {
+        std::ostringstream oss;
+        oss << rng;
+        w.str(oss.str());
+    }
+    w.str(save_meta_players_json);
+    w.pod(static_cast<uint32_t>(ai_country_states.size()));
+    for (size_t i = 0; i < ai_country_states.size(); ++i) {
+        const CountryAiState &st = ai_country_states[i];
+        w.pod(st.doctrine);
+        w.pod(st.trait_ambition);
+        w.pod(st.trait_caution);
+        w.pod(st.trait_trade);
+        w.pod(st.trait_diplomacy);
+        w.pod(st.last_diplo_day);
+        w.pod(st.last_war_eval_day);
+        w.pod(st.last_peace_eval_day);
+        w.pod(st.rival_cid);
+        w.pod(st.threat_cid);
+        w.pod(st.primary_enemy_id);
+        w.pod(st.last_mob_day);
+        w.pod(st.war_cells_anchor);
+        w.pod(st.war_cells_anchor_day);
+    }
 }
 
 bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, size_t &pos) {
@@ -2725,6 +2759,48 @@ bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, 
                     if (r.ok && countries.count(cid_q)) {
                         countries[cid_q].research_queue = std::move(qv);
                     }
+                }
+            }
+        }
+    }
+    if (r.ok && r.pos + sizeof(uint32_t) <= size) {
+        uint32_t magic3 = r.pod<uint32_t>();
+        if (r.ok && magic3 == 0x41493153u) {
+            active_random_seed = r.pod<int32_t>();
+            dynamic_world_mode = r.pod<bool>();
+            last_global_ai_war_tick = r.pod<uint64_t>();
+            is_custom_map_world = r.pod<bool>();
+            human_country_id = r.pod<int32_t>();
+            std::string rng_str = r.str();
+            if (r.ok && !rng_str.empty()) {
+                std::istringstream iss(rng_str);
+                iss >> rng;
+                if (iss.fail()) {
+                    rng.seed(static_cast<uint32_t>(active_random_seed));
+                }
+            } else {
+                rng.seed(static_cast<uint32_t>(active_random_seed));
+            }
+            save_meta_players_json = r.str();
+            uint32_t ain = r.pod<uint32_t>();
+            if (r.ok && ain <= 8192u) {
+                ai_country_states.assign(ain, CountryAiState{});
+                for (uint32_t i = 0; i < ain && r.ok; ++i) {
+                    CountryAiState &st = ai_country_states[i];
+                    st.doctrine = r.pod<uint8_t>();
+                    st.trait_ambition = r.pod<uint8_t>();
+                    st.trait_caution = r.pod<uint8_t>();
+                    st.trait_trade = r.pod<uint8_t>();
+                    st.trait_diplomacy = r.pod<uint8_t>();
+                    st.last_diplo_day = r.pod<int32_t>();
+                    st.last_war_eval_day = r.pod<int32_t>();
+                    st.last_peace_eval_day = r.pod<int32_t>();
+                    st.rival_cid = r.pod<int32_t>();
+                    st.threat_cid = r.pod<int32_t>();
+                    st.primary_enemy_id = r.pod<int32_t>();
+                    st.last_mob_day = r.pod<int32_t>();
+                    st.war_cells_anchor = r.pod<uint32_t>();
+                    st.war_cells_anchor_day = r.pod<int32_t>();
                 }
             }
         }

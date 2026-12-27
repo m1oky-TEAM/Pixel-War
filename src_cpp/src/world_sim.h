@@ -1019,6 +1019,20 @@ private:
         uint64_t last_eval_tick = 0;
         int32_t last_mob_day = -1000;
         uint64_t last_train_tick = 0;
+        // Utility AI Geopolitical Brain (seed-driven, serialized in .pwsave!)
+        // 0=Defensive, 1=Economic, 2=MaritimeTrade, 3=Technological, 4=Diplomatic, 5=Opportunistic
+        uint8_t doctrine = 0;
+        uint8_t trait_ambition = 50;
+        uint8_t trait_caution = 55;
+        uint8_t trait_trade = 50;
+        uint8_t trait_diplomacy = 50;
+        int32_t last_diplo_day = -100;
+        int32_t last_war_eval_day = -100;
+        int32_t last_peace_eval_day = -100;
+        int32_t rival_cid = 0;
+        int32_t threat_cid = 0;
+        uint32_t war_cells_anchor = 0;
+        int32_t war_cells_anchor_day = 0;
     };
 
     std::vector<uint32_t> scratch_warring_dense;
@@ -1242,6 +1256,11 @@ private:
     std::vector<SimEvent> recent_events;
     std::mt19937 rng{20260401};
     int32_t active_random_seed = 20260401;
+    bool seed_explicitly_set = false;
+    bool dynamic_world_mode = true;
+    uint64_t last_global_ai_war_tick = 0;
+    bool is_custom_map_world = false;
+    std::string save_meta_players_json;
     uint64_t cached_map_checksum = 0;
     std::string debug_build_hash_override;
 
@@ -1438,6 +1457,12 @@ private:
     bool is_land_cell_steppable_for_unit(const UnitData &u, int32_t x, int32_t y) const;
     bool is_land_cell_steppable_ex(int32_t country_id, NavClass cls, int32_t x, int32_t y, int32_t allow_base_id = 0) const;
     bool is_water_cell(int32_t x, int32_t y) const;
+    bool is_strict_land_cell(int32_t x, int32_t y) const;
+    Vector2 find_strict_country_land_cell(int32_t country_id, float prefer_x, float prefer_y,
+                                          bool allow_friendly = true, bool allow_any_land_fallback = true) const;
+    void init_ai_doctrines_from_seed();
+    double compute_bloc_effective_power(int32_t target_cid, int32_t exclude_cid = 0) const;
+    bool has_overland_border_contact(int32_t a, int32_t b, float *out_mtn_frac = nullptr) const;
     bool has_clear_water_los(float x0, float y0, float x1, float y1) const;
     Vector2 find_nearest_water_cell(float tx, float ty, float max_radius) const;
     Vector2 find_country_naval_water_spawn(int32_t country_id, float prefer_x, float prefer_y) const;
@@ -1605,6 +1630,13 @@ public:
     void set_country_co_op_members(int32_t country_id, int32_t owner_peer, const PackedInt32Array &member_peers);
     bool is_peer_authorized_for_country(int32_t country_id, int32_t peer_id) const;
     void set_random_seed(int32_t seed);
+    int32_t generate_entropy_seed() const;
+    void set_dynamic_world_mode(bool enabled);
+    bool is_dynamic_world_mode() const { return dynamic_world_mode; }
+    Dictionary get_ai_doctrine_info(int32_t country_id) const;
+    int32_t sanitize_land_units_off_water();
+    int32_t count_land_units_on_water() const;
+    int32_t get_terrain_at_cell(int32_t x, int32_t y) const;
     int32_t get_human_country() const { return human_country_id; }
     void set_difficulty(int32_t diff);
 
@@ -1776,7 +1808,14 @@ public:
     PackedByteArray serialize_world_bytes() const;
     bool deserialize_world_bytes(const PackedByteArray &compressed);
     bool save_world_to_file(const String &path) const;
+    bool save_world_to_file_ex(const String &path, const Dictionary &meta_dict) const;
     bool load_world_from_file(const String &path);
+    Dictionary inspect_save_file(const String &path, bool verify_crc = true) const;
+    String sanitize_save_slot_name(const String &raw) const;
+    bool is_custom_map() const { return is_custom_map_world; }
+    void set_is_custom_map(bool v) { is_custom_map_world = v; }
+    void set_save_meta_players_json(const String &j) { save_meta_players_json = j.utf8().get_data(); }
+    String get_save_meta_players_json() const { return String::utf8(save_meta_players_json.c_str()); }
 
     // VPN-Optimized MTU-Safe Split Sync, Viewport AoI, Interpolation & Subsystem Hashes (C++20)
     int32_t get_protocol_version() const;

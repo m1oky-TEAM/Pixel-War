@@ -176,8 +176,12 @@ var _diplo_dirty_sig: String = ""
 
 # Save & Network tab controls
 var _save_name_edit: LineEdit
+var _hud_save_search_edit: LineEdit
+var _hud_save_filter: String = "all"
+var _hud_autosave_opt: OptionButton
 var _saves_box: VBoxContainer
 var _net_info_lbl: Label
+var _hud_del_confirm_path: String = ""
 
 # Bottom bar status cell & embedded quiet HQ Event Log
 var _hover_cell: PanelContainer
@@ -652,7 +656,7 @@ func _build_ui() -> void:
 	_qsave_btn.custom_minimum_size = Vector2(26, 26)
 	_qsave_btn.tooltip_text = "Быстрое сохранение партии"
 	DesignTokens.style_button(_qsave_btn, "recessed", 4, 2)
-	_qsave_btn.pressed.connect(func(): _save_game("quicksave"))
+	_qsave_btn.pressed.connect(func(): _save_game("quicksave", "quick"))
 	tb.add_child(_qsave_btn)
 
 	_help_top_btn = Button.new()
@@ -2707,21 +2711,86 @@ func _build_saves_net_tab() -> void:
 	vb.add_child(h1)
 
 	var srow := HBoxContainer.new()
-	srow.add_theme_constant_override("separation", 6)
+	srow.add_theme_constant_override("separation", 5)
 	vb.add_child(srow)
 	_save_name_edit = LineEdit.new()
-	_save_name_edit.text = "world_2026"
+	_save_name_edit.text = ""
+	_save_name_edit.placeholder_text = "Название сохранения (рус./лат.)"
 	_save_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	srow.add_child(_save_name_edit)
+	var autofill_btn := Button.new()
+	autofill_btn.icon = IconLibrary.get_icon("refresh")
+	autofill_btn.tooltip_text = "Сформировать имя по стране и дате"
+	autofill_btn.custom_minimum_size = Vector2(30, 30)
+	DesignTokens.style_button(autofill_btn, "recessed", 4, 4)
+	autofill_btn.pressed.connect(func():
+		_save_name_edit.text = GameBridge.build_default_save_slot_name()
+		AudioSynth.play_click()
+	)
+	srow.add_child(autofill_btn)
 	var sbtn := Button.new()
 	sbtn.text = "Сохранить"
 	sbtn.icon = IconLibrary.get_icon("save")
 	DesignTokens.style_button(sbtn, "amber", 8, 5)
-	sbtn.pressed.connect(func(): _save_game(_save_name_edit.text.strip_edges()))
+	sbtn.pressed.connect(func(): _save_game(_save_name_edit.text.strip_edges(), "manual"))
 	srow.add_child(sbtn)
 
+	# Autosave interval selector (ring buffer 1..5)
+	var arow := HBoxContainer.new()
+	arow.add_theme_constant_override("separation", 6)
+	vb.add_child(arow)
+	var albl := Label.new()
+	albl.text = "Автосохранение:"
+	DesignTokens.apply_ui(albl, 11, "medium", DesignTokens.TEXT_SECONDARY)
+	arow.add_child(albl)
+	_hud_autosave_opt = OptionButton.new()
+	_hud_autosave_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hud_autosave_opt.add_item("Каждый месяц (5 слотов)", 1)
+	_hud_autosave_opt.add_item("Каждые 3 месяца (5 слотов)", 3)
+	_hud_autosave_opt.add_item("Выключено", 0)
+	var cur_int := GameBridge.autosave_interval_months
+	_hud_autosave_opt.selected = 0 if cur_int == 1 else (1 if cur_int == 3 else 2)
+	_hud_autosave_opt.item_selected.connect(func(idx: int):
+		GameBridge.autosave_interval_months = _hud_autosave_opt.get_item_id(idx)
+		GameBridge.save_profile()
+		AudioSynth.play_click()
+	)
+	arow.add_child(_hud_autosave_opt)
+
+	var open_dir_btn := Button.new()
+	open_dir_btn.text = "Папка"
+	open_dir_btn.tooltip_text = "Открыть папку сохранений в Проводнике"
+	DesignTokens.style_button(open_dir_btn, "recessed", 8, 4)
+	open_dir_btn.pressed.connect(func():
+		GameBridge.open_saves_folder()
+		AudioSynth.play_click()
+	)
+	arow.add_child(open_dir_btn)
+
+	# Search & quick filter for saves list
+	var frow := HBoxContainer.new()
+	frow.add_theme_constant_override("separation", 5)
+	vb.add_child(frow)
+	_hud_save_search_edit = LineEdit.new()
+	_hud_save_search_edit.placeholder_text = "Поиск сохранения..."
+	_hud_save_search_edit.clear_button_enabled = true
+	_hud_save_search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hud_save_search_edit.text_changed.connect(func(_t): _refresh_saves_list())
+	frow.add_child(_hud_save_search_edit)
+	var filt_opt := OptionButton.new()
+	filt_opt.add_item("Все", 0)
+	filt_opt.add_item("Мои", 1)
+	filt_opt.add_item("Авто", 2)
+	filt_opt.add_item("Сетевые", 3)
+	filt_opt.item_selected.connect(func(idx: int):
+		var keys := ["all", "manual", "auto", "mp"]
+		_hud_save_filter = keys[clampi(idx, 0, keys.size() - 1)]
+		_refresh_saves_list()
+	)
+	frow.add_child(filt_opt)
+
 	_saves_box = VBoxContainer.new()
-	_saves_box.add_theme_constant_override("separation", 4)
+	_saves_box.add_theme_constant_override("separation", 5)
 	vb.add_child(_saves_box)
 
 	vb.add_child(HSeparator.new())
@@ -2746,69 +2815,170 @@ func _build_saves_net_tab() -> void:
 	vb.add_child(sync_btn)
 
 
-func _save_game(slot_name: String) -> void:
+func _save_game(slot_name: String, save_type: String = "manual") -> void:
 	if GameBridge.sim == null:
 		return
-	var clean := slot_name if slot_name != "" else "autosave"
-	DirAccess.make_dir_recursive_absolute("user://saves")
-	var path := "user://saves/%s.pwsave" % clean
-	var ok: bool = GameBridge.sim.call("save_world_to_file", path)
-	if ok:
-		_push_ticker_event("save", "Партия сохранена: %s" % clean)
+	var target_name := slot_name.strip_edges()
+	if target_name == "":
+		target_name = GameBridge.build_default_save_slot_name()
+	var res: Dictionary = GameBridge.save_game_atomic(target_name, save_type)
+	if bool(res.get("ok", false)):
+		var saved_slot := str(res.get("slot_name", target_name))
+		_push_ticker_event("save", "Партия сохранена: %s" % saved_slot)
+		_show_toast("Сохранено: %s" % saved_slot, false)
 		AudioSynth.play_confirm()
+		if _save_name_edit != null and save_type == "manual":
+			_save_name_edit.text = GameBridge.build_default_save_slot_name()
 		_refresh_saves_list()
+	else:
+		_show_toast(str(res.get("message", "Ошибка сохранения партии.")), true)
 
 
 func _load_game_in_session(path: String) -> void:
 	if GameBridge.sim == null:
 		return
 	if GameBridge.is_multiplayer and not GameBridge.is_host:
-		_show_toast("В сетевой партии загрузку сохранения выполняет хост.", true)
+		_show_toast("В сетевой партии загрузку сохранения выполняет только хост.", true)
 		return
-	var ok: bool = GameBridge.sim.call("load_world_from_file", path)
-	if ok:
-		if map_ctrl: map_ctrl.bind_world_from_sim("res://data/world_map/terrain.png", true)
-		if GameBridge.is_multiplayer and GameBridge.is_host and GameBridge.net:
-			GameBridge.host_broadcast_paced_resync("Загрузка сохранения")
-		_push_ticker_event("save", "Загружено сохранение: %s" % path.get_file().get_basename())
+	var res: Dictionary = GameBridge.host_load_save_mid_match(path)
+	if bool(res.get("ok", false)):
+		_push_ticker_event("save", str(res.get("message", "Сохранение загружено.")))
+		_show_toast(str(res.get("message", "Сохранение загружено.")), false)
+		AudioSynth.play_confirm()
 		_force_refresh_active_tab()
 		refresh_hud()
+	else:
+		_show_toast(str(res.get("message", "Не удалось загрузить сохранение.")), true)
+		AudioSynth.play_diplo_reject()
 
 
 func _refresh_saves_list() -> void:
+	if _saves_box == null:
+		return
+	if _save_name_edit != null and _save_name_edit.text.strip_edges() == "":
+		_save_name_edit.text = GameBridge.build_default_save_slot_name()
 	for ch in _saves_box.get_children():
 		_saves_box.remove_child(ch)
 		ch.queue_free()
-	DirAccess.make_dir_recursive_absolute("user://saves")
-	var d := DirAccess.open("user://saves")
-	if d == null:
-		return
-	var files: Array[String] = []
-	d.list_dir_begin()
-	var fn := d.get_next()
-	while fn != "":
-		if not d.current_is_dir() and fn.ends_with(".pwsave"):
-			files.append(fn)
-		fn = d.get_next()
-	d.list_dir_end()
-	files.sort()
+
+	var all_saves: Array = GameBridge.list_all_saves(false)
+	var q := _hud_save_search_edit.text.strip_edges().to_lower() if _hud_save_search_edit != null else ""
 	var is_mp_client := GameBridge.is_multiplayer and not GameBridge.is_host
-	for f in files:
-		var full: String = "user://saves/" + f
-		var row := HBoxContainer.new()
-		var l := Label.new()
-		l.text = f.get_basename()
-		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var b := Button.new()
-		b.text = "Загрузить"
-		b.icon = IconLibrary.get_icon("load")
-		b.disabled = is_mp_client
+	var shown := 0
+
+	for sv in all_saves:
+		if not (sv is Dictionary):
+			continue
+		var sname := str(sv.get("slot_name", ""))
+		var stype := str(sv.get("save_type", "manual"))
+		var cname := str(sv.get("main_country_name", ""))
+		var valid := bool(sv.get("valid", false))
+		var status_s := str(sv.get("status", "corrupt"))
+		var status_ru := str(sv.get("status_ru", "Повреждено"))
+		var full := str(sv.get("path", ""))
+
+		if _hud_save_filter == "manual" and not (stype in ["manual", "quick", "custom_map"]):
+			continue
+		elif _hud_save_filter == "auto" and not (stype in ["auto", "mp_auto"]):
+			continue
+		elif _hud_save_filter == "mp" and not (stype in ["mp", "mp_auto"]):
+			continue
+		if q != "" and not (sname.to_lower().contains(q) or cname.to_lower().contains(q)):
+			continue
+
+		var card := PanelContainer.new()
+		var brd := DesignTokens.BORDER_GRID if valid else DesignTokens.ACCENT_RED
+		card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 6, brd))
+		_saves_box.add_child(card)
+
+		var cvb := VBoxContainer.new()
+		cvb.add_theme_constant_override("separation", 4)
+		card.add_child(cvb)
+
+		var top_r := HBoxContainer.new()
+		top_r.add_theme_constant_override("separation", 6)
+		cvb.add_child(top_r)
+
+		var tl := DesignTokens.make_ellipsis_label(sname, 12, DesignTokens.TEXT_PRIMARY, false, "semibold")
+		tl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		top_r.add_child(tl)
+
+		var st_col := DesignTokens.ACCENT_GREEN if status_s == "ready" else (DesignTokens.ACCENT_AMBER if status_s == "legacy" else DesignTokens.ACCENT_RED)
+		var stl := Label.new()
+		stl.text = status_ru
+		DesignTokens.apply_mono(stl, 10, true, st_col)
+		top_r.add_child(stl)
+
+		var sz_mb := float(int(sv.get("file_size_bytes", 0))) / (1024.0 * 1024.0)
+		var type_ru := "Авто" if stype in ["auto", "mp_auto"] else ("Сеть" if stype == "mp" else ("Быстр." if stype == "quick" else ("Карта" if stype == "custom_map" else "Ручное")))
+		var meta_l := DesignTokens.make_ellipsis_label(
+			"%s | %s | %s | %s | %.2f МБ" % [
+				type_ru, cname, str(sv.get("game_date", "--")), str(sv.get("saved_at_str", "")), sz_mb
+			], 10, DesignTokens.TEXT_SECONDARY, true)
+		cvb.add_child(meta_l)
+
+		if not valid:
+			var el := Label.new()
+			el.text = str(sv.get("error_ru", "Файл повреждён."))
+			el.autowrap_mode = TextServer.AUTOWRAP_WORD
+			DesignTokens.apply_ui(el, 10, "regular", DesignTokens.ACCENT_RED)
+			cvb.add_child(el)
+
+		var brow := HBoxContainer.new()
+		brow.add_theme_constant_override("separation", 5)
+		cvb.add_child(brow)
+
+		var b_load := Button.new()
+		b_load.text = "Загрузить для всех" if (GameBridge.is_multiplayer and GameBridge.is_host) else "Загрузить"
+		b_load.icon = IconLibrary.get_icon("load")
+		b_load.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b_load.disabled = is_mp_client or (not valid)
 		if is_mp_client:
-			b.tooltip_text = "Только хост может загружать сохранения в сетевой партии"
-		b.pressed.connect(func(): _load_game_in_session(full))
-		row.add_child(l)
-		row.add_child(b)
-		_saves_box.add_child(row)
+			b_load.tooltip_text = "Только хост может загружать сохранения в сетевой партии"
+		elif not valid:
+			b_load.tooltip_text = str(sv.get("error_ru", "Повреждённое сохранение"))
+		DesignTokens.style_button(b_load, "amber" if (valid and not is_mp_client) else "recessed", 8, 4)
+		var cap_path := full
+		b_load.pressed.connect(func(): _load_game_in_session(cap_path))
+		brow.add_child(b_load)
+
+		var b_dup := Button.new()
+		b_dup.icon = IconLibrary.get_icon("copy")
+		b_dup.tooltip_text = "Дублировать"
+		b_dup.custom_minimum_size = Vector2(30, 28)
+		DesignTokens.style_button(b_dup, "recessed", 4, 4)
+		b_dup.pressed.connect(func():
+			var dr := GameBridge.duplicate_save_slot(cap_path)
+			_show_toast(str(dr.get("message", "")), not bool(dr.get("ok", false)))
+			_refresh_saves_list()
+		)
+		brow.add_child(b_dup)
+
+		if not bool(sv.get("is_builtin", false)):
+			var b_del := Button.new()
+			var confirming := (_hud_del_confirm_path == cap_path)
+			b_del.text = "Удалить?" if confirming else ""
+			b_del.icon = IconLibrary.get_icon("close")
+			b_del.tooltip_text = "Удалить сохранение"
+			b_del.custom_minimum_size = Vector2(78 if confirming else 30, 28)
+			DesignTokens.style_button(b_del, "danger" if confirming else "recessed", 5, 4)
+			b_del.pressed.connect(func():
+				if _hud_del_confirm_path == cap_path:
+					_hud_del_confirm_path = ""
+					var rr := GameBridge.delete_save_slot(cap_path)
+					_show_toast(str(rr.get("message", "")), not bool(rr.get("ok", false)))
+				else:
+					_hud_del_confirm_path = cap_path
+				_refresh_saves_list()
+			)
+			brow.add_child(b_del)
+		shown += 1
+
+	if shown == 0:
+		var nl := Label.new()
+		nl.text = "Подходящих сохранений не найдено."
+		DesignTokens.apply_ui(nl, 11, "regular", DesignTokens.TEXT_SECONDARY)
+		_saves_box.add_child(nl)
 
 
 func _update_speed_buttons() -> void:
@@ -5091,7 +5261,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	elif KeybindManager.matches_event("layer_diplomacy", k):
 		_apply_map_layer_hotkey(5)
 	elif KeybindManager.matches_event("sys_quicksave", k):
-		_save_game("quicksave")
+		_save_game("quicksave", "quick")
 	elif KeybindManager.matches_event("sys_quickload", k):
 		_load_game_in_session("user://saves/quicksave.pwsave")
 	elif KeybindManager.matches_event("sys_net_telemetry", k):

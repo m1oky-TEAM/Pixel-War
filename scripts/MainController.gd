@@ -147,6 +147,7 @@ func _ready() -> void:
 	GameBridge.mp_match_ready_to_enter.connect(_on_mp_match_ready_to_enter)
 	GameBridge.mp_sync_failed.connect(_on_mp_sync_failed)
 	GameBridge.mp_state_changed.connect(_on_mp_state_changed)
+	GameBridge.session_reloaded_from_save.connect(_on_session_reloaded_from_save)
 
 
 func _build_sync_overlay(ui_layer: CanvasLayer) -> void:
@@ -274,12 +275,20 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 			_sync_overlay.visible = true
 		return
 
-	# SINGLEPLAYER OR MULTIPLAYER HOST: seed RNG BEFORE load_baked_world for 100% determinism!
-	if GameBridge.is_multiplayer and GameBridge.sim.has_method("set_random_seed"):
-		GameBridge.sim.call("set_random_seed", GameBridge.mp_random_seed)
-
+	# SINGLEPLAYER OR MULTIPLAYER HOST:
+	# - If loading an explicit .pwsave: validate first, load WITHOUT overwriting world_seed or regenerating world!
+	# - If starting a new world: apply fresh unique world_seed & dynamic_world_mode BEFORE load_baked_world!
 	var loaded := false
 	if save_path != "":
+		if GameBridge.sim.has_method("inspect_save_file"):
+			var insp: Dictionary = GameBridge.sim.call("inspect_save_file", save_path, true)
+			if not bool(insp.get("valid", false)):
+				var err_detail := str(insp.get("error_ru", "Файл повреждён или несовместим."))
+				var err_msg := "Не удалось загрузить сохранение «%s»: %s" % [save_path.get_file(), err_detail]
+				if menu_lobby != null and menu_lobby.has_method("show_mp_error"):
+					menu_lobby.call("show_mp_error", err_msg)
+				GameBridge.notification_received.emit("info_toast", err_msg)
+				return
 		loaded = bool(GameBridge.sim.call("load_world_from_file", save_path))
 		if not loaded:
 			var err_msg := "Не удалось загрузить файл сохранения «%s». Файл повреждён или недоступен." % save_path.get_file()
@@ -287,7 +296,25 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 				menu_lobby.call("show_mp_error", err_msg)
 			GameBridge.notification_received.emit("info_toast", err_msg)
 			return
+		GameBridge.mp_from_save = true
+		GameBridge.mp_save_name = save_path.get_file().get_basename()
+		if GameBridge.sim.has_method("get_random_seed"):
+			GameBridge.mp_random_seed = int(GameBridge.sim.call("get_random_seed"))
+		if GameBridge.sim.has_method("is_custom_map"):
+			GameBridge.mp_is_custom_map = bool(GameBridge.sim.call("is_custom_map"))
+			GameBridge.game_mode = "custom_map" if GameBridge.mp_is_custom_map else "modern_world"
+		if GameBridge.sim.has_method("is_dynamic_world_mode"):
+			GameBridge.dynamic_world_mode = bool(GameBridge.sim.call("is_dynamic_world_mode"))
 	else:
+		GameBridge.mp_from_save = false
+		GameBridge.mp_save_name = ""
+		GameBridge.mp_is_custom_map = false
+		if GameBridge.sim.has_method("set_dynamic_world_mode"):
+			GameBridge.sim.call("set_dynamic_world_mode", GameBridge.dynamic_world_mode)
+		if GameBridge.sim.has_method("set_random_seed"):
+			if GameBridge.mp_random_seed <= 0:
+				GameBridge.mp_random_seed = GameBridge.generate_fresh_world_seed()
+			GameBridge.sim.call("set_random_seed", GameBridge.mp_random_seed)
 		loaded = bool(GameBridge.sim.call("load_baked_world",
 			"res://data/world_map/ownership_init.png",
 			"res://data/world_map/regions.png",
@@ -296,6 +323,8 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 			"res://data/technologies.json",
 			"res://data/units.json",
 			difficulty))
+		if loaded and GameBridge.sim.has_method("get_random_seed"):
+			GameBridge.mp_random_seed = int(GameBridge.sim.call("get_random_seed"))
 
 	if not loaded:
 		return
@@ -309,7 +338,8 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 
 	map_ctrl.visible = true
 	city_overlay.visible = true
-	map_ctrl.bind_world_from_sim("res://data/world_map/terrain.png", true)
+	var t_path := "" if GameBridge.mp_is_custom_map else "res://data/world_map/terrain.png"
+	map_ctrl.bind_world_from_sim(t_path, not GameBridge.mp_is_custom_map)
 	_mp_bound_world = true
 
 	if mp_mode == "host" and GameBridge.net != null:
@@ -371,14 +401,15 @@ func _enter_synced_mp_world() -> void:
 	menu_lobby.visible = false
 	custom_editor.visible = false
 	_close_all_session_dialogs()
+	var t_path := "" if GameBridge.mp_is_custom_map else "res://data/world_map/terrain.png"
 	if not _mp_bound_world:
 		map_ctrl.visible = true
 		city_overlay.visible = true
-		map_ctrl.bind_world_from_sim("res://data/world_map/terrain.png", true)
+		map_ctrl.bind_world_from_sim(t_path, not GameBridge.mp_is_custom_map)
 		_mp_bound_world = true
 	else:
-		# Reconnect / mid-match resync: force clean visual re-bind & focus!
-		map_ctrl.bind_world_from_sim("res://data/world_map/terrain.png", true)
+		# Reconnect / mid-match resync / mid-match save reload: force clean visual re-bind & focus!
+		map_ctrl.bind_world_from_sim(t_path, not GameBridge.mp_is_custom_map)
 	map_ctrl.focus_on_country(GameBridge.player_country_id, true)
 	hud.visible = true
 	hud.refresh_hud()
@@ -402,6 +433,10 @@ func _on_mp_state_changed(new_state: int, status_ru: String) -> void:
 		_sync_title_lbl.text = "ОЖИДАНИЕ ИГРОКОВ"
 		_sync_detail_lbl.text = status_ru if status_ru != "" else "Ожидание подтверждения готовности..."
 		_sync_overlay.visible = true
+	elif (new_state == GameBridge.NetState.LOADING_SNAPSHOT or new_state == GameBridge.NetState.RECONNECTING) and not GameBridge.is_host and not menu_lobby.visible:
+		_sync_title_lbl.text = "СИНХРОНИЗАЦИЯ СОХРАНЕНИЯ" if GameBridge.mp_from_save else "СИНХРОНИЗАЦИЯ ПАРТИИ"
+		_sync_detail_lbl.text = status_ru if status_ru != "" else "Загрузка мира с хоста..."
+		_sync_overlay.visible = true
 
 
 func _on_mp_match_ready_to_enter(_manifest: Dictionary) -> void:
@@ -414,6 +449,17 @@ func _on_mp_sync_failed(reason: String) -> void:
 	_on_return_to_menu()
 	if menu_lobby != null and menu_lobby.has_method("show_mp_error"):
 		menu_lobby.call("show_mp_error", reason)
+
+
+func _on_session_reloaded_from_save(_save_name: String) -> void:
+	_close_all_session_dialogs()
+	if map_ctrl != null:
+		map_ctrl.visible = true
+		var t_path := "" if GameBridge.mp_is_custom_map else "res://data/world_map/terrain.png"
+		map_ctrl.bind_world_from_sim(t_path, not GameBridge.mp_is_custom_map)
+		map_ctrl.focus_on_country(GameBridge.player_country_id, true)
+	if hud != null:
+		hud.refresh_hud()
 
 
 func _on_start_custom_editor(difficulty: int) -> void:
@@ -432,7 +478,11 @@ func _on_start_custom_editor(difficulty: int) -> void:
 
 func _on_launch_custom_game(country_id: int) -> void:
 	GameBridge.player_country_id = country_id
+	GameBridge.game_mode = "custom_map"
+	GameBridge.mp_is_custom_map = true
 	if GameBridge.sim:
+		if GameBridge.sim.has_method("set_is_custom_map"):
+			GameBridge.sim.call("set_is_custom_map", true)
 		GameBridge.sim.call("set_human_country", country_id)
 	map_ctrl.focus_on_country(country_id, true)
 	hud.visible = true

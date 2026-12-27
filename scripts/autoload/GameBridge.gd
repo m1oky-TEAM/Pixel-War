@@ -44,6 +44,8 @@ signal mp_match_ready_to_enter(manifest: Dictionary)
 signal mp_sync_failed(reason: String)
 signal mp_desync_detected(subsystem: String, host_hash: int, local_hash: int)
 signal mp_cmd_acked(cmd_seq: int, rtt_ms: int)
+signal mp_lobby_save_changed(save_meta: Dictionary)
+signal session_reloaded_from_save(save_name: String)
 
 enum NetState {
 	OFFLINE,
@@ -73,6 +75,15 @@ var player_nickname: String = "Командир"
 var player_token: String = ""
 var cam_pan_sensitivity: float = 1.0
 var cam_zoom_speed: float = 1.0
+var autosave_interval_months: int = 1 # 0=off, 1=monthly, 3=quarterly
+var sp_autosave_slot: int = 0
+var mp_autosave_slot: int = 0
+var _last_autosave_ym: int = -1
+var dynamic_world_mode: bool = true
+var mp_from_save: bool = false
+var mp_save_name: String = ""
+var mp_is_custom_map: bool = false
+var mp_lobby_save_meta: Dictionary = {}
 
 # Match & Multiplayer Session State
 var net_state: int = NetState.OFFLINE
@@ -85,7 +96,7 @@ var mp_handshake_done: bool = false
 var active_room_name: String = "Партия Pixel-War"
 var room_password: String = "" # Host active password OR client pending password
 var pending_connect_password: String = ""
-var mp_random_seed: int = 20260401
+var mp_random_seed: int = 0
 var mp_match_id: int = 0
 var mp_manifest: Dictionary = {}
 var mp_slots_by_token: Dictionary = {} # token (String) -> {slot_id, peer_id, token, country_id, country_name, role, display_name, is_connected, last_cmd_seq}
@@ -149,6 +160,7 @@ var _delta_push_pending: bool = false
 func _ready() -> void:
 	_load_profile()
 	_init_native_modules()
+	mp_random_seed = generate_fresh_world_seed()
 
 
 func _load_profile() -> void:
@@ -167,6 +179,10 @@ func _load_profile() -> void:
 		player_token = str(cfg.get_value("profile", "player_token", "")).strip_edges()
 		cam_pan_sensitivity = clampf(float(cfg.get_value("controls", "cam_pan", 1.0)), 0.5, 2.0)
 		cam_zoom_speed = clampf(float(cfg.get_value("controls", "cam_zoom", 1.0)), 0.6, 1.8)
+		autosave_interval_months = int(cfg.get_value("saves", "autosave_interval_months", 1))
+		if autosave_interval_months not in [0, 1, 3]:
+			autosave_interval_months = 1
+		dynamic_world_mode = bool(cfg.get_value("world", "dynamic_world_mode", true))
 		var saved_vol := float(cfg.get_value("audio", "volume_pct", 65.0))
 		if AudioSynth != null and AudioSynth.has_method("set_volume_percent"):
 			AudioSynth.set_volume_percent(saved_vol)
@@ -183,6 +199,8 @@ func save_profile() -> void:
 	cfg.set_value("profile", "player_token", player_token)
 	cfg.set_value("controls", "cam_pan", cam_pan_sensitivity)
 	cfg.set_value("controls", "cam_zoom", cam_zoom_speed)
+	cfg.set_value("saves", "autosave_interval_months", autosave_interval_months)
+	cfg.set_value("world", "dynamic_world_mode", dynamic_world_mode)
 	if AudioSynth != null and AudioSynth.has_method("get_volume_percent"):
 		cfg.set_value("audio", "volume_pct", AudioSynth.get_volume_percent())
 	cfg.save(PROFILE_CFG_PATH)
@@ -305,6 +323,11 @@ func reset_multiplayer_session() -> void:
 	mp_players.clear()
 	mp_country_owners.clear()
 	coop_cursors.clear()
+	mp_from_save = false
+	mp_save_name = ""
+	mp_is_custom_map = false
+	mp_lobby_save_meta.clear()
+	_last_autosave_ym = -1
 	_set_net_state(NetState.OFFLINE, "Отключено")
 	if net != null:
 		net.call("disconnect_all")
@@ -404,6 +427,8 @@ func _process(delta: float) -> void:
 				if ran < target_steps and (Time.get_ticks_usec() - t0_us) >= 6500:
 					break
 			sim_tick_accumulator = maxf(0.0, sim_tick_accumulator - float(ran))
+			if ran > 0:
+				_check_autosave_rollover()
 
 	# Smooth, paced, Viewport-AoI-aware host network pump (15-25 Hz visible units, <=3 pkts/frame, ZERO burst dumps!)
 	if is_multiplayer and is_host and net_state == NetState.IN_GAME and net != null and net.call("is_server_running") and int(net.call("get_peer_count")) > 0:
@@ -852,7 +877,8 @@ func _host_handle_handshake(peer_id: int, hs: Dictionary) -> void:
 	if client_build == "" or client_build != host_build:
 		_host_reject_peer(peer_id, "Несовместимая сборка ядра libpixelwar_core (сервер: %s, у вас: %s). Синхронизируйте файлы игры." % [host_build, client_build], 2)
 		return
-	if host_map_cs != "0" and client_map_cs != "0" and client_map_cs != host_map_cs:
+	var allow_custom_cs := mp_from_save or mp_is_custom_map or (not mp_lobby_save_meta.is_empty())
+	if not allow_custom_cs and host_map_cs != "0" and client_map_cs != "0" and client_map_cs != host_map_cs:
 		_host_reject_peer(peer_id, "Несовместимая контрольная сумма карты мира. Файлы карты отличаются от сервера.", 2)
 		return
 	if room_password != "" and client_pw != room_password:
@@ -904,7 +930,43 @@ func _host_handle_handshake(peer_id: int, hs: Dictionary) -> void:
 			final_nick = "%s (%d)" % [client_nick, suffix]
 			suffix += 1
 		var req_cid := int(hs.get("country_id", 0))
-		if req_cid > 0 and not mp_country_owners.has(req_cid):
+		# If host loaded a .pwsave into the lobby, try auto-assigning returning player's saved country!
+		if not mp_lobby_save_meta.is_empty():
+			var alive_cids: Dictionary = {}
+			for cb in mp_lobby_save_meta.get("countries_brief", []):
+				if cb is Dictionary:
+					alive_cids[int(cb.get("id", 0))] = str(cb.get("name", ""))
+			var matched_cid := 0
+			for sp in mp_lobby_save_meta.get("players", []):
+				if sp is Dictionary:
+					var sp_tok := str(sp.get("token", ""))
+					var sp_nick := str(sp.get("nick", ""))
+					var sp_cid := int(sp.get("country_id", 0))
+					if sp_cid > 0 and alive_cids.has(sp_cid) and not mp_country_owners.has(sp_cid):
+						if (sp_tok != "" and sp_tok == client_token) or (sp_nick != "" and sp_nick.to_lower() == client_nick.to_lower()):
+							matched_cid = sp_cid
+							break
+			if matched_cid > 0:
+				chosen_cid = matched_cid
+				chosen_cname = str(alive_cids.get(matched_cid, chosen_cname))
+				chosen_role = "leader"
+				mp_country_owners[chosen_cid] = peer_id
+			elif req_cid > 0 and alive_cids.has(req_cid) and not mp_country_owners.has(req_cid):
+				chosen_cid = req_cid
+				chosen_cname = str(alive_cids.get(req_cid, chosen_cname))
+				chosen_role = "leader"
+				mp_country_owners[chosen_cid] = peer_id
+			else:
+				for cb in mp_lobby_save_meta.get("countries_brief", []):
+					if cb is Dictionary:
+						var ccid := int(cb.get("id", 0))
+						if ccid > 0 and not mp_country_owners.has(ccid):
+							chosen_cid = ccid
+							chosen_cname = str(cb.get("name", ""))
+							chosen_role = "leader"
+							mp_country_owners[chosen_cid] = peer_id
+							break
+		elif req_cid > 0 and not mp_country_owners.has(req_cid):
 			chosen_cid = req_cid
 			chosen_role = "leader"
 			mp_country_owners[chosen_cid] = peer_id
@@ -989,12 +1051,17 @@ func _host_build_match_manifest(is_reconnect: bool, snap_tick: int, transfer_id:
 	slots_arr.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		return int(a.get("slot_id", 0)) < int(b.get("slot_id", 0))
 	)
+	var live_seed := int(sim.call("get_random_seed")) if (sim != null and sim.has_method("get_random_seed")) else mp_random_seed
 	return {
 		"protocol_version": get_local_protocol_version(),
 		"core_build_hash": get_local_core_build_hash(),
 		"map_checksum": str(get_local_map_checksum()),
 		"match_id": mp_match_id,
-		"world_seed": mp_random_seed,
+		"world_seed": live_seed,
+		"dynamic_world_mode": dynamic_world_mode,
+		"from_save": mp_from_save,
+		"save_name": mp_save_name,
+		"is_custom_map": mp_is_custom_map,
 		"difficulty": difficulty,
 		"sim_tick": snap_tick,
 		"game_speed": game_speed,
@@ -1240,13 +1307,18 @@ func _client_handle_match_manifest(mf: Dictionary) -> void:
 		_client_abort_sync("Несовместимая сборка ядра libpixelwar_core (сервер: %s, клиент: %s)." % [srv_build, loc_build])
 		return
 	var loc_map_cs := str(get_local_map_checksum())
-	if srv_map_cs != "0" and loc_map_cs != "0" and srv_map_cs != loc_map_cs:
+	var srv_from_save := bool(mf.get("from_save", false)) or bool(mf.get("is_custom_map", false))
+	if not srv_from_save and srv_map_cs != "0" and loc_map_cs != "0" and srv_map_cs != loc_map_cs:
 		_client_abort_sync("Контрольная сумма карты не совпадает с сервером.")
 		return
 
 	mp_manifest = mf
 	mp_match_id = int(mf.get("match_id", 0))
-	mp_random_seed = int(mf.get("world_seed", 20260401))
+	mp_random_seed = int(mf.get("world_seed", mp_random_seed))
+	mp_from_save = bool(mf.get("from_save", false))
+	mp_save_name = str(mf.get("save_name", ""))
+	mp_is_custom_map = bool(mf.get("is_custom_map", false))
+	dynamic_world_mode = bool(mf.get("dynamic_world_mode", dynamic_world_mode))
 	difficulty = int(mf.get("difficulty", 1))
 	game_speed = int(mf.get("game_speed", 1))
 	mp_in_match = true
@@ -1312,8 +1384,9 @@ func _client_apply_verified_snapshot(snapshot_bytes: PackedByteArray, snap_tick:
 		_client_abort_sync("Несовпадение контрольной суммы карты после загрузки снимка.")
 		return
 
-	if sim.has_method("set_random_seed"):
-		sim.call("set_random_seed", mp_random_seed)
+	# Preserve EXACT RNG state & active_random_seed deserialized from snapshot (NEVER reset rng to tick 0!)
+	if sim.has_method("get_random_seed"):
+		mp_random_seed = int(sim.call("get_random_seed"))
 	sim.call("set_human_country", player_country_id)
 	sync_co_op_members_to_sim()
 
@@ -1751,6 +1824,9 @@ func host_broadcast_roster() -> void:
 		"difficulty": difficulty,
 		"has_password": room_password != "",
 		"in_match": mp_in_match,
+		"world_seed": mp_random_seed,
+		"dynamic_world_mode": dynamic_world_mode,
+		"lobby_save_meta": mp_lobby_save_meta,
 		"players": _serialize_players_list(),
 		"country_owners": _serialize_country_owners(),
 	}
@@ -1762,6 +1838,20 @@ func host_broadcast_roster() -> void:
 func _client_apply_roster_state(state: Dictionary) -> void:
 	active_room_name = str(state.get("room_name", active_room_name))
 	difficulty = int(state.get("difficulty", difficulty))
+	if state.has("world_seed"):
+		mp_random_seed = int(state.get("world_seed", mp_random_seed))
+	if state.has("dynamic_world_mode"):
+		dynamic_world_mode = bool(state.get("dynamic_world_mode", dynamic_world_mode))
+	if state.has("lobby_save_meta"):
+		var new_sm: Dictionary = state.get("lobby_save_meta", {}) if state.get("lobby_save_meta") is Dictionary else {}
+		var old_key := "%s|%s|%d" % [str(mp_lobby_save_meta.get("slot_name", "")), str(mp_lobby_save_meta.get("game_date", "")), int(mp_lobby_save_meta.get("alive_countries_count", 0))]
+		var new_key := "%s|%s|%d" % [str(new_sm.get("slot_name", "")), str(new_sm.get("game_date", "")), int(new_sm.get("alive_countries_count", 0))]
+		mp_lobby_save_meta = new_sm
+		mp_from_save = not new_sm.is_empty()
+		mp_save_name = str(new_sm.get("slot_name", ""))
+		mp_is_custom_map = bool(new_sm.get("is_custom_map", false))
+		if old_key != new_key:
+			mp_lobby_save_changed.emit(mp_lobby_save_meta)
 	var old_cid := player_country_id
 	mp_players.clear()
 	for p in state.get("players", []):
@@ -2636,3 +2726,504 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 		if not is_move_only:
 			_delta_push_pending = false
 	state_updated.emit()
+
+
+# =========================================================================
+# ATOMIC SAVES, FAST METADATA SIDECAR, AUTOSAVES & MP SAVE LOADING
+# =========================================================================
+func generate_fresh_world_seed() -> int:
+	if sim != null and sim.has_method("generate_entropy_seed"):
+		var s := int(sim.call("generate_entropy_seed"))
+		if s > 0:
+			return s
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var mixed := int((rng.randi() ^ int(Time.get_ticks_usec()) ^ int(Time.get_unix_time_from_system() * 2654435761)) & 0x7FFFFFFF)
+	return mixed if mixed > 0 else 133791
+
+
+func sanitize_save_name(raw_name: String) -> String:
+	if sim != null and sim.has_method("sanitize_save_slot_name"):
+		return str(sim.call("sanitize_save_slot_name", raw_name))
+	var s := raw_name.strip_edges()
+	for bad in ["..", "/", "\\", ":", "*", "?", "\"", "<", ">", "|"]:
+		s = s.replace(bad, "_")
+	s = s.strip_edges()
+	if s == "":
+		s = "save_game"
+	return s.substr(0, 64)
+
+
+func build_default_save_slot_name() -> String:
+	var cname := "Партия"
+	var y := 2026
+	var m := 1
+	if sim != null and sim.call("is_initialized"):
+		var ci: Dictionary = sim.call("get_country_info", player_country_id)
+		var cn := str(ci.get("name", "")).strip_edges()
+		if cn != "":
+			cname = cn
+		var ws: Dictionary = sim.call("get_world_summary")
+		y = int(ws.get("year", 2026))
+		m = int(ws.get("month", 1))
+	var dt := Time.get_datetime_dict_from_system()
+	var stamp := "%04d%02d%02d_%02d%02d" % [
+		int(dt.get("year", 2026)), int(dt.get("month", 1)), int(dt.get("day", 1)),
+		int(dt.get("hour", 0)), int(dt.get("minute", 0))
+	]
+	return sanitize_save_name("%s_%04d-%02d_%s" % [cname, y, m, stamp])
+
+
+func build_save_players_array() -> Array:
+	var out: Array = []
+	var seen_tokens: Dictionary = {}
+	if is_multiplayer and not mp_players.is_empty():
+		var keys := mp_players.keys()
+		keys.sort()
+		for k in keys:
+			var p: Dictionary = mp_players[k]
+			var tok := str(p.get("token", ""))
+			if tok != "":
+				seen_tokens[tok] = true
+			out.append({
+				"nick": str(p.get("name", "Игрок")),
+				"token": tok,
+				"country_id": int(p.get("country_id", 0)),
+				"country_name": str(p.get("country_name", "")),
+				"role": str(p.get("role", "leader")),
+			})
+		for tok_k in mp_slots_by_token.keys():
+			var tok_s := str(tok_k)
+			if seen_tokens.has(tok_s):
+				continue
+			var sl: Dictionary = mp_slots_by_token[tok_k]
+			out.append({
+				"nick": str(sl.get("display_name", "Игрок")),
+				"token": tok_s,
+				"country_id": int(sl.get("country_id", 0)),
+				"country_name": str(sl.get("country_name", "")),
+				"role": str(sl.get("role", "leader")),
+			})
+		return out
+	var cname := ""
+	if sim != null and sim.call("is_initialized"):
+		var ci: Dictionary = sim.call("get_country_info", player_country_id)
+		cname = str(ci.get("name", ""))
+	out.append({
+		"nick": player_nickname,
+		"token": player_token,
+		"country_id": player_country_id,
+		"country_name": cname,
+		"role": "leader",
+	})
+	return out
+
+
+func save_game_atomic(raw_slot_name: String, save_type: String = "manual") -> Dictionary:
+	if sim == null or not sim.call("is_initialized"):
+		return {"ok": false, "path": "", "slot_name": "", "message": "Мир не инициализирован для сохранения."}
+	DirAccess.make_dir_recursive_absolute("user://saves")
+	var safe_slot := sanitize_save_name(raw_slot_name if raw_slot_name.strip_edges() != "" else build_default_save_slot_name())
+	var path := "user://saves/%s.pwsave" % safe_slot
+	var custom_flag := mp_is_custom_map or (sim.has_method("is_custom_map") and bool(sim.call("is_custom_map")))
+	var stype := save_type
+	if stype == "manual":
+		if is_multiplayer:
+			stype = "mp"
+		elif custom_flag:
+			stype = "custom_map"
+	var meta_dict := {
+		"slot_name": safe_slot,
+		"save_type": stype,
+		"main_country_id": player_country_id,
+		"player_nick": player_nickname,
+		"player_token": player_token,
+		"players": build_save_players_array(),
+		"is_custom_map": custom_flag,
+	}
+	var ok := false
+	if sim.has_method("save_world_to_file_ex"):
+		ok = bool(sim.call("save_world_to_file_ex", path, meta_dict))
+	else:
+		ok = bool(sim.call("save_world_to_file", path))
+	if not ok:
+		return {"ok": false, "path": path, "slot_name": safe_slot, "message": "Ошибка записи файла сохранения «%s»." % safe_slot}
+	return {"ok": true, "path": path, "slot_name": safe_slot, "message": "Партия сохранена: %s" % safe_slot}
+
+
+func _check_autosave_rollover() -> void:
+	if autosave_interval_months <= 0 or sim == null or not sim.call("is_initialized"):
+		return
+	if is_multiplayer and not is_host:
+		return
+	var ws: Dictionary = sim.call("get_world_summary")
+	var y := int(ws.get("year", 2026))
+	var m := int(ws.get("month", 1))
+	var ym := y * 12 + m
+	if _last_autosave_ym < 0:
+		_last_autosave_ym = ym
+		return
+	if ym - _last_autosave_ym < autosave_interval_months:
+		return
+	_last_autosave_ym = ym
+	var slot_name := ""
+	var stype := "auto"
+	if is_multiplayer:
+		mp_autosave_slot = (mp_autosave_slot % 5) + 1
+		slot_name = "mp_autosave_%d" % mp_autosave_slot
+		stype = "mp_auto"
+	else:
+		sp_autosave_slot = (sp_autosave_slot % 5) + 1
+		slot_name = "autosave_%d" % sp_autosave_slot
+		stype = "auto"
+	var res := save_game_atomic(slot_name, stype)
+	if bool(res.get("ok", false)):
+		notification_received.emit("save", "Автосохранение выполнено (%s)" % slot_name)
+	else:
+		notification_received.emit("info_toast", str(res.get("message", "Ошибка автосохранения.")))
+
+
+func list_all_saves(verify_crc: bool = false) -> Array:
+	DirAccess.make_dir_recursive_absolute("user://saves")
+	var items: Array = []
+	var seen: Dictionary = {}
+	for base: String in ["user://saves", "res://saves"]:
+		var d := DirAccess.open(base)
+		if d == null:
+			continue
+		d.list_dir_begin()
+		var fn := d.get_next()
+		while fn != "":
+			if not d.current_is_dir() and fn.ends_with(".pwsave"):
+				var full := base + "/" + fn
+				if not seen.has(full):
+					seen[full] = true
+					var info: Dictionary = {}
+					if sim != null and sim.has_method("inspect_save_file"):
+						info = sim.call("inspect_save_file", full, verify_crc)
+					else:
+						info = {
+							"path": full,
+							"slot_name": fn.get_basename(),
+							"valid": true,
+							"status": "ready",
+							"status_ru": "Готово",
+							"save_type": "manual",
+							"saved_at_unix": FileAccess.get_modified_time(full),
+							"file_size_bytes": 0,
+						}
+					if int(info.get("saved_at_unix", 0)) <= 0:
+						info["saved_at_unix"] = FileAccess.get_modified_time(full)
+					info["is_builtin"] = (base == "res://saves")
+					items.append(info)
+			fn = d.get_next()
+		d.list_dir_end()
+	items.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var ta := int(a.get("saved_at_unix", 0))
+		var tb := int(b.get("saved_at_unix", 0))
+		if ta != tb:
+			return ta > tb
+		return str(a.get("slot_name", "")).naturalnocasecmp_to(str(b.get("slot_name", ""))) < 0
+	)
+	return items
+
+
+func _rewrite_meta_slot_name(meta_path: String, new_slot: String, update_timestamp: bool = false) -> void:
+	if not FileAccess.file_exists(meta_path):
+		return
+	var f := FileAccess.open(meta_path, FileAccess.READ)
+	if f == null:
+		return
+	var parsed = JSON.parse_string(f.get_as_text())
+	f.close()
+	if not (parsed is Dictionary):
+		return
+	parsed["slot_name"] = new_slot
+	if update_timestamp:
+		var now_u := int(Time.get_unix_time_from_system())
+		parsed["saved_at_unix"] = now_u
+		var dt := Time.get_datetime_dict_from_system()
+		parsed["saved_at_str"] = "%02d.%02d.%04d %02d:%02d" % [
+			int(dt.get("day", 1)), int(dt.get("month", 1)), int(dt.get("year", 2026)),
+			int(dt.get("hour", 0)), int(dt.get("minute", 0))
+		]
+	var tmp := meta_path + ".tmp"
+	var wf := FileAccess.open(tmp, FileAccess.WRITE)
+	if wf != null:
+		wf.store_string(JSON.stringify(parsed))
+		wf.flush()
+		wf.close()
+		DirAccess.rename_absolute(tmp, meta_path)
+
+
+func rename_save_slot(old_path: String, new_raw_name: String) -> Dictionary:
+	if not FileAccess.file_exists(old_path):
+		return {"ok": false, "new_path": old_path, "slot_name": "", "message": "Файл сохранения не найден."}
+	if old_path.begins_with("res://"):
+		return {"ok": false, "new_path": old_path, "slot_name": "", "message": "Встроенное сохранение нельзя переименовать."}
+	var safe := sanitize_save_name(new_raw_name)
+	var dir_path := old_path.get_base_dir()
+	var new_path := "%s/%s.pwsave" % [dir_path, safe]
+	if new_path == old_path:
+		return {"ok": true, "new_path": new_path, "slot_name": safe, "message": "Название не изменено."}
+	if FileAccess.file_exists(new_path):
+		return {"ok": false, "new_path": old_path, "slot_name": safe, "message": "Сохранение с именем «%s» уже существует." % safe}
+	var err := DirAccess.rename_absolute(old_path, new_path)
+	if err != OK:
+		return {"ok": false, "new_path": old_path, "slot_name": safe, "message": "Не удалось переименовать файл сохранения."}
+	if FileAccess.file_exists(old_path + ".meta"):
+		DirAccess.rename_absolute(old_path + ".meta", new_path + ".meta")
+		_rewrite_meta_slot_name(new_path + ".meta", safe, false)
+	if FileAccess.file_exists(old_path + ".bak"):
+		DirAccess.rename_absolute(old_path + ".bak", new_path + ".bak")
+	return {"ok": true, "new_path": new_path, "slot_name": safe, "message": "Сохранение переименовано в «%s»." % safe}
+
+
+func duplicate_save_slot(src_path: String) -> Dictionary:
+	if not FileAccess.file_exists(src_path):
+		return {"ok": false, "new_path": "", "slot_name": "", "message": "Исходный файл сохранения не найден."}
+	DirAccess.make_dir_recursive_absolute("user://saves")
+	var base_name := src_path.get_file().get_basename()
+	var cand_slot := sanitize_save_name(base_name + "_копия")
+	var idx := 2
+	while FileAccess.file_exists("user://saves/%s.pwsave" % cand_slot):
+		cand_slot = sanitize_save_name("%s_копия_%d" % [base_name, idx])
+		idx += 1
+	var dst_path := "user://saves/%s.pwsave" % cand_slot
+	var err := DirAccess.copy_absolute(src_path, dst_path)
+	if err != OK:
+		return {"ok": false, "new_path": "", "slot_name": cand_slot, "message": "Не удалось дублировать файл сохранения."}
+	if FileAccess.file_exists(src_path + ".meta"):
+		DirAccess.copy_absolute(src_path + ".meta", dst_path + ".meta")
+		_rewrite_meta_slot_name(dst_path + ".meta", cand_slot, true)
+	return {"ok": true, "new_path": dst_path, "slot_name": cand_slot, "message": "Создана копия: %s" % cand_slot}
+
+
+func delete_save_slot(path: String) -> Dictionary:
+	if path.begins_with("res://"):
+		return {"ok": false, "message": "Встроенное сохранение нельзя удалить."}
+	var removed := false
+	for p in [path, path + ".meta", path + ".bak", path + ".tmp"]:
+		if FileAccess.file_exists(p):
+			if DirAccess.remove_absolute(p) == OK:
+				removed = true
+	if not removed:
+		return {"ok": false, "message": "Не удалось удалить файл сохранения."}
+	return {"ok": true, "message": "Сохранение удалено."}
+
+
+func open_saves_folder() -> void:
+	DirAccess.make_dir_recursive_absolute("user://saves")
+	OS.shell_open(ProjectSettings.globalize_path("user://saves"))
+
+
+func _extract_legacy_save_countries_brief(save_path: String) -> Dictionary:
+	var res := {"countries_brief": [], "alive_countries_count": 0, "wars_count": 0, "world_seed": 0, "is_custom_map": false}
+	if not ClassDB.class_exists("PixelWarSim"):
+		return res
+	var tmp_sim: Node = ClassDB.instantiate("PixelWarSim")
+	if tmp_sim == null:
+		return res
+	if bool(tmp_sim.call("load_world_from_file", save_path)):
+		var clist: Array = tmp_sim.call("get_all_countries_summary")
+		var brief: Array = []
+		for c in clist:
+			if c is Dictionary:
+				brief.append(c)
+		res["countries_brief"] = brief
+		res["alive_countries_count"] = brief.size()
+		res["wars_count"] = 0
+		if tmp_sim.has_method("get_random_seed"):
+			res["world_seed"] = int(tmp_sim.call("get_random_seed"))
+		if tmp_sim.has_method("is_custom_map"):
+			res["is_custom_map"] = bool(tmp_sim.call("is_custom_map"))
+	tmp_sim.free()
+	return res
+
+
+func host_set_lobby_save(save_path: String) -> Dictionary:
+	if not is_host:
+		return {"ok": false, "meta": {}, "message": "Только хост может выбирать сохранение для лобби."}
+	if save_path == "":
+		mp_lobby_save_meta = {}
+		mp_from_save = false
+		mp_save_name = ""
+		mp_is_custom_map = false
+		if radmin != null and is_multiplayer and net != null and net.call("is_server_running"):
+			var host_cname := str(mp_players.get(0, {}).get("country_name", "Россия"))
+			radmin.call("start_beacon_host", active_room_name, 26777, "Современный мир", maxi(1, mp_players.size()), 8, false, host_cname)
+		mp_lobby_save_changed.emit({})
+		host_broadcast_roster()
+		return {"ok": true, "meta": {}, "message": "Режим новой партии восстановлен."}
+
+	if sim == null or not sim.has_method("inspect_save_file"):
+		return {"ok": false, "meta": {}, "message": "Модуль проверки сохранений недоступен."}
+	var insp: Dictionary = sim.call("inspect_save_file", save_path, true)
+	if not bool(insp.get("valid", false)):
+		return {"ok": false, "meta": {}, "message": str(insp.get("error_ru", "Файл сохранения повреждён или несовместим."))}
+
+	# Legacy save without sidecar countries_brief: extract live roster safely via isolated temporary sim!
+	var cbrief: Array = insp.get("countries_brief", [])
+	if cbrief.is_empty():
+		var leg := _extract_legacy_save_countries_brief(save_path)
+		insp["countries_brief"] = leg["countries_brief"]
+		if int(insp.get("alive_countries_count", 0)) <= 0:
+			insp["alive_countries_count"] = int(leg["alive_countries_count"])
+		if int(insp.get("world_seed", 0)) <= 0:
+			insp["world_seed"] = int(leg["world_seed"])
+		insp["is_custom_map"] = bool(insp.get("is_custom_map", false)) or bool(leg["is_custom_map"])
+		cbrief = insp["countries_brief"]
+
+	mp_lobby_save_meta = insp.duplicate(true)
+	mp_from_save = true
+	mp_save_name = str(insp.get("slot_name", save_path.get_file().get_basename()))
+	mp_is_custom_map = bool(insp.get("is_custom_map", false))
+	var sv_seed := int(insp.get("world_seed", 0))
+	if sv_seed > 0:
+		mp_random_seed = sv_seed
+
+	# Auto-assign host & connected lobby peers to their saved countries (or first alive country if theirs was annexed!)
+	if not cbrief.is_empty():
+		var alive_map: Dictionary = {}
+		for cb in cbrief:
+			if cb is Dictionary:
+				alive_map[int(cb.get("id", 0))] = str(cb.get("name", ""))
+		var saved_players: Array = insp.get("players", [])
+		mp_country_owners.clear()
+		var pkeys := mp_players.keys()
+		pkeys.sort()
+		for pid_v in pkeys:
+			var pid := int(pid_v)
+			var p: Dictionary = mp_players[pid]
+			var ptok := str(p.get("token", ""))
+			var pnick := str(p.get("name", ""))
+			var cur_cid := int(p.get("country_id", 0))
+			var chosen_cid := 0
+			for sp in saved_players:
+				if sp is Dictionary:
+					var sp_cid := int(sp.get("country_id", 0))
+					var sp_tok := str(sp.get("token", ""))
+					var sp_nick := str(sp.get("nick", ""))
+					if sp_cid > 0 and alive_map.has(sp_cid) and not mp_country_owners.has(sp_cid):
+						if (sp_tok != "" and sp_tok == ptok) or (sp_nick != "" and sp_nick.to_lower() == pnick.to_lower()):
+							chosen_cid = sp_cid
+							break
+			if chosen_cid == 0 and cur_cid > 0 and alive_map.has(cur_cid) and not mp_country_owners.has(cur_cid):
+				chosen_cid = cur_cid
+			if chosen_cid == 0:
+				for cb in cbrief:
+					if cb is Dictionary:
+						var ccid := int(cb.get("id", 0))
+						if ccid > 0 and not mp_country_owners.has(ccid):
+							chosen_cid = ccid
+							break
+			if chosen_cid > 0:
+				p["country_id"] = chosen_cid
+				p["country_name"] = str(alive_map.get(chosen_cid, ""))
+				p["role"] = "leader"
+				mp_country_owners[chosen_cid] = pid
+				if pid == 0:
+					player_country_id = chosen_cid
+				if ptok != "" and mp_slots_by_token.has(ptok):
+					mp_slots_by_token[ptok]["country_id"] = chosen_cid
+					mp_slots_by_token[ptok]["country_name"] = p["country_name"]
+					mp_slots_by_token[ptok]["role"] = "leader"
+
+	if radmin != null:
+		var host_cname := str(mp_players.get(0, {}).get("country_name", "Россия"))
+		var map_lbl := "Своя карта" if mp_is_custom_map else "Современный мир"
+		radmin.call("start_beacon_host", active_room_name, 26777, map_lbl, maxi(1, mp_players.size()), 8, true, host_cname)
+
+	mp_lobby_save_changed.emit(mp_lobby_save_meta)
+	host_broadcast_roster()
+	return {"ok": true, "meta": mp_lobby_save_meta, "message": "Сохранение «%s» выбрано для сетевой партии." % mp_save_name}
+
+
+func host_load_save_mid_match(save_path: String) -> Dictionary:
+	if sim == null or not is_host:
+		return {"ok": false, "message": "В сетевой партии загрузку сохранения выполняет только хост."}
+	if not FileAccess.file_exists(save_path):
+		return {"ok": false, "message": "Файл сохранения не найден."}
+	var insp: Dictionary = {}
+	if sim.has_method("inspect_save_file"):
+		insp = sim.call("inspect_save_file", save_path, true)
+		if not bool(insp.get("valid", false)):
+			return {"ok": false, "message": "Не удалось загрузить сохранение: %s" % str(insp.get("error_ru", "файл повреждён"))}
+
+	var prev_speed := game_speed
+	game_speed = 0
+	var ok := bool(sim.call("load_world_from_file", save_path))
+	if not ok:
+		game_speed = prev_speed
+		return {"ok": false, "message": "Не удалось распаковать файл сохранения «%s»." % save_path.get_file()}
+
+	mp_from_save = true
+	mp_save_name = str(insp.get("slot_name", save_path.get_file().get_basename()))
+	if sim.has_method("get_random_seed"):
+		mp_random_seed = int(sim.call("get_random_seed"))
+	if sim.has_method("is_custom_map"):
+		mp_is_custom_map = bool(sim.call("is_custom_map"))
+		game_mode = "custom_map" if mp_is_custom_map else "modern_world"
+	if sim.has_method("is_dynamic_world_mode"):
+		dynamic_world_mode = bool(sim.call("is_dynamic_world_mode"))
+	_last_autosave_ym = -1
+
+	# Re-verify every player's country is alive in the loaded save
+	var alive_map: Dictionary = {}
+	for cb in sim.call("get_all_countries_summary"):
+		if cb is Dictionary:
+			alive_map[int(cb.get("id", 0))] = str(cb.get("name", ""))
+	if is_multiplayer and not alive_map.is_empty():
+		var saved_players: Array = insp.get("players", [])
+		mp_country_owners.clear()
+		var pkeys := mp_players.keys()
+		pkeys.sort()
+		for pid_v in pkeys:
+			var pid := int(pid_v)
+			var p: Dictionary = mp_players[pid]
+			var ptok := str(p.get("token", ""))
+			var pnick := str(p.get("name", ""))
+			var cur_cid := int(p.get("country_id", 0))
+			var chosen := 0
+			if cur_cid > 0 and alive_map.has(cur_cid) and not mp_country_owners.has(cur_cid):
+				chosen = cur_cid
+			if chosen == 0:
+				for sp in saved_players:
+					if sp is Dictionary:
+						var scid := int(sp.get("country_id", 0))
+						if scid > 0 and alive_map.has(scid) and not mp_country_owners.has(scid):
+							if (str(sp.get("token", "")) != "" and str(sp.get("token", "")) == ptok) or str(sp.get("nick", "")).to_lower() == pnick.to_lower():
+								chosen = scid
+								break
+			if chosen == 0:
+				for acid in alive_map.keys():
+					if not mp_country_owners.has(int(acid)):
+						chosen = int(acid)
+						break
+			if chosen > 0:
+				p["country_id"] = chosen
+				p["country_name"] = str(alive_map.get(chosen, ""))
+				mp_country_owners[chosen] = pid
+				if pid == 0:
+					player_country_id = chosen
+				if ptok != "" and mp_slots_by_token.has(ptok):
+					mp_slots_by_token[ptok]["country_id"] = chosen
+					mp_slots_by_token[ptok]["country_name"] = p["country_name"]
+	elif not alive_map.is_empty() and not alive_map.has(player_country_id):
+		var main_cid := int(insp.get("main_country_id", 0))
+		if main_cid > 0 and alive_map.has(main_cid):
+			player_country_id = main_cid
+		else:
+			player_country_id = int(alive_map.keys()[0])
+
+	sim.call("set_human_country", player_country_id)
+	sync_co_op_members_to_sim()
+
+	if is_multiplayer and net != null and net.call("is_server_running"):
+		host_begin_match_sync(mp_random_seed, maxi(1, prev_speed))
+	else:
+		game_speed = maxi(1, prev_speed)
+
+	session_reloaded_from_save.emit(mp_save_name)
+	state_updated.emit()
+	return {"ok": true, "message": "Сохранение «%s» загружено." % mp_save_name}

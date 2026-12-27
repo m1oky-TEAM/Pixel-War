@@ -56,6 +56,8 @@ var _take_techs_box: VBoxContainer
 
 var _balance_bar: ProgressBar
 var _balance_val_lbl: Label
+var _breakdown_lbl: Label
+var _share_lbl: Label
 var _summary_lbl: Label
 
 var _normal_ftr: HBoxContainer
@@ -322,6 +324,21 @@ func _build_ui() -> void:
 	_balance_bar.show_percentage = false
 	_balance_bar.custom_minimum_size = Vector2(0, 12)
 	bvb.add_child(_balance_bar)
+
+	_share_lbl = Label.new()
+	_share_lbl.visible = false
+	_share_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(true))
+	_share_lbl.add_theme_font_size_override("font_size", 11)
+	_share_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_AMBER)
+	bvb.add_child(_share_lbl)
+
+	_breakdown_lbl = Label.new()
+	_breakdown_lbl.visible = false
+	_breakdown_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_breakdown_lbl.add_theme_font_override("font", IconLibrary.get_mono_font(false))
+	_breakdown_lbl.add_theme_font_size_override("font_size", 10)
+	_breakdown_lbl.add_theme_color_override("font_color", DesignTokens.TEXT_SECONDARY)
+	bvb.add_child(_breakdown_lbl)
 
 	_summary_lbl = Label.new()
 	_summary_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
@@ -1005,8 +1022,27 @@ func _apply_eval_display(ev: Dictionary) -> void:
 	var is_hum := bool(ev.get("target_is_human", false))
 	var ov := int(ev.get("offer_value", 0))
 	var rv := int(ev.get("request_value", 0))
+	var req_ov := int(ev.get("required_offer", rv))
 	_balance_bar.value = 100.0 if (is_hum and valid) else bal
-	_balance_val_lbl.text = "Отдаю: %d  |  Получаю: %d%s" % [ov, rv, "  [ИГРОК]" if is_hum else ""]
+	_balance_val_lbl.text = "Отдаю: %d  |  Требуется: %d%s" % [ov, req_ov, "  [ИГРОК]" if is_hum else ""]
+
+	var share_pct := float(ev.get("homeland_share_pct", 0.0))
+	var markup := float(ev.get("homeland_markup_mult", 1.0))
+	var b_pop := int(ev.get("breakdown_pop_gdp", 0))
+	var b_bld := int(ev.get("breakdown_buildings", 0))
+	var b_res := int(ev.get("breakdown_resources", 0))
+	var b_geo := int(ev.get("breakdown_geo", 0))
+	var has_take_land := int(ev.get("take_cells", 0)) > 0
+	if _share_lbl != null:
+		_share_lbl.visible = has_take_land
+		if has_take_land:
+			_share_lbl.text = "Доля от территории и ВВП продавца: %.1f%%  |  Наценка за родину: x%.2f" % [share_pct, markup]
+			_share_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED if share_pct > 25.0 else (DesignTokens.ACCENT_AMBER if share_pct > 3.0 else DesignTokens.ACCENT_GREEN))
+	if _breakdown_lbl != null:
+		_breakdown_lbl.visible = has_take_land
+		if has_take_land:
+			_breakdown_lbl.text = "Оценка земли: Население и ВВП %d | Заводы и оборона %d | Недра %d | Порты/стратег. %d" % [b_pop, b_bld, b_res, b_geo]
+
 	_summary_lbl.text = str(ev.get("summary", ""))
 
 	var fill_col := DesignTokens.ACCENT_BLUE if (is_hum and valid) else (DesignTokens.ACCENT_GREEN if acc else (DesignTokens.ACCENT_AMBER if bal >= 38.0 else DesignTokens.ACCENT_RED))
