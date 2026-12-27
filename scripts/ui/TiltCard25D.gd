@@ -108,11 +108,22 @@ func update_parallax_base_positions() -> void:
 	for item in _parallax_items:
 		var n: Control = item.get("node") as Control
 		if n != null and is_instance_valid(n):
-			item["base_pos"] = n.position
+			var depth: float = float(item.get("depth", 0.0))
+			# Subtract current active parallax displacement so resizing mid-hover never accumulates drift!
+			item["base_pos"] = n.position - _cur_tilt * depth
 
 
 func reset_hover_telemetry() -> void:
 	hover_change_count = 0
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_MOUSE_EXIT or what == NOTIFICATION_WM_MOUSE_EXIT or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_has_pointer_event = false
+		_pointer_canvas_pos = Vector2(-99999.0, -99999.0)
+		if is_card_hovered:
+			is_card_hovered = false
+			hover_change_count += 1
 
 
 func _input(event: InputEvent) -> void:
@@ -142,6 +153,7 @@ func _sync_layout() -> void:
 	if _sheen_rect != null:
 		_sheen_rect.position = Vector2.ZERO
 		_sheen_rect.size = sz
+	update_parallax_base_positions()
 
 
 func _process(delta: float) -> void:
@@ -154,8 +166,12 @@ func _process(delta: float) -> void:
 	if sz.x < 4.0 or sz.y < 4.0:
 		return
 
+	# Zero matrix work when pointer never entered (or left window) and card is cleanly at rest
+	if not _has_pointer_event and not is_card_hovered and _cur_tilt == Vector2.ZERO and _cur_lift == 0.0:
+		return
+
 	# Check mouse strictly against THIS static immovable hitbox Rect2!
-	var local_mouse: Vector2 = (get_global_transform_with_canvas().affine_inverse() * _pointer_canvas_pos) if _has_pointer_event else get_local_mouse_position()
+	var local_mouse: Vector2 = (get_global_transform_with_canvas().affine_inverse() * _pointer_canvas_pos) if _has_pointer_event else Vector2(-99999.0, -99999.0)
 	var now_hovered := Rect2(Vector2.ZERO, sz).has_point(local_mouse)
 	if now_hovered != is_card_hovered:
 		is_card_hovered = now_hovered

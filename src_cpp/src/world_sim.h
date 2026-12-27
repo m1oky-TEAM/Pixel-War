@@ -405,6 +405,7 @@ struct CountryData {
     std::string active_research_by;
     double research_progress = 0.0;
     std::vector<std::string> completed_techs;
+    std::vector<std::string> research_queue; // Up to 4 queued tech IDs (saved compatibly in .pwsave)
 
     // Multiplayer Co-op membership (owner + approved co-rulers share full build/research/army rights)
     int32_t owner_peer_id = -1;
@@ -538,6 +539,8 @@ struct UnitData {
     int32_t trade_route_id = 0;      // >0 when trade_ship runs a MaritimeTradeRoute
     float landing_x = 0.0f;          // Target beachhead land X for NAVAL_LANDING
     float landing_y = 0.0f;          // Target beachhead land Y for NAVAL_LANDING
+    float pending_amphib_x = 0.0f;   // Deferred auto-sail target X once boarding completes (runtime)
+    float pending_amphib_y = 0.0f;   // Deferred auto-sail target Y once boarding completes (runtime)
     int32_t cached_cargo_count = 0;  // Live embarked division count (0..5) for transport_ship
 
     // Expeditionary Corps & Surrogate Production State
@@ -792,6 +795,7 @@ private:
     int32_t next_sanction_id = 1;
     int32_t next_aid_req_id = 1;
     int32_t next_ultimatum_id = 1;
+    int32_t next_transfer_offer_id = 1;
     uint64_t next_action_seq_id = 1;
     uint32_t eco_ai_rr_cursor = 0;
     uint64_t geo_net_version = 1;
@@ -813,6 +817,7 @@ private:
     std::vector<AidRequest> aid_requests;
     std::vector<SecurityGuarantee> security_guarantees;
     std::vector<UltimatumOffer> active_ultimatums;
+    std::vector<TransferOffer> transfer_offers;
     std::unordered_map<uint64_t, int32_t> ultimatum_cooldown_until_day;
     std::unordered_map<uint64_t, int32_t> fear_memory_bonus;
     std::vector<int32_t> scratch_silos_by_cid; // Reusable buffer (eliminates per-tick unordered_map!)
@@ -1508,6 +1513,7 @@ private:
     void adjust_relations_internal(int32_t a, int32_t b, double delta);
     bool has_tech(const CountryData &c, const std::string &tech_id) const;
     double get_tech_bonus(const CountryData &c, const std::string &effect_key) const;
+    double compute_country_research_speed(const CountryData &c) const;
     double get_difficulty_ai_mult() const;
     double get_difficulty_player_mult() const;
     int64_t compute_active_army_personnel(int32_t country_id) const;
@@ -1630,9 +1636,14 @@ public:
     Array get_unit_production_queue(int32_t country_id) const;
     bool cmd_start_research(int32_t country_id, const String &tech_id);
     bool cmd_start_research_by(int32_t country_id, const String &tech_id, const String &by_nick);
+    bool cmd_queue_research(int32_t country_id, const String &tech_id, const String &by_nick);
+    bool cmd_dequeue_research(int32_t country_id, const String &tech_id);
     bool cmd_cancel_research(int32_t country_id);
     int64_t cmd_train_unit(int32_t country_id, const String &unit_type, int32_t region_id, const String &variant_name);
     Dictionary cmd_train_unit_ex(int32_t country_id, const String &unit_type, int32_t region_id, const String &variant_name);
+    Dictionary cmd_train_unit_batch(int32_t country_id, const String &unit_type, int32_t region_id, const String &variant_name, int32_t count);
+    int64_t find_nearest_transport_for_units(int32_t country_id, const PackedInt64Array &unit_ids) const;
+    PackedInt64Array find_nearby_land_units_for_ship(int32_t country_id, int64_t ship_id, int32_t max_count) const;
     String get_last_train_error() const { return last_train_error_msg; }
     int32_t cmd_submit_lasso_order(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode);
     int32_t cmd_submit_lasso_for_units(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode,
@@ -1793,6 +1804,7 @@ public:
 
     // =================== GEO-ECONOMY, PERIODIC TABLE, TRADE, LOANS, FUNDS, SANCTIONS, RELATION ANALYZER & AID API ===================
     Array get_periodic_table_catalog() const;
+    Dictionary get_resource_strip_snapshot(int32_t country_id) const;
     Dictionary get_country_economy_snapshot(int32_t country_id) const;
     Dictionary get_world_market_snapshot(int32_t viewer_cid) const;
     Dictionary get_trade_offers_and_contracts(int32_t country_id) const;
@@ -1854,6 +1866,13 @@ public:
     Dictionary cmd_respond_ultimatum(int32_t responder_id, int32_t ultimatum_id, bool accept);
     Dictionary get_ultimatums_snapshot(int32_t country_id) const;
     Dictionary execute_ultimatum_terms(UltimatumOffer &u);
+
+    // Unified Exact Ally Transfer / Aid / Barter / Loan System (SP + ENet MP)
+    Dictionary preview_transfer_offer(int32_t sender_id, const Dictionary &offer_dict) const;
+    Dictionary cmd_send_transfer_offer(int32_t sender_id, const Dictionary &offer_dict);
+    Dictionary cmd_respond_transfer_offer(int32_t responder_id, int32_t offer_id, bool accept,
+                                          int64_t override_qty = -1, int64_t override_money_cents = -1);
+    Dictionary get_transfer_offers_snapshot(int32_t country_id) const;
 
     void set_show_trade_routes_layer(bool enabled);
     bool get_show_trade_routes_layer() const { return show_trade_routes_layer; }

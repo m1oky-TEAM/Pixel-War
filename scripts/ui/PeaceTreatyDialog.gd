@@ -34,7 +34,7 @@ func _ready() -> void:
 		AudioSynth.play_click()
 	)
 	configure_dossier(
-		Vector2(800, 750),
+		Vector2(760, 596),
 		"ДОСЬЕ № МД-01 // ИТОГИ ВОЙНЫ И МИРНЫЙ ДОГОВОР",
 		"МИРНЫЙ ДОГОВОР",
 		"Условия прекращения боевых действий и территориального урегулирования",
@@ -207,7 +207,7 @@ func open_for_war(winner_id: int, loser_id: int) -> void:
 		"Мирные переговоры: %s (капитуляция врага: %d%%)" % [str(_preview.get("war_name", "")), int(_preview.get("loser_cap_pct", 0))]
 	)
 	configure_dossier(
-		Vector2(800, 750),
+		Vector2(760, 596),
 		"ДОСЬЕ № МД-01 // %s" % ("АКТ КАПИТУЛЯЦИИ" if forced else "МИРНАЯ КОНФЕРЕНЦИЯ"),
 		"МИРНЫЙ ДОГОВОР",
 		sub_txt,
@@ -262,14 +262,41 @@ func open_for_war(winner_id: int, loser_id: int) -> void:
 			b.disabled = not can_impose
 			b.tooltip_text = "" if can_impose else "Требуется капитуляция врага или перевес от 70%"
 
+	# Populate bilateral financial clauses with real amounts / disable inapplicable ones
+	var frz_cash := int(_preview.get("frozen_cash_cents", 0))
+	var frz_gold := int(_preview.get("frozen_gold_qty", 0))
+	var has_frz := (frz_cash > 0 or frz_gold > 0)
+	_chk_unfreeze.disabled = not has_frz
+	_chk_unfreeze.button_pressed = has_frz
+	if has_frz:
+		_chk_unfreeze.text = "Разморозить активы (%.1f у.е., %.1f Au)" % [float(frz_cash) / 100.0, float(frz_gold) / 100.0]
+	else:
+		_chk_unfreeze.text = "Разморозить активы (нет замороженных)"
+
+	var sanc_cnt := int(_preview.get("active_sanctions_count", 0))
+	_chk_lift_sanc.disabled = (sanc_cnt <= 0)
+	_chk_lift_sanc.button_pressed = (sanc_cnt > 0)
+	_chk_lift_sanc.text = ("Снять экономические санкции (%d шт.)" % sanc_cnt) if sanc_cnt > 0 else "Снять экономические санкции (нет активных)"
+
+	var debt_c := int(_preview.get("overdue_debt_cents", 0))
+	_chk_forgive_debt.disabled = (debt_c <= 0)
+	_chk_forgive_debt.button_pressed = false
+	_chk_forgive_debt.text = ("Списать взаимные долги (%.1f у.е.)" % (float(debt_c) / 100.0)) if debt_c > 0 else "Списать взаимные долги (нет долгов)"
+
+	var has_emb := bool(_preview.get("has_trade_embargo", false))
+	_chk_trade_pact.disabled = false
+	_chk_trade_pact.button_pressed = has_emb
+	_chk_trade_pact.text = "Восстановить торговый пакт (снять эмбарго)" if has_emb else "Заключить послевоенный торговый пакт"
+
 	var can_sign := bool(_preview.get("can_sign_peace", false))
 	_btn_confirm.disabled = not can_sign
+	var ok_ink := DesignTokens.ACCENT_GREEN.darkened(0.35)
 	if forced:
 		_status_lbl.text = "Противник полностью разгромлен и обязан принять выбранные условия."
-		_status_lbl.add_theme_color_override("font_color", Color("#2F5A32"))
+		_status_lbl.add_theme_color_override("font_color", ok_ink)
 	elif can_impose:
 		_status_lbl.text = "Перевес >= 70%: вы можете продиктовать любой итог войны."
-		_status_lbl.add_theme_color_override("font_color", Color("#2F5A32"))
+		_status_lbl.add_theme_color_override("font_color", ok_ink)
 	elif can_sign:
 		_status_lbl.text = "Противник готов к Белому миру. Для аннексии или смены режима добейтесь перевеса >= 70%."
 		_status_lbl.add_theme_color_override("font_color", DesignTokens.PAPER_INK_MUTED)

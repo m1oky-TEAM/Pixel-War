@@ -7,6 +7,7 @@ extends PanelContainer
 signal action_completed()
 signal peace_conference_requested(target_cid: int)
 signal territory_deal_requested(target_cid: int)
+signal transfer_aid_requested(target_cid: int)
 
 var map_ctrl: WorldMapController = null
 var passport_dlg: CountryPassportDialog = null
@@ -63,6 +64,8 @@ var _btn_unify: Button
 var _btn_colony: Button
 var _btn_nuke: Button
 var _btn_passport: Button
+var _btn_transfer_aid: Button
+var _top_offset_y: float = 78.0
 
 var _war_confirm_box: VBoxContainer
 var _war_warn_lbl: Label
@@ -104,13 +107,18 @@ func _ready() -> void:
 	_fit_to_viewport()
 
 
+func set_top_offset(y: float) -> void:
+	_top_offset_y = maxf(48.0, y)
+	_fit_to_viewport()
+
+
 func _fit_to_viewport() -> void:
 	var vp := get_viewport_rect().size
 	if vp.x < 100.0 or vp.y < 100.0:
 		vp = Vector2(1600, 900)
 	var w := minf(446.0, vp.x - 66.0)
-	var top_y := 48.0
-	var bot_y := minf(top_y + 660.0, vp.y - 48.0)
+	var top_y := _top_offset_y
+	var bot_y := minf(top_y + 640.0, vp.y - 48.0)
 	offset_right = -10.0
 	offset_left = -10.0 - w
 	offset_top = top_y
@@ -569,6 +577,19 @@ func _build_ui() -> void:
 	)
 	_actions_box.add_child(_btn_peace)
 
+	_btn_transfer_aid = Button.new()
+	_btn_transfer_aid.text = "Передать ресурсы / Помочь [G]"
+	_btn_transfer_aid.icon = IconLibrary.get_icon("transfer_aid")
+	_btn_transfer_aid.custom_minimum_size = Vector2(0, 34)
+	DesignTokens.style_button(_btn_transfer_aid, "amber", 10, 5)
+	DesignTokens.apply_ui(_btn_transfer_aid, 11, "semibold", DesignTokens.TEXT_PRIMARY)
+	_btn_transfer_aid.tooltip_text = "Открыть окно точной передачи нефти, ресурсов, оружия или денег (подарок, кредит, бартер)"
+	_btn_transfer_aid.pressed.connect(func():
+		AudioSynth.play_click()
+		transfer_aid_requested.emit(_target_cid)
+	)
+	_actions_box.add_child(_btn_transfer_aid)
+
 	_btn_territory_deal = Button.new()
 	_btn_territory_deal.text = "Передать / Запросить земли (Лассо)"
 	_btn_territory_deal.icon = IconLibrary.get_icon("deal")
@@ -632,7 +653,7 @@ func _build_ui() -> void:
 	)
 	_actions_box.add_child(_btn_passport)
 
-	for wb in [_btn_war, _btn_ultimatum, _btn_peace, _btn_territory_deal, _btn_alliance, _btn_mil_access, _btn_unify, _btn_colony, _btn_nuke, _btn_passport]:
+	for wb in [_btn_war, _btn_ultimatum, _btn_peace, _btn_transfer_aid, _btn_territory_deal, _btn_alliance, _btn_mil_access, _btn_unify, _btn_colony, _btn_nuke, _btn_passport]:
 		wb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		wb.clip_text = true
 		wb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -1057,7 +1078,7 @@ func refresh_content() -> void:
 
 	if at_war:
 		_relation_badge.text = "Состояние войны"
-		_relation_badge.add_theme_color_override("font_color", Color("#F2D7D2"))
+		_relation_badge.add_theme_color_override("font_color", DesignTokens.TEXT_BRIGHT)
 		_relation_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_RED_DIM, DesignTokens.ACCENT_RED, 1, 1, 8, 2))
 	elif is_my_colony:
 		_relation_badge.text = "Ваша колония"
@@ -1065,7 +1086,7 @@ func refresh_content() -> void:
 		_relation_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_AMBER_DIM, DesignTokens.ACCENT_AMBER, 1, 1, 8, 2))
 	elif is_ally:
 		_relation_badge.text = "Союзное государство"
-		_relation_badge.add_theme_color_override("font_color", Color("#DCE8DC"))
+		_relation_badge.add_theme_color_override("font_color", DesignTokens.TEXT_BRIGHT)
 		_relation_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_GREEN_DIM, DesignTokens.ACCENT_GREEN, 1, 1, 8, 2))
 	else:
 		_relation_badge.text = "Нейтралитет"
@@ -1099,13 +1120,13 @@ func refresh_content() -> void:
 	var wdetails: Array = tc.get("war_details", [])
 	if wdetails.is_empty():
 		_wars_lbl.text = "Текущие войны: мирное время"
-		_wars_lbl.add_theme_color_override("font_color", Color(0.56, 0.72, 0.64))
+		_wars_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN)
 	else:
 		var wnames: Array[String] = []
 		for w in wdetails:
 			wnames.append(str(w.get("name", "")))
 		_wars_lbl.text = "Текущие войны: " + ", ".join(wnames)
-		_wars_lbl.add_theme_color_override("font_color", Color(0.98, 0.48, 0.44))
+		_wars_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED)
 
 	if al_name != "" and not allies_arr.is_empty():
 		_war_warn_lbl.text = "Внимание: страна состоит в блоке «%s». Союзники могут вступить в войну!" % al_name
@@ -1148,6 +1169,10 @@ func refresh_content() -> void:
 	_btn_war.tooltip_text = "Нельзя объявить войну союзнику" if is_ally else ("Государство уже является вашей колонией" if is_my_colony else "Выбрать цель и объявить войну")
 	_btn_peace.visible = at_war
 	_btn_peace.tooltip_text = "Открыть окно Мирного договора (аннексия, колония, репарации или белый мир)"
+	if _btn_transfer_aid != null:
+		_btn_transfer_aid.visible = not at_war
+		_btn_transfer_aid.disabled = at_war
+		_btn_transfer_aid.text = "Передать ресурсы / Помочь [%s]" % KeybindManager.get_badge("ui_transfer_aid")
 	_btn_territory_deal.visible = not at_war
 	_btn_territory_deal.disabled = at_war
 	_btn_territory_deal.tooltip_text = "Купить, продать или обменять области, города, зоны лассо, технику и технологии"
@@ -1547,7 +1572,7 @@ func _open_relation_dossier_modal() -> void:
 			var v := float(m.get("value", 0.0))
 			var lb := Label.new()
 			lb.text = "%+.1f  |  %s  |  Затухание через %d дн." % [v, str(m.get("label_ru", "")), int(m.get("days_left", 0))]
-			DesignTokens.apply_mono(lb, 11, true, Color("#24592C") if v >= 0.0 else DesignTokens.PAPER_SEAL_RED)
+			DesignTokens.apply_mono(lb, 11, true, DesignTokens.ACCENT_GREEN.darkened(0.35) if v >= 0.0 else DesignTokens.PAPER_SEAL_RED)
 			card.add_child(lb)
 
 	_rel_dossier_modal.add_section_title("Журнал реальных поступков (прямые и вторичные реакции)")

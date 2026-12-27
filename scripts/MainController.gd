@@ -3,6 +3,10 @@ extends Node
 ## MainMenuLobby, CustomMapEditorUI, TacticalHUD, CountryActionDialog, and CountryPassportDialog.
 
 const EconomyTradeDialogScript := preload("res://scripts/ui/EconomyTradeDialog.gd")
+const TransferAidDialogScript := preload("res://scripts/ui/TransferAidDialog.gd")
+const TechTreeViewScript := preload("res://scripts/ui/TechTreeView.gd")
+const SettingsKeybindsDialogScript := preload("res://scripts/ui/SettingsKeybindsDialog.gd")
+const QuickHelpDialogScript := preload("res://scripts/ui/QuickHelpDialog.gd")
 
 var map_ctrl: WorldMapController
 var city_overlay: CityOverlay
@@ -17,6 +21,10 @@ var military_base_dlg: MilitaryBaseDialog
 var peace_treaty_dlg: PeaceTreatyDialog
 var territory_deal_dlg: TerritoryDealDialog
 var economy_trade_dlg: Control
+var transfer_aid_dlg: Control
+var tech_tree_dlg: Control
+var settings_dlg: Control
+var quick_help_dlg: Control
 
 # Clean Digital HQ sync/loading overlay for MP READY_BARRIER & RECONNECTING
 var _sync_overlay: PanelContainer
@@ -104,12 +112,30 @@ func _ready() -> void:
 	economy_trade_dlg.name = "EconomyTradeDialog"
 	ui_layer.add_child(economy_trade_dlg)
 
+	transfer_aid_dlg = TransferAidDialogScript.new()
+	transfer_aid_dlg.name = "TransferAidDialog"
+	ui_layer.add_child(transfer_aid_dlg)
+
+	tech_tree_dlg = TechTreeViewScript.new()
+	tech_tree_dlg.name = "TechTreeView"
+	ui_layer.add_child(tech_tree_dlg)
+
+	settings_dlg = SettingsKeybindsDialogScript.new()
+	settings_dlg.name = "SettingsKeybindsDialog"
+	ui_layer.add_child(settings_dlg)
+
+	quick_help_dlg = QuickHelpDialogScript.new()
+	quick_help_dlg.name = "QuickHelpDialog"
+	ui_layer.add_child(quick_help_dlg)
+
 	_build_sync_overlay(ui_layer)
 
 	if not GameBridge.native_loaded:
 		_show_native_module_error_overlay(ui_layer)
 
 	hud.bind_controllers(map_ctrl, passport_dlg, country_action_dlg, war_analyzer_dlg, un_charter_dlg, military_base_dlg, peace_treaty_dlg, territory_deal_dlg, economy_trade_dlg)
+	if hud.has_method("bind_extended_dialogs"):
+		hud.bind_extended_dialogs(transfer_aid_dlg, tech_tree_dlg, settings_dlg, quick_help_dlg)
 
 	menu_lobby.start_modern_world.connect(_on_start_modern_world)
 	menu_lobby.start_custom_editor.connect(_on_start_custom_editor)
@@ -167,7 +193,7 @@ func _build_sync_overlay(ui_layer: CanvasLayer) -> void:
 
 	var cancel_btn := Button.new()
 	cancel_btn.text = "Выйти в лобби"
-	DesignTokens.style_button(cancel_btn, "red", 12, 4)
+	DesignTokens.style_button(cancel_btn, "danger", 12, 4)
 	cancel_btn.pressed.connect(_on_return_to_menu)
 	btn_row.add_child(cancel_btn)
 
@@ -196,12 +222,12 @@ func _show_native_module_error_overlay(ui_layer: CanvasLayer) -> void:
 	panel.add_child(vb)
 
 	var title := Label.new()
-	title.text = "НАТИВНЫЙ МОДУЛЬ C++20 НЕ ЗАГРУЖЕН"
+	title.text = "МОДУЛЬ СИМУЛЯЦИИ НЕ ЗАГРУЖЕН"
 	DesignTokens.apply_display(title, 16, true, DesignTokens.ACCENT_RED)
 	vb.add_child(title)
 
 	var body := Label.new()
-	body.text = "Библиотека bin/libpixelwar_core.windows.template_release.x86_64.dll не была инициализирована движком Godot 4.\n\nРекомендуемое действие:\n1. Закройте это окно и запустите игру через Pixel-War-Launcher.exe (он автоматически обновит кэш Godot 4).\n2. Проверьте, что антивирус не поместил файл DLL в карантин, и используется Godot 4.5 или новее (64-bit)."
+	body.text = "Нативная библиотека ядра игры (libpixelwar_core) не была инициализирована движком Godot 4.\n\nРекомендуемое действие:\n1. Закройте окно и перезапустите игру через штатный лаунчер проекта.\n2. Проверьте целостность файлов в папке bin/ и убедитесь, что антивирус не заблокировал модуль ядра."
 	body.autowrap_mode = TextServer.AUTOWRAP_WORD
 	DesignTokens.apply_ui(body, 13, "regular", DesignTokens.TEXT_PRIMARY)
 	vb.add_child(body)
@@ -212,7 +238,7 @@ func _show_native_module_error_overlay(ui_layer: CanvasLayer) -> void:
 
 	var quit_btn := Button.new()
 	quit_btn.text = "Закрыть игру"
-	DesignTokens.style_button(quit_btn, "red", 13, 6)
+	DesignTokens.style_button(quit_btn, "danger", 13, 6)
 	quit_btn.pressed.connect(func(): get_tree().quit(1))
 	btn_row.add_child(quit_btn)
 
@@ -254,16 +280,22 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 
 	var loaded := false
 	if save_path != "":
-		loaded = GameBridge.sim.call("load_world_from_file", save_path)
-	if not loaded:
-		loaded = GameBridge.sim.call("load_baked_world",
+		loaded = bool(GameBridge.sim.call("load_world_from_file", save_path))
+		if not loaded:
+			var err_msg := "Не удалось загрузить файл сохранения «%s». Файл повреждён или недоступен." % save_path.get_file()
+			if menu_lobby != null and menu_lobby.has_method("show_mp_error"):
+				menu_lobby.call("show_mp_error", err_msg)
+			GameBridge.notification_received.emit("info_toast", err_msg)
+			return
+	else:
+		loaded = bool(GameBridge.sim.call("load_baked_world",
 			"res://data/world_map/ownership_init.png",
 			"res://data/world_map/regions.png",
 			"res://data/world_map/terrain.png",
 			"res://data/world_map/world_metadata.json",
 			"res://data/technologies.json",
 			"res://data/units.json",
-			difficulty)
+			difficulty))
 
 	if not loaded:
 		return
@@ -306,12 +338,39 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 	hud.refresh_hud()
 
 
+func _close_all_session_dialogs() -> void:
+	if country_action_dlg != null:
+		country_action_dlg.visible = false
+	if passport_dlg != null:
+		passport_dlg.visible = false
+	if war_analyzer_dlg != null:
+		war_analyzer_dlg.visible = false
+	if un_charter_dlg != null:
+		un_charter_dlg.visible = false
+	if military_base_dlg != null:
+		military_base_dlg.visible = false
+	if peace_treaty_dlg != null:
+		peace_treaty_dlg.visible = false
+	if territory_deal_dlg != null:
+		territory_deal_dlg.close_dialog()
+	if economy_trade_dlg != null:
+		economy_trade_dlg.close_dialog()
+	if transfer_aid_dlg != null:
+		transfer_aid_dlg.close_dialog()
+	if tech_tree_dlg != null:
+		tech_tree_dlg.close_dialog()
+	if settings_dlg != null:
+		settings_dlg.close_dialog()
+	if quick_help_dlg != null:
+		quick_help_dlg.close_dialog()
+
+
 func _enter_synced_mp_world() -> void:
 	GameBridge.mp_world_ready_pending = false
 	_sync_overlay.visible = false
 	menu_lobby.visible = false
 	custom_editor.visible = false
-	country_action_dlg.visible = false
+	_close_all_session_dialogs()
 	if not _mp_bound_world:
 		map_ctrl.visible = true
 		city_overlay.visible = true
@@ -389,14 +448,7 @@ func _on_return_to_menu() -> void:
 		_sync_overlay.visible = false
 	hud.visible = false
 	custom_editor.visible = false
-	country_action_dlg.visible = false
-	passport_dlg.visible = false
-	if peace_treaty_dlg != null:
-		peace_treaty_dlg.visible = false
-	if territory_deal_dlg != null:
-		territory_deal_dlg.close_dialog()
-	if economy_trade_dlg != null:
-		economy_trade_dlg.close_dialog()
+	_close_all_session_dialogs()
 	city_overlay.visible = false
 	map_ctrl.visible = false
 	menu_lobby.visible = true

@@ -259,8 +259,8 @@ func _fit_to_viewport() -> void:
 	var vp := get_viewport_rect().size
 	if vp.x < 100.0 or vp.y < 100.0:
 		vp = Vector2(1600, 900)
-	var w := minf(_preferred_size.x, vp.x - 40.0)
-	var h := minf(_preferred_size.y, vp.y - 44.0)
+	var w := minf(_preferred_size.x, vp.x - 48.0)
+	var h := minf(_preferred_size.y, vp.y - 48.0)
 	tilt_card.size = Vector2(w, h)
 	tilt_card.position = Vector2(roundf((vp.x - w) * 0.5), roundf((vp.y - h) * 0.5))
 	if seal_holder != null:

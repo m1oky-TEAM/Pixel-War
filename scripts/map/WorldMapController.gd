@@ -148,6 +148,7 @@ const MAX_VFX_TRACERS := 300
 const MAX_VFX_EXPLOSIONS := 150
 const MAX_VFX_WRECKS := 80
 var _battle_font: Font = null
+var keyboard_pan_blocked_cb: Callable = Callable()
 
 
 func _ready() -> void:
@@ -914,17 +915,24 @@ func _process(delta: float) -> void:
 		if absf(new_z - _target_zoom) < 0.001:
 			_has_zoom_anchor = false
 	else:
-		# Smooth WASD / Arrow keyboard camera movement
-		var focus_owner := get_viewport().gui_get_focus_owner()
-		if not (focus_owner is LineEdit or focus_owner is TextEdit or focus_owner is SpinBox):
+		# Smooth KeybindManager-driven camera movement & zoom (blocked while typing or inside fullscreen modal)
+		var pan_blocked := KeybindManager.is_text_input_focused()
+		if not pan_blocked and keyboard_pan_blocked_cb.is_valid():
+			pan_blocked = bool(keyboard_pan_blocked_cb.call())
+		if not pan_blocked:
 			var move := Vector2.ZERO
-			if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): move.y -= 1.0
-			if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): move.y += 1.0
-			if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): move.x -= 1.0
-			if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): move.x += 1.0
+			if KeybindManager.is_action_held("cam_up") or Input.is_key_pressed(KEY_UP): move.y -= 1.0
+			if KeybindManager.is_action_held("cam_down") or Input.is_key_pressed(KEY_DOWN): move.y += 1.0
+			if KeybindManager.is_action_held("cam_left") or Input.is_key_pressed(KEY_LEFT): move.x -= 1.0
+			if KeybindManager.is_action_held("cam_right") or Input.is_key_pressed(KEY_RIGHT): move.x += 1.0
 			if move != Vector2.ZERO:
-				var pan_spd := 640.0 * GameBridge.cam_pan_sensitivity / maxf(0.32, new_z)
+				var fast_mult := 1.9 if KeybindManager.is_action_held("cam_fast") else 1.0
+				var pan_spd := 640.0 * fast_mult * GameBridge.cam_pan_sensitivity / maxf(0.32, new_z)
 				_target_cam_pos = _clamped_pos(_target_cam_pos + move.normalized() * pan_spd * delta)
+			if KeybindManager.is_action_held("cam_zoom_in"):
+				zoom_step_centered(1.0 + 1.4 * delta * clampf(GameBridge.cam_zoom_speed, 0.5, 2.0))
+			elif KeybindManager.is_action_held("cam_zoom_out"):
+				zoom_step_centered(1.0 / (1.0 + 1.4 * delta * clampf(GameBridge.cam_zoom_speed, 0.5, 2.0)))
 
 		var p_blend := 1.0 - exp(-18.0 * delta)
 		camera.position = _clamped_pos(camera.position.lerp(_target_cam_pos, p_blend))
@@ -1002,6 +1010,50 @@ func _screen_to_cell(world_pos: Vector2) -> Vector2:
 		clampf(world_pos.x * inv_ms, 0.0, float(grid_size.x - 1)),
 		clampf(world_pos.y * inv_ms, 0.0, float(grid_size.y - 1))
 	)
+
+
+func zoom_step_centered(factor: float) -> void:
+	_has_zoom_anchor = false
+	_target_zoom = clampf(_target_zoom * factor, MIN_ZOOM, MAX_ZOOM)
+
+
+func focus_on_selected_army() -> bool:
+	var sel := get_selected_units_dicts()
+	if sel.is_empty():
+		return false
+	var sx := 0.0
+	var sy := 0.0
+	for u in sel:
+		sx += float(u.get("x", 0.0))
+		sy += float(u.get("y", 0.0))
+	var cx := sx / float(sel.size())
+	var cy := sy / float(sel.size())
+	focus_on_world_point(cx, cy, maxf(camera.zoom.x, 2.2))
+	return true
+
+
+func select_all_visible_own_units() -> int:
+	if GameBridge.sim == null or not GameBridge.sim.call("is_initialized"):
+		return 0
+	var cam_rect := city_overlay.get_expanded_frustum() if city_overlay != null else Rect2(Vector2.ZERO, Vector2(grid_size) * map_scale)
+	var inv_ms := 1.0 / maxf(0.001, map_scale)
+	var cmin := cam_rect.position * inv_ms
+	var cmax := (cam_rect.position + cam_rect.size) * inv_ms
+	var pid := GameBridge.player_country_id
+	var all_u: Array = GameBridge.sim.call("get_units_snapshot")
+	var picked: Array[int] = []
+	for u in all_u:
+		if int(u.get("country_id", 0)) != pid:
+			continue
+		if int(u.get("garrison_base_id", 0)) > 0 or int(u.get("embarked_ship_id", 0)) > 0:
+			continue
+		var ux := float(u.get("x", 0.0))
+		var uy := float(u.get("y", 0.0))
+		if ux >= cmin.x and ux <= cmax.x and uy >= cmin.y and uy <= cmax.y:
+			picked.append(int(u.get("id", 0)))
+	if not picked.is_empty():
+		select_unit_group(picked)
+	return picked.size()
 
 
 func _apply_cursor_zoom(factor: float) -> void:

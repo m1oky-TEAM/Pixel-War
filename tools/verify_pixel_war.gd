@@ -281,6 +281,8 @@ func _initialize() -> void:
 
 	# 7. Verify 3840x1920 .pwsave v3 roundtrip (with construction queue, relations & battles)
 	sim.call("cmd_build_in_region", 1, cap_rid, "bunker", 1)
+	var rel_pre_save := float(sim.call("get_relations", 1, small_cid))
+	var hash_pre_save := int(sim.call("compute_state_hash"))
 	DirAccess.make_dir_recursive_absolute("res://saves")
 	var sp := "res://saves/verify_v3.pwsave"
 	if not sim.call("save_world_to_file", sp):
@@ -295,14 +297,19 @@ func _initialize() -> void:
 	if q2.is_empty():
 		_fail("Construction queue lost across .pwsave v3 reload!")
 		return
-	if absf(float(sim2.call("get_relations", 1, small_cid)) - rel1) > 0.5:
+	if absf(float(sim2.call("get_relations", 1, small_cid)) - rel_pre_save) > 0.05:
 		_fail("Diplomatic relations lost across .pwsave v3 reload!")
 		return
-	print("[OK] 3840x1920 .pwsave v3 roundtrip verified (%d KB compressed, queues + relations + Vatican intact)" % (sb.size() / 1024))
+	var hash_post_save := int(sim2.call("compute_state_hash"))
+	if hash_pre_save != hash_post_save:
+		_fail("State hash mismatch across .pwsave v3 reload: pre=%d post=%d" % [hash_pre_save, hash_post_save])
+		return
+	print("[OK] 3840x1920 .pwsave v3 roundtrip verified (%d KB compressed, queues + relations + state_hash intact)" % (sb.size() / 1024))
 
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(sp))
 	sim2.free()
 	sim.free()
-	main_inst.queue_free()
+	root.remove_child(main_inst)
+	main_inst.free()
 	print("=== ALL VERIFICATION CHECKS PASSED! ===")
 	quit(0)

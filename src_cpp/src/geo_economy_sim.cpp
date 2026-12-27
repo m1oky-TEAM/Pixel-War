@@ -544,7 +544,7 @@ void PixelWarSim::init_geo_economy_for_world(bool is_migration) {
 
         // Seed starting physical stocks (syncing legacy res_* fields 1:1!)
         const double scale_gdp = std::clamp(std::sqrt(gdp / 120.0), 0.35, 6.0);
-        e.stock[static_cast<size_t>(CommodityId::FUEL)]           = std::max<int64_t>(QTY_SCALE * 40LL, double_to_qty(c.res_oil));
+        e.stock[static_cast<size_t>(CommodityId::FUEL)]           = std::max<int64_t>(QTY_SCALE * 60LL, double_to_qty(c.res_oil + static_cast<double>(e.deposit_richness[static_cast<size_t>(CommodityId::FUEL)]) * 0.35));
         e.stock[static_cast<size_t>(CommodityId::STEEL)]          = std::max<int64_t>(QTY_SCALE * 50LL, double_to_qty(c.res_steel));
         e.stock[static_cast<size_t>(CommodityId::TUNGSTEN)]       = std::max<int64_t>(QTY_SCALE * 10LL, double_to_qty(c.res_tungsten));
         e.stock[static_cast<size_t>(CommodityId::URANIUM)]        = std::max<int64_t>(0LL, double_to_qty(c.res_uranium));
@@ -924,7 +924,16 @@ void PixelWarSim::step_economy_day_prepare() {
         auto &a = scratch_eco_acc[static_cast<size_t>(u.country_id)];
         a.unit_cnt++;
         double base_up_m = (u.garrison_base_id > 0) ? 0.55 : 1.0;
-        double base_oil_m = (u.garrison_base_id > 0) ? 0.35 : 1.0;
+        double base_oil_m = 0.75; // Field standby
+        if (u.garrison_base_id > 0) {
+            base_oil_m = 0.35;
+        } else if (u.in_combat || (u.domain == 1 && u.air_mission >= 1 && u.air_mission <= 3)) {
+            base_oil_m = 2.45; // Heavy combat / active air sortie burn
+        } else if (u.combat_state == static_cast<uint8_t>(UnitCombatState::MOVING) ||
+                   u.combat_state == static_cast<uint8_t>(UnitCombatState::ADVANCING_IN_COMBAT) ||
+                   (u.domain == 2 && u.naval_mission != static_cast<uint8_t>(NavalMission::IDLE))) {
+            base_oil_m = 1.75; // March / naval cruise burn
+        }
         a.upkeep += u.cached_daily_upkeep * base_up_m;
         a.oil_upkeep += u.cached_daily_oil * base_oil_m;
         a.active_army += u.cached_manpower_cost;
@@ -1029,8 +1038,14 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
         if (!ep) continue;
         CountryEcoProfile &e = *ep;
 
+        e.last_trade_comm_net = e.daily_trade_comm_net;
+        e.last_aid_comm_net = e.daily_aid_comm_net;
+        e.daily_trade_comm_net.fill(0);
+        e.daily_aid_comm_net.fill(0);
         e.daily_prod.fill(0);
         e.daily_cons.fill(0);
+        e.daily_army_cons.fill(0);
+        e.daily_ind_cons.fill(0);
         e.daily_net.fill(0);
         e.daily_tax_cents = 0;
         e.daily_budget_spend_cents = 0;
@@ -1095,12 +1110,14 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
             ledger_add_commodity(c.id, k, q);
             e.daily_prod[k] = safe_add_i64(e.daily_prod[k], q);
         };
-        auto use_cons = [&](uint16_t k, int64_t q) -> int64_t {
+        auto use_cons = [&](uint16_t k, int64_t q, bool is_army = false) -> int64_t {
             if (q <= 0) return 0;
             int64_t avail = std::min(e.stock[k], q);
             if (avail > 0) {
                 ledger_consume_commodity(c.id, k, avail);
                 e.daily_cons[k] = safe_add_i64(e.daily_cons[k], avail);
+                if (is_army) e.daily_army_cons[k] = safe_add_i64(e.daily_army_cons[k], avail);
+                else e.daily_ind_cons[k] = safe_add_i64(e.daily_ind_cons[k], avail);
             }
             return avail;
         };
@@ -1108,7 +1125,7 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
         const double mine_scale = std::max(0.3, eco_mod);
         // Primary strategic extraction tied to regional mines & geology
         add_prod(static_cast<uint16_t>(CommodityId::FUEL),
-                 double_to_qty((static_cast<double>(a.oil) * 1.55 + e.deposit_richness[static_cast<size_t>(CommodityId::FUEL)] * 0.008) * mine_scale));
+                 double_to_qty((static_cast<double>(a.oil) * 2.10 + e.deposit_richness[static_cast<size_t>(CommodityId::FUEL)] * 0.032) * mine_scale));
         add_prod(static_cast<uint16_t>(CommodityId::IRON),
                  double_to_qty((static_cast<double>(a.steel) * 2.4 + e.deposit_richness[static_cast<size_t>(CommodityId::IRON)] * 0.012) * mine_scale));
         add_prod(static_cast<uint16_t>(CommodityId::COAL_CARBON),
@@ -1217,17 +1234,17 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
                 add_prod(k_ar, make_ar);
             }
         }
-        // 2e. GOODS civilian industry: 0.3 Fe + 0.2 FUEL + 0.2 FOOD -> 1.0 GOODS
+        // 2e. GOODS civilian industry: 0.3 Fe + 0.08 FUEL + 0.2 FOOD -> 1.0 GOODS
         {
             uint16_t k_fe = static_cast<uint16_t>(CommodityId::IRON);
             uint16_t k_fu = static_cast<uint16_t>(CommodityId::FUEL);
             uint16_t k_fo = static_cast<uint16_t>(CommodityId::FOOD);
             uint16_t k_go = static_cast<uint16_t>(CommodityId::GOODS);
             int64_t cap_go = double_to_qty((1.2 + static_cast<double>(a.civ) * 0.65) * mine_scale);
-            int64_t make_go = std::min({cap_go, (e.stock[k_fe] * 10LL) / 3LL, e.stock[k_fu] * 5LL, e.stock[k_fo] * 5LL});
+            int64_t make_go = std::min({cap_go, (e.stock[k_fe] * 10LL) / 3LL, (e.stock[k_fu] * 25LL) / 2LL, e.stock[k_fo] * 5LL});
             if (make_go >= 20LL) {
                 use_cons(k_fe, (make_go * 3LL) / 10LL);
-                use_cons(k_fu, make_go / 5LL);
+                use_cons(k_fu, std::max<int64_t>(1, (make_go * 2LL) / 25LL));
                 use_cons(k_fo, make_go / 5LL);
                 add_prod(k_go, make_go);
             }
@@ -1242,17 +1259,32 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
             }
         }
 
-        // 3. REAL CONSUMPTION (Army FUEL, Population FOOD & GOODS)
-        int64_t fuel_need = double_to_qty(a.oil_upkeep + static_cast<double>(a.civ + a.mil) * 0.08);
-        int64_t fuel_used = use_cons(static_cast<uint16_t>(CommodityId::FUEL), fuel_need);
+        // 3. REAL CONSUMPTION (Army FUEL, Industry/Power FUEL, Population/Army FOOD & GOODS)
+        int64_t fuel_army_need = double_to_qty(a.oil_upkeep);
+        int64_t fuel_ind_need = double_to_qty(static_cast<double>(a.civ + a.mil) * 0.035 + static_cast<double>(a.pow) * 0.055);
+        int64_t fuel_army_used = use_cons(static_cast<uint16_t>(CommodityId::FUEL), fuel_army_need, true);
+        int64_t fuel_ind_used = use_cons(static_cast<uint16_t>(CommodityId::FUEL), fuel_ind_need, false);
+        int64_t fuel_need = safe_add_i64(fuel_army_need, fuel_ind_need);
+        int64_t fuel_used = safe_add_i64(fuel_army_used, fuel_ind_used);
         e.deficit_flags[static_cast<size_t>(CommodityId::FUEL)] = (fuel_used + QTY_SCALE / 4 < fuel_need) ? 2 : 0;
+        bool fuel_empty = (e.stock[static_cast<size_t>(CommodityId::FUEL)] < QTY_SCALE) ||
+                          (e.deficit_flags[static_cast<size_t>(CommodityId::FUEL)] == 2 &&
+                           e.stock[static_cast<size_t>(CommodityId::FUEL)] < QTY_SCALE * 2LL);
+        e.fuel_deficit_active = fuel_empty;
+        e.fuel_speed_pen_pct = fuel_empty ? 55 : 0;
+        e.fuel_combat_pen_pct = fuel_empty ? 40 : 0;
+        e.fuel_air_grounded = fuel_empty;
 
-        int64_t food_need = double_to_qty(static_cast<double>(a.pop) * 0.00000008 + static_cast<double>(a.unit_cnt) * 0.06);
-        int64_t food_used = use_cons(static_cast<uint16_t>(CommodityId::FOOD), food_need);
+        int64_t food_army_need = double_to_qty(static_cast<double>(a.unit_cnt) * 0.06);
+        int64_t food_civ_need = double_to_qty(static_cast<double>(a.pop) * 0.00000008);
+        int64_t food_used = safe_add_i64(
+            use_cons(static_cast<uint16_t>(CommodityId::FOOD), food_army_need, true),
+            use_cons(static_cast<uint16_t>(CommodityId::FOOD), food_civ_need, false));
+        int64_t food_need = safe_add_i64(food_army_need, food_civ_need);
         e.deficit_flags[static_cast<size_t>(CommodityId::FOOD)] = (food_used + QTY_SCALE / 4 < food_need) ? 2 : 0;
 
         int64_t goods_need = double_to_qty(0.4 + static_cast<double>(a.pop) * 0.00000004);
-        int64_t goods_used = use_cons(static_cast<uint16_t>(CommodityId::GOODS), goods_need);
+        int64_t goods_used = use_cons(static_cast<uint16_t>(CommodityId::GOODS), goods_need, false);
         e.deficit_flags[static_cast<size_t>(CommodityId::GOODS)] = (goods_used + QTY_SCALE / 4 < goods_need) ? 2 : 0;
 
         // 4. STABILITY, HAPPINESS, FISCAL POLICY & INFLATION
@@ -1387,9 +1419,11 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
             c.manpower = std::min(base_vol, c.manpower + std::max<int64_t>(50, (base_vol - c.manpower) / 90));
         }
 
-        // Accumulate daily net flows and market supply/demand for active commodities
+        // Accumulate daily net flows (production - consumption + trade + ally aid) and market supply/demand
         for (uint16_t k : active_ids) {
-            e.daily_net[k] = e.daily_prod[k] - e.daily_cons[k];
+            e.daily_net[k] = safe_add_i64(
+                safe_sub_i64(e.daily_prod[k], e.daily_cons[k]),
+                safe_add_i64(e.last_trade_comm_net[k], e.last_aid_comm_net[k]));
             scratch_mkt_supply[k] = safe_add_i64(scratch_mkt_supply[k], e.daily_prod[k]);
             scratch_mkt_demand[k] = safe_add_i64(scratch_mkt_demand[k], e.daily_cons[k]);
             scratch_mkt_reserves[k] = safe_add_i64(scratch_mkt_reserves[k], e.stock[k]);
@@ -1640,9 +1674,12 @@ void PixelWarSim::step_trade_and_banking_daily() {
                 if (tc.route_mode == 0 && tc.maritime_route_id > 0) {
                     es->stock[tc.commodity_id] -= qty;
                     tc.cargo_in_transit_qty = safe_add_i64(tc.cargo_in_transit_qty, qty);
+                    es->daily_trade_comm_net[tc.commodity_id] = safe_sub_i64(es->daily_trade_comm_net[tc.commodity_id], qty);
                 } else {
                     ledger_transfer_commodity(tc.seller_id, tc.buyer_id, tc.commodity_id, qty);
                     tc.total_delivered_qty = safe_add_i64(tc.total_delivered_qty, qty);
+                    es->daily_trade_comm_net[tc.commodity_id] = safe_sub_i64(es->daily_trade_comm_net[tc.commodity_id], qty);
+                    eb->daily_trade_comm_net[tc.commodity_id] = safe_add_i64(eb->daily_trade_comm_net[tc.commodity_id], qty);
                 }
                 tc.total_paid_cents = safe_add_i64(tc.total_paid_cents, total_buyer_pay);
                 world_market.global_traded_vol[tc.commodity_id] = safe_add_i64(world_market.global_traded_vol[tc.commodity_id], qty);
@@ -1686,7 +1723,9 @@ void PixelWarSim::step_trade_and_banking_daily() {
             ln.grace_days_left--;
             continue;
         }
-        int64_t daily_int = std::max<int64_t>(1LL, safe_mul_div_i64(ln.remaining_principal_cents, ln.rate_bps, 3650000LL));
+        int64_t daily_int = (ln.rate_bps > 0)
+            ? std::max<int64_t>(1LL, safe_mul_div_i64(ln.remaining_principal_cents, ln.rate_bps, 3650000LL))
+            : 0LL;
         ln.accrued_interest_cents = safe_add_i64(ln.accrued_interest_cents, daily_int);
 
         int64_t due_principal = 0;
@@ -3666,6 +3705,82 @@ Array PixelWarSim::get_periodic_table_catalog() const {
     return arr;
 }
 
+Dictionary PixelWarSim::get_resource_strip_snapshot(int32_t country_id) const {
+    Dictionary out;
+    const CountryEcoProfile *ep = get_eco_ptr(country_id);
+    if (!ep) return out;
+    const CountryEcoProfile &e = *ep;
+    const auto &cat = get_commodity_catalog();
+
+    // Exact 10 key strategic resources in display priority order
+    static constexpr uint16_t kKey10[10] = {
+        static_cast<uint16_t>(CommodityId::FUEL),        // 0: Нефть / Топливо
+        static_cast<uint16_t>(CommodityId::STEEL),       // 1: Сталь
+        static_cast<uint16_t>(CommodityId::FOOD),        // 2: Продовольствие
+        static_cast<uint16_t>(CommodityId::TECH),        // 3: Электроника / Чипы
+        static_cast<uint16_t>(CommodityId::URANIUM),     // 4: Уран
+        static_cast<uint16_t>(CommodityId::ARMS_CRATE),  // 5: Вооружения (ВПК)
+        static_cast<uint16_t>(CommodityId::GOLD),        // 6: Золото
+        static_cast<uint16_t>(CommodityId::TITANIUM),    // 7: Титан
+        static_cast<uint16_t>(CommodityId::COAL_CARBON), // 8: Уголь
+        static_cast<uint16_t>(CommodityId::GOODS),       // 9: Товары (ТНП)
+    };
+    static const char *kIcons10[10] = {
+        "oil", "steel", "food", "tech", "uranium",
+        "arms_crate", "gold_bar", "shield", "factory", "economy"
+    };
+    static const char *kShort10[10] = {
+        "Топливо", "Сталь", "Еда", "Чипы", "Уран",
+        "Оружие", "Золото", "Титан", "Уголь", "Товары"
+    };
+
+    Array items;
+    for (int i = 0; i < 10; ++i) {
+        uint16_t k = kKey10[i];
+        int64_t stock = e.stock[k];
+        int64_t prod = e.daily_prod[k];
+        int64_t cons = e.daily_cons[k];
+        int64_t army_c = e.daily_army_cons[k];
+        int64_t ind_c = e.daily_ind_cons[k];
+        int64_t trd_n = e.last_trade_comm_net[k];
+        int64_t aid_n = e.last_aid_comm_net[k];
+        int64_t net = e.daily_net[k];
+        int32_t days_left = -1;
+        if (net < 0) {
+            days_left = static_cast<int32_t>(std::min<int64_t>(9999LL, stock / std::max<int64_t>(1LL, -net)));
+        }
+        Dictionary rd;
+        rd["id"] = static_cast<int32_t>(k);
+        rd["symbol"] = String::utf8(cat[k].symbol);
+        rd["name_ru"] = String::utf8(cat[k].name_ru);
+        rd["short_ru"] = String::utf8(kShort10[i]);
+        rd["icon"] = String(kIcons10[i]);
+        rd["stock"] = stock;
+        rd["storage_cap"] = e.storage_cap;
+        rd["daily_prod"] = prod;
+        rd["daily_cons"] = cons;
+        rd["daily_army_cons"] = army_c;
+        rd["daily_ind_cons"] = ind_c;
+        rd["daily_trade_net"] = trd_n;
+        rd["daily_aid_net"] = aid_n;
+        rd["daily_net"] = net;
+        rd["days_left"] = days_left;
+        rd["deficit_flag"] = static_cast<int32_t>(e.deficit_flags[k]);
+        rd["spot_price_cents"] = world_market.spot_price_cents[k];
+        items.append(rd);
+    }
+
+    bool fuel_def = e.fuel_deficit_active || (e.stock[static_cast<size_t>(CommodityId::FUEL)] < QTY_SCALE);
+    out["items"] = items;
+    out["treasury_cents"] = e.treasury_cents;
+    out["daily_net_cents"] = e.daily_net_cents;
+    out["fuel_deficit_active"] = fuel_def;
+    out["fuel_speed_pen_pct"] = fuel_def ? std::max(55, e.fuel_speed_pen_pct) : 0;
+    out["fuel_combat_pen_pct"] = fuel_def ? std::max(40, e.fuel_combat_pen_pct) : 0;
+    out["fuel_air_grounded"] = fuel_def;
+    return out;
+}
+
 Dictionary PixelWarSim::get_country_economy_snapshot(int32_t country_id) const {
     Dictionary d;
     const CountryEcoProfile *ep = get_eco_ptr(country_id);
@@ -3703,6 +3818,11 @@ Dictionary PixelWarSim::get_country_economy_snapshot(int32_t country_id) const {
     d["auto_import_deficit"] = e.auto_import_deficit;
     d["storage_cap"] = e.storage_cap;
     d["gdp_billions"] = cp->gdp_billions;
+    bool fuel_def = e.fuel_deficit_active || (e.stock[static_cast<size_t>(CommodityId::FUEL)] < QTY_SCALE);
+    d["fuel_deficit_active"] = fuel_def;
+    d["fuel_speed_pen_pct"] = fuel_def ? std::max(55, e.fuel_speed_pen_pct) : 0;
+    d["fuel_combat_pen_pct"] = fuel_def ? std::max(40, e.fuel_combat_pen_pct) : 0;
+    d["fuel_air_grounded"] = fuel_def;
 
     // Unified GOLD breakdown (zero double counting!)
     d["gold_home_qty"] = e.stock[static_cast<size_t>(CommodityId::GOLD)];
@@ -3712,17 +3832,23 @@ Dictionary PixelWarSim::get_country_economy_snapshot(int32_t country_id) const {
     d["cash_foreign_cents"] = get_country_cash_foreign(country_id);
     d["cash_frozen_cents"] = get_country_cash_frozen(country_id);
 
-    PackedInt64Array stocks, prods, conss, nets, prices, gres;
+    PackedInt64Array stocks, prods, conss, nets, prices, gres, army_c, ind_c, trd_n, aid_n;
     PackedInt32Array richness, deficits, bans;
     stocks.resize(COMMODITY_COUNT); prods.resize(COMMODITY_COUNT);
     conss.resize(COMMODITY_COUNT); nets.resize(COMMODITY_COUNT);
     prices.resize(COMMODITY_COUNT); gres.resize(COMMODITY_COUNT);
+    army_c.resize(COMMODITY_COUNT); ind_c.resize(COMMODITY_COUNT);
+    trd_n.resize(COMMODITY_COUNT); aid_n.resize(COMMODITY_COUNT);
     richness.resize(COMMODITY_COUNT); deficits.resize(COMMODITY_COUNT); bans.resize(COMMODITY_COUNT);
     for (size_t k = 0; k < COMMODITY_COUNT; ++k) {
         stocks[k] = e.stock[k];
         prods[k] = e.daily_prod[k];
         conss[k] = e.daily_cons[k];
         nets[k] = e.daily_net[k];
+        army_c[k] = e.daily_army_cons[k];
+        ind_c[k] = e.daily_ind_cons[k];
+        trd_n[k] = e.last_trade_comm_net[k];
+        aid_n[k] = e.last_aid_comm_net[k];
         prices[k] = world_market.spot_price_cents[k];
         gres[k] = world_market.global_reserves[k];
         richness[k] = e.deposit_richness[k];
@@ -3733,6 +3859,10 @@ Dictionary PixelWarSim::get_country_economy_snapshot(int32_t country_id) const {
     d["daily_prod"] = prods;
     d["daily_cons"] = conss;
     d["daily_net"] = nets;
+    d["daily_army_cons"] = army_c;
+    d["daily_ind_cons"] = ind_c;
+    d["daily_trade_net"] = trd_n;
+    d["daily_aid_net"] = aid_n;
     d["spot_prices"] = prices;
     d["global_reserves"] = gres;
     d["richness"] = richness;

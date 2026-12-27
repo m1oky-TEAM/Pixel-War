@@ -723,8 +723,9 @@ Dictionary PixelWarSim::cmd_respond_aid_request(int32_t responder_id, int32_t re
             }
         }
         if (!naval_embark_ids.is_empty() && free_transport) {
+            free_transport->pending_amphib_x = coast_dst.x;
+            free_transport->pending_amphib_y = coast_dst.y;
             cmd_embark_units(responder_id, naval_embark_ids, static_cast<int64_t>(free_transport->id));
-            cmd_disembark_ship(responder_id, static_cast<int64_t>(free_transport->id), coast_dst.x, coast_dst.y);
         }
         if (troops_sent > 0) {
             fulfilled_parts++;
@@ -1080,8 +1081,9 @@ Dictionary PixelWarSim::cmd_send_expeditionary_corps(int32_t sender_id, int32_t 
         }
     }
     if (!naval_ids.is_empty() && free_transport) {
+        free_transport->pending_amphib_x = coast_dst.x;
+        free_transport->pending_amphib_y = coast_dst.y;
         cmd_embark_units(sender_id, naval_ids, static_cast<int64_t>(free_transport->id));
-        cmd_disembark_ship(sender_id, static_cast<int64_t>(free_transport->id), coast_dst.x, coast_dst.y);
     }
 
     if (sent <= 0) {
@@ -1163,23 +1165,26 @@ Dictionary PixelWarSim::cmd_send_ally_subsidy(int32_t sender_id, int32_t ally_id
         int64_t eq_money = std::max<int64_t>(0, double_to_cents(def.cost_treasury));
         int64_t eq_steel = std::max<int64_t>(0, double_to_qty(def.cost_steel));
         int64_t eq_fuel = std::max<int64_t>(0, double_to_qty(def.cost_oil));
+        int64_t eq_tung = std::max<int64_t>(0, double_to_qty(def.cost_tungsten));
         if (es->treasury_cents < eq_money ||
             es->stock[static_cast<size_t>(CommodityId::STEEL)] < eq_steel ||
-            es->stock[static_cast<size_t>(CommodityId::FUEL)] < eq_fuel) {
-            out["message"] = String::utf8("Недостаточно казны/стали/топлива для поставки техники союзнику.");
+            es->stock[static_cast<size_t>(CommodityId::FUEL)] < eq_fuel ||
+            es->stock[static_cast<size_t>(CommodityId::TUNGSTEN)] < eq_tung) {
+            out["message"] = String::utf8("Недостаточно казны/стали/топлива/вольфрама для поставки техники союзнику.");
             return out;
         }
         const RegionData *ally_rear = nullptr;
         for (const RegionData *rp : regions_dense) {
-            if (rp->owner_id == ally_id) {
-                ally_rear = rp;
-                if (rp->is_capital) break;
-            }
+            if (rp->owner_id != ally_id) continue;
+            if (def.domain == 2 && !rp->is_coastal) continue;
+            ally_rear = rp;
+            if (rp->is_capital) break;
         }
         if (ally_rear) {
             ledger_consume_money(sender_id, eq_money);
             if (eq_steel > 0) ledger_consume_commodity(sender_id, static_cast<uint16_t>(CommodityId::STEEL), eq_steel);
             if (eq_fuel > 0) ledger_consume_commodity(sender_id, static_cast<uint16_t>(CommodityId::FUEL), eq_fuel);
+            if (eq_tung > 0) ledger_consume_commodity(sender_id, static_cast<uint16_t>(CommodityId::TUNGSTEN), eq_tung);
             UnitProductionOrder ord;
             ord.id = next_unit_prod_id++;
             ord.country_id = ally_id;
@@ -1351,7 +1356,21 @@ void PixelWarSim::step_diplomacy_and_aid_daily() {
         }
     }
 
-    // 5. Gradual decay of fear_memory_bonus every 30 days
+    // 5. Gradual decay of fear_memory_bonus every 30 days & expire unanswered transfer offers
+    for (auto &tf : transfer_offers) {
+        if (tf.status == TransferStatus::PENDING && total_sim_days >= tf.expires_day) {
+            tf.status = TransferStatus::EXPIRED;
+            geo_net_version++;
+            geo_net_dirty = true;
+        }
+    }
+    if (transfer_offers.size() > 256) {
+        transfer_offers.erase(
+            std::remove_if(transfer_offers.begin(), transfer_offers.end(), [&](const TransferOffer &t) {
+                return t.status != TransferStatus::PENDING && (total_sim_days - t.created_day > 60);
+            }),
+            transfer_offers.end());
+    }
     if (total_sim_days > 0 && (total_sim_days % 30) == 0) {
         for (auto it = fear_memory_bonus.begin(); it != fear_memory_bonus.end(); ) {
             if (it->second > 1) {
@@ -2338,6 +2357,34 @@ void PixelWarSim::serialize_geo_economy_v10(std::vector<uint8_t> &out_buf) const
     for (const auto &kv : fear_memory_bonus) {
         w.pod(kv.first); w.pod(kv.second);
     }
+
+    // Optional backward-compatible tail: Research Queue + Transfer Offers ("TRF1")
+    constexpr uint32_t kTrfMagic = 0x54524631u;
+    w.pod(kTrfMagic);
+    w.pod(next_transfer_offer_id);
+    w.pod(static_cast<uint32_t>(transfer_offers.size()));
+    for (const auto &tf : transfer_offers) {
+        w.pod(tf.id); w.pod(tf.sender_id); w.pod(tf.recipient_id); w.pod(tf.linked_aid_req_id);
+        w.pod(tf.kind); w.pod(tf.mode); w.pod(tf.commodity_id); w.pod(tf.commodity_qty);
+        w.str(tf.equip_unit_type); w.pod(tf.equip_count); w.pod(tf.money_cents);
+        w.pod(tf.is_daily); w.pod(tf.duration_days);
+        w.pod(tf.loan_term_days); w.pod(tf.loan_rate_bps); w.pod(tf.loan_grace_days);
+        w.pod(tf.barter_commodity_id); w.pod(tf.barter_qty); w.pod(tf.barter_money_cents);
+        w.pod(tf.created_day); w.pod(tf.expires_day); w.pod(tf.status); w.str(tf.note_ru);
+    }
+    uint32_t rq_cnt = 0;
+    for (const auto &ckv : countries) {
+        if (!ckv.second.research_queue.empty()) rq_cnt++;
+    }
+    w.pod(rq_cnt);
+    for (const auto &ckv : countries) {
+        if (ckv.second.research_queue.empty()) continue;
+        w.pod(ckv.first);
+        w.pod(static_cast<uint16_t>(std::min<size_t>(ckv.second.research_queue.size(), 8)));
+        for (size_t qi = 0; qi < std::min<size_t>(ckv.second.research_queue.size(), 8); ++qi) {
+            w.str(ckv.second.research_queue[qi]);
+        }
+    }
 }
 
 bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, size_t &pos) {
@@ -2643,9 +2690,571 @@ bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, 
             }
         }
     }
+    transfer_offers.clear();
+    next_transfer_offer_id = 1;
+    for (auto &ckv : countries) ckv.second.research_queue.clear();
+    if (r.ok && r.pos + sizeof(uint32_t) <= size) {
+        uint32_t magic2 = r.pod<uint32_t>();
+        if (r.ok && magic2 == 0x54524631u) {
+            next_transfer_offer_id = r.pod<int32_t>();
+            uint32_t tfn = r.pod<uint32_t>();
+            if (r.ok && tfn < 4096) {
+                transfer_offers.reserve(tfn);
+                for (uint32_t i = 0; i < tfn && r.ok; ++i) {
+                    TransferOffer tf;
+                    tf.id = r.pod<int32_t>(); tf.sender_id = r.pod<int32_t>(); tf.recipient_id = r.pod<int32_t>();
+                    tf.linked_aid_req_id = r.pod<int32_t>();
+                    tf.kind = r.pod<TransferKind>(); tf.mode = r.pod<TransferMode>();
+                    tf.commodity_id = r.pod<uint16_t>(); tf.commodity_qty = r.pod<int64_t>();
+                    tf.equip_unit_type = r.str(); tf.equip_count = r.pod<int32_t>(); tf.money_cents = r.pod<int64_t>();
+                    tf.is_daily = r.pod<bool>(); tf.duration_days = r.pod<int32_t>();
+                    tf.loan_term_days = r.pod<int32_t>(); tf.loan_rate_bps = r.pod<int32_t>(); tf.loan_grace_days = r.pod<int32_t>();
+                    tf.barter_commodity_id = r.pod<uint16_t>(); tf.barter_qty = r.pod<int64_t>(); tf.barter_money_cents = r.pod<int64_t>();
+                    tf.created_day = r.pod<int32_t>(); tf.expires_day = r.pod<int32_t>();
+                    tf.status = r.pod<TransferStatus>(); tf.note_ru = r.str();
+                    transfer_offers.push_back(std::move(tf));
+                }
+            }
+            uint32_t rqn = r.pod<uint32_t>();
+            if (r.ok && rqn < 4096) {
+                for (uint32_t i = 0; i < rqn && r.ok; ++i) {
+                    int32_t cid_q = r.pod<int32_t>();
+                    uint16_t qsz = r.pod<uint16_t>();
+                    std::vector<std::string> qv;
+                    for (uint16_t j = 0; j < qsz && r.ok; ++j) qv.push_back(r.str());
+                    if (r.ok && countries.count(cid_q)) {
+                        countries[cid_q].research_queue = std::move(qv);
+                    }
+                }
+            }
+        }
+    }
     sync_all_legacy_from_eco();
     pos = r.pos;
     return r.ok;
+}
+
+// ============================================================================
+// UNIFIED EXACT ALLY TRANSFER / AID / LOAN / BARTER SYSTEM (SP + ENET MP)
+// ============================================================================
+
+Dictionary PixelWarSim::preview_transfer_offer(int32_t sender_id, const Dictionary &offer_dict) const {
+    Dictionary out;
+    out["valid"] = false;
+    out["error_ru"] = String::utf8("Некорректные параметры передачи.");
+    const int32_t recip_id = static_cast<int32_t>(offer_dict.get("recipient_id", 0));
+    const CountryData *cs = get_country_ptr(sender_id);
+    const CountryData *cr = get_country_ptr(recip_id);
+    const CountryEcoProfile *es = get_eco_ptr(sender_id);
+    const CountryEcoProfile *er = get_eco_ptr(recip_id);
+    if (!cs || !cr || !es || !er || !cs->alive || !cr->alive || sender_id == recip_id) {
+        out["error_ru"] = String::utf8("Выберите действующее государство-получатель.");
+        return out;
+    }
+    if (are_at_war(sender_id, recip_id)) {
+        out["error_ru"] = String::utf8("Передача невозможна: страны находятся в состоянии войны.");
+        return out;
+    }
+
+    const int32_t kind_i = std::clamp(static_cast<int32_t>(offer_dict.get("kind", 0)), 0, 2);
+    const int32_t mode_i = std::clamp(static_cast<int32_t>(offer_dict.get("mode", 0)), 0, 2);
+    const uint16_t comm_id = static_cast<uint16_t>(std::clamp(static_cast<int32_t>(offer_dict.get("commodity_id", 120)), 0, static_cast<int32_t>(COMMODITY_COUNT - 1)));
+    const int64_t comm_qty = std::max<int64_t>(0, static_cast<int64_t>(offer_dict.get("commodity_qty", 0)));
+    const String eq_str = offer_dict.get("equip_unit_type", String(""));
+    const std::string eq_type = eq_str.utf8().get_data();
+    const int32_t eq_cnt = std::clamp(static_cast<int32_t>(offer_dict.get("equip_count", 0)), 0, 10);
+    const int64_t money_c = std::max<int64_t>(0, static_cast<int64_t>(offer_dict.get("money_cents", 0)));
+    const bool is_daily = static_cast<bool>(offer_dict.get("is_daily", false));
+    const int32_t dur_days = std::clamp(static_cast<int32_t>(offer_dict.get("duration_days", 30)), 7, 365);
+    const uint16_t b_comm_id = static_cast<uint16_t>(std::clamp(static_cast<int32_t>(offer_dict.get("barter_commodity_id", 0)), 0, static_cast<int32_t>(COMMODITY_COUNT - 1)));
+    const int64_t b_qty = std::max<int64_t>(0, static_cast<int64_t>(offer_dict.get("barter_qty", 0)));
+    const int64_t b_money = std::max<int64_t>(0, static_cast<int64_t>(offer_dict.get("barter_money_cents", 0)));
+
+    int64_t sender_have = 0;
+    int64_t sender_send = 0;
+    int64_t est_val_cents = 0;
+    std::string unit_lbl = "ед.";
+
+    if (kind_i == 0) { // RESOURCE
+        if (comm_id == 0 || comm_id >= COMMODITY_COUNT || comm_qty <= 0) {
+            out["error_ru"] = String::utf8("Укажите ресурс и объём больше нуля.");
+            return out;
+        }
+        sender_have = es->stock[comm_id];
+        sender_send = comm_qty;
+        if (sender_send > sender_have) {
+            out["error_ru"] = String::utf8("Объём превышает ваш доступный запас на складе.");
+            return out;
+        }
+        int64_t sp = std::max<int64_t>(50LL, world_market.spot_price_cents[comm_id]);
+        est_val_cents = safe_mul_div_i64(sender_send, sp, QTY_SCALE);
+        if (is_daily) est_val_cents = safe_mul_div_i64(est_val_cents, dur_days, 1LL);
+    } else if (kind_i == 1) { // ARMS (ARMS_CRATE or concrete equipment unit batch)
+        if (eq_type.empty()) {
+            uint16_t ak = static_cast<uint16_t>(CommodityId::ARMS_CRATE);
+            sender_have = es->stock[ak];
+            sender_send = comm_qty;
+            if (sender_send <= 0 || sender_send > sender_have) {
+                out["error_ru"] = String::utf8("Недостаточно вооружений (ВПК) на складе.");
+                return out;
+            }
+            int64_t sp = std::max<int64_t>(100LL, world_market.spot_price_cents[ak]);
+            est_val_cents = safe_mul_div_i64(sender_send, sp, QTY_SCALE);
+        } else {
+            auto uit = unit_index.find(eq_type);
+            if (uit == unit_index.end() || eq_cnt <= 0) {
+                out["error_ru"] = String::utf8("Выберите тип техники и количество партий (1-10).");
+                return out;
+            }
+            const UnitTypeDef &def = unit_catalog[uit->second];
+            int64_t need_m = safe_mul_div_i64(std::max<int64_t>(0, double_to_cents(def.cost_treasury)), eq_cnt, 1LL);
+            int64_t need_st = safe_mul_div_i64(std::max<int64_t>(0, double_to_qty(def.cost_steel)), eq_cnt, 1LL);
+            int64_t need_fu = safe_mul_div_i64(std::max<int64_t>(0, double_to_qty(def.cost_oil)), eq_cnt, 1LL);
+            int64_t need_tu = safe_mul_div_i64(std::max<int64_t>(0, double_to_qty(def.cost_tungsten)), eq_cnt, 1LL);
+            if (es->treasury_cents < need_m ||
+                es->stock[static_cast<size_t>(CommodityId::STEEL)] < need_st ||
+                es->stock[static_cast<size_t>(CommodityId::FUEL)] < need_fu ||
+                es->stock[static_cast<size_t>(CommodityId::TUNGSTEN)] < need_tu) {
+                out["error_ru"] = String::utf8("Недостаточно казны, стали, топлива или вольфрама для этой партии техники.");
+                return out;
+            }
+            bool has_city = false;
+            for (const RegionData *rp : regions_dense) {
+                if (rp->owner_id == recip_id && (def.domain != 2 || rp->is_coastal)) { has_city = true; break; }
+            }
+            if (!has_city) {
+                out["error_ru"] = String::utf8("У получателя нет подходящего города/порта для приёма этой техники.");
+                return out;
+            }
+            sender_have = es->treasury_cents;
+            sender_send = need_m;
+            est_val_cents = need_m + safe_mul_div_i64(need_st, std::max<int64_t>(50LL, world_market.spot_price_cents[static_cast<size_t>(CommodityId::STEEL)]), QTY_SCALE);
+            unit_lbl = "див.";
+        }
+    } else { // MONEY
+        sender_have = es->treasury_cents;
+        sender_send = money_c;
+        if (sender_send <= 0 || sender_send > sender_have) {
+            out["error_ru"] = String::utf8("Сумма превышает доступную казну.");
+            return out;
+        }
+        est_val_cents = sender_send;
+        unit_lbl = "у.е.";
+    }
+
+    if (mode_i == 2) { // BARTER validation
+        if (b_money <= 0 && (b_comm_id == 0 || b_qty <= 0)) {
+            out["error_ru"] = String::utf8("Для бартера укажите встречный ресурс или доплату.");
+            return out;
+        }
+        if (b_comm_id > 0 && b_qty > 0 && er->stock[b_comm_id] < b_qty) {
+            out["error_ru"] = String::utf8("У партнёра недостаточно встречного ресурса на складе.");
+            return out;
+        }
+        if (b_money > 0 && er->treasury_cents < b_money) {
+            out["error_ru"] = String::utf8("У партнёра недостаточно средств в казне для встречной доплаты.");
+            return out;
+        }
+    }
+
+    // Route & ETA preview
+    std::vector<int32_t> tr_cids;
+    std::vector<Vector2> tr_wps;
+    bool has_land = find_overland_transit_path(sender_id, recip_id, tr_cids, tr_wps);
+    std::string route_ru = has_land
+        ? (tr_cids.empty() ? "Прямая граница / ж/д магистраль" : ("Сухопутный транзит (" + std::to_string(tr_cids.size()) + " стран)"))
+        : "Морской конвой / воздушный мост";
+    int32_t eta_days = (kind_i == 1 && !eq_type.empty()) ? 4 : (has_land ? (tr_cids.empty() ? 1 : 2) : 3);
+    if (is_daily) eta_days = dur_days;
+
+    double rel_delta = (mode_i == 0) ? std::clamp(3.0 + static_cast<double>(est_val_cents) / 8000.0, 3.0, 22.0)
+                     : ((mode_i == 1) ? 4.0 : 2.5);
+
+    out["valid"] = true;
+    out["error_ru"] = String("");
+    out["sender_have"] = sender_have;
+    out["sender_send"] = sender_send;
+    out["sender_after"] = std::max<int64_t>(0, sender_have - sender_send);
+    out["recipient_gain"] = (kind_i == 1 && !eq_type.empty()) ? static_cast<int64_t>(eq_cnt) : sender_send;
+    out["estimated_value_cents"] = est_val_cents;
+    out["route_ru"] = String::utf8(route_ru.c_str());
+    out["eta_days"] = eta_days;
+    out["relation_delta"] = std::round(rel_delta * 10.0) / 10.0;
+    out["unit_label"] = String::utf8(unit_lbl.c_str());
+    return out;
+}
+
+Dictionary PixelWarSim::cmd_send_transfer_offer(int32_t sender_id, const Dictionary &offer_dict) {
+    Dictionary out;
+    out["ok"] = false;
+    out["offer_id"] = 0;
+    out["pending_confirm"] = false;
+    Dictionary prev = preview_transfer_offer(sender_id, offer_dict);
+    if (!static_cast<bool>(prev.get("valid", false))) {
+        out["message"] = prev.get("error_ru", String::utf8("Передача отклонена."));
+        return out;
+    }
+
+    const int32_t recip_id = static_cast<int32_t>(offer_dict.get("recipient_id", 0));
+    TransferOffer tf;
+    tf.id = next_transfer_offer_id++;
+    tf.sender_id = sender_id;
+    tf.recipient_id = recip_id;
+    tf.linked_aid_req_id = static_cast<int32_t>(offer_dict.get("aid_req_id", 0));
+    tf.kind = static_cast<TransferKind>(std::clamp(static_cast<int32_t>(offer_dict.get("kind", 0)), 0, 2));
+    tf.mode = static_cast<TransferMode>(std::clamp(static_cast<int32_t>(offer_dict.get("mode", 0)), 0, 2));
+    tf.commodity_id = static_cast<uint16_t>(std::clamp(static_cast<int32_t>(offer_dict.get("commodity_id", 120)), 0, static_cast<int32_t>(COMMODITY_COUNT - 1)));
+    if (tf.kind == TransferKind::ARMS && String(offer_dict.get("equip_unit_type", String(""))).is_empty()) {
+        tf.commodity_id = static_cast<uint16_t>(CommodityId::ARMS_CRATE);
+    }
+    tf.commodity_qty = std::max<int64_t>(0, static_cast<int64_t>(offer_dict.get("commodity_qty", 0)));
+    tf.equip_unit_type = String(offer_dict.get("equip_unit_type", String(""))).utf8().get_data();
+    tf.equip_count = std::clamp(static_cast<int32_t>(offer_dict.get("equip_count", 0)), 0, 10);
+    tf.money_cents = std::max<int64_t>(0, static_cast<int64_t>(offer_dict.get("money_cents", 0)));
+    tf.is_daily = static_cast<bool>(offer_dict.get("is_daily", false));
+    tf.duration_days = std::clamp(static_cast<int32_t>(offer_dict.get("duration_days", 30)), 7, 365);
+    tf.loan_term_days = std::clamp(static_cast<int32_t>(offer_dict.get("loan_term_days", 90)), 30, 730);
+    tf.loan_rate_bps = std::clamp(static_cast<int32_t>(offer_dict.get("loan_rate_bps", 0)), 0, 1500);
+    tf.loan_grace_days = std::clamp(static_cast<int32_t>(offer_dict.get("loan_grace_days", 15)), 0, 90);
+    tf.barter_commodity_id = static_cast<uint16_t>(std::clamp(static_cast<int32_t>(offer_dict.get("barter_commodity_id", 0)), 0, static_cast<int32_t>(COMMODITY_COUNT - 1)));
+    tf.barter_qty = std::max<int64_t>(0, static_cast<int64_t>(offer_dict.get("barter_qty", 0)));
+    tf.barter_money_cents = std::max<int64_t>(0, static_cast<int64_t>(offer_dict.get("barter_money_cents", 0)));
+    tf.created_day = total_sim_days;
+    tf.expires_day = total_sim_days + 15;
+    tf.status = TransferStatus::PENDING;
+    tf.note_ru = String(offer_dict.get("note_ru", String(""))).utf8().get_data();
+
+    const int32_t oid = tf.id;
+    transfer_offers.push_back(std::move(tf));
+    geo_net_version++;
+    geo_net_dirty = true;
+
+    const bool defer_reply = static_cast<bool>(offer_dict.get("defer_reply", false));
+    const bool recip_human = is_human_controlled(recip_id);
+    if (recip_human || defer_reply) {
+        const CountryData *cs = get_country_ptr(sender_id);
+        const CountryData *cr = get_country_ptr(recip_id);
+        if (cs && cr) {
+            push_event("diplomacy",
+                       cs->name + " направила предложение передачи/помощи государству " + cr->name,
+                       cr->cap_x, cr->cap_y, sender_id, recip_id);
+        }
+        out["ok"] = true;
+        out["offer_id"] = oid;
+        out["pending_confirm"] = true;
+        out["message"] = String::utf8("Предложение передачи отправлено — ожидается подтверждение получателя.");
+        return out;
+    }
+
+    // AI recipient evaluates honestly immediately
+    const TransferOffer &stored = transfer_offers.back();
+    bool ai_accept = false;
+    double rel = get_relations_internal(recip_id, sender_id);
+    if (stored.mode == TransferMode::GIFT) {
+        ai_accept = (rel > -60.0);
+    } else if (stored.mode == TransferMode::LOAN) {
+        ai_accept = (stored.loan_rate_bps <= 1200) && (rel >= -20.0 || are_allies(sender_id, recip_id));
+    } else { // BARTER: fair value check
+        int64_t give_val = static_cast<int64_t>(prev.get("estimated_value_cents", 0));
+        int64_t want_val = stored.barter_money_cents;
+        if (stored.barter_commodity_id > 0 && stored.barter_qty > 0) {
+            int64_t bp = std::max<int64_t>(50LL, world_market.spot_price_cents[stored.barter_commodity_id]);
+            want_val = safe_add_i64(want_val, safe_mul_div_i64(stored.barter_qty, bp, QTY_SCALE));
+        }
+        ai_accept = (want_val <= 0) || (give_val * 100LL >= want_val * 78LL);
+    }
+    Dictionary rres = cmd_respond_transfer_offer(recip_id, oid, ai_accept, -1, -1);
+    rres["offer_id"] = oid;
+    return rres;
+}
+
+Dictionary PixelWarSim::cmd_respond_transfer_offer(int32_t responder_id, int32_t offer_id, bool accept,
+                                                   int64_t override_qty, int64_t override_money_cents) {
+    Dictionary out;
+    out["ok"] = false;
+    out["loan_id"] = 0;
+    out["contract_id"] = 0;
+    TransferOffer *tfp = nullptr;
+    for (auto &t : transfer_offers) {
+        if (t.id == offer_id && t.status == TransferStatus::PENDING) {
+            tfp = &t;
+            break;
+        }
+    }
+    if (!tfp) {
+        out["message"] = String::utf8("Предложение передачи не найдено или уже завершено.");
+        return out;
+    }
+    TransferOffer &tf = *tfp;
+    if (tf.recipient_id != responder_id) {
+        out["message"] = String::utf8("Только получатель может ответить на это предложение.");
+        return out;
+    }
+    CountryData *cs = get_country_ptr(tf.sender_id);
+    CountryData *cr = get_country_ptr(tf.recipient_id);
+    CountryEcoProfile *es = get_eco_ptr(tf.sender_id);
+    CountryEcoProfile *er = get_eco_ptr(tf.recipient_id);
+    if (!cs || !cr || !es || !er || !cs->alive || !cr->alive || are_at_war(tf.sender_id, tf.recipient_id)) {
+        tf.status = TransferStatus::REJECTED;
+        out["message"] = String::utf8("Передача отменена: стороны недоступны или в состоянии войны.");
+        return out;
+    }
+
+    if (!accept) {
+        tf.status = TransferStatus::REJECTED;
+        geo_net_version++;
+        geo_net_dirty = true;
+        out["ok"] = true;
+        out["accepted"] = false;
+        out["message"] = String::utf8((cr->name + " отклонила предложение передачи.").c_str());
+        return out;
+    }
+
+    // Optional recipient volume adjustment (capped strictly to <= original offer & sender's live stock!)
+    if (override_qty > 0 && (tf.kind == TransferKind::RESOURCE || (tf.kind == TransferKind::ARMS && tf.equip_unit_type.empty()))) {
+        tf.commodity_qty = std::min(tf.commodity_qty, override_qty);
+    }
+    if (override_money_cents > 0 && tf.kind == TransferKind::MONEY) {
+        tf.money_cents = std::min(tf.money_cents, override_money_cents);
+    }
+
+    int64_t principal_cents = 0;
+    std::string summary;
+
+    // 1. Validate & check barter counter-offer first so execution is 100% atomic (zero partial leaks!)
+    if (tf.mode == TransferMode::BARTER) {
+        if (tf.barter_commodity_id > 0 && tf.barter_qty > 0 && er->stock[tf.barter_commodity_id] < tf.barter_qty) {
+            out["message"] = String::utf8("У получателя недостаточно ресурса для завершения бартера.");
+            return out;
+        }
+        if (tf.barter_money_cents > 0 && er->treasury_cents < tf.barter_money_cents) {
+            out["message"] = String::utf8("У получателя недостаточно казны для завершения обмена.");
+            return out;
+        }
+    }
+
+    // 2. Execute sender -> recipient leg with strict double-entry conservation!
+    if (tf.kind == TransferKind::RESOURCE) {
+        uint16_t k = tf.commodity_id;
+        if (k == 0 || k >= COMMODITY_COUNT || tf.commodity_qty <= 0 || es->stock[k] < tf.commodity_qty) {
+            out["message"] = String::utf8("У отправителя недостаточно ресурса на складе.");
+            return out;
+        }
+        if (tf.is_daily && tf.mode != TransferMode::LOAN) {
+            // Create active daily TradeContract (0 price for gift, barter_comm for barter)
+            TradeContract tc;
+            tc.id = next_trade_contract_id++;
+            tc.seller_id = tf.sender_id;
+            tc.buyer_id = tf.recipient_id;
+            tc.kind = (tf.mode == TransferMode::BARTER) ? TradeDealKind::BARTER : TradeDealKind::BUY_SELL;
+            tc.commodity_id = k;
+            tc.qty_per_day = tf.commodity_qty;
+            tc.barter_commodity_id = (tf.mode == TransferMode::BARTER) ? tf.barter_commodity_id : 0;
+            tc.barter_qty = (tf.mode == TransferMode::BARTER) ? tf.barter_qty : 0;
+            tc.unit_price_cents = 0; // Free ally supply or pure barter
+            tc.days_remaining = tf.duration_days;
+            tc.pay_mode = TradePayMode::ON_DELIVERY;
+            tc.clearing_network_id = es->clearing_network_id;
+            tc.route_mode = 1;
+            find_overland_transit_path(tf.sender_id, tf.recipient_id, tc.transit_countries, tc.corridor_waypoints);
+            tc.active = true;
+            out["contract_id"] = tc.id;
+            trade_contracts.push_back(std::move(tc));
+        }
+        // Deliver immediate first shipment cleanly (zero leak!)
+        if (!ledger_transfer_commodity(tf.sender_id, tf.recipient_id, k, tf.commodity_qty)) {
+            out["message"] = String::utf8("Ошибка перевода ресурса.");
+            return out;
+        }
+        es->daily_aid_comm_net[k] = safe_sub_i64(es->daily_aid_comm_net[k], tf.commodity_qty);
+        er->daily_aid_comm_net[k] = safe_add_i64(er->daily_aid_comm_net[k], tf.commodity_qty);
+        int64_t sp = std::max<int64_t>(50LL, world_market.spot_price_cents[k]);
+        principal_cents = safe_mul_div_i64(tf.commodity_qty, sp, QTY_SCALE);
+        summary = std::string(get_commodity_catalog()[k].name_ru) + " (" + std::to_string(tf.commodity_qty / QTY_SCALE) + " ед.)";
+    } else if (tf.kind == TransferKind::ARMS) {
+        if (tf.equip_unit_type.empty()) {
+            uint16_t ak = static_cast<uint16_t>(CommodityId::ARMS_CRATE);
+            if (tf.commodity_qty <= 0 || es->stock[ak] < tf.commodity_qty) {
+                out["message"] = String::utf8("У отправителя недостаточно вооружений (ВПК).");
+                return out;
+            }
+            if (!ledger_transfer_commodity(tf.sender_id, tf.recipient_id, ak, tf.commodity_qty)) {
+                out["message"] = String::utf8("Ошибка передачи вооружений.");
+                return out;
+            }
+            es->daily_aid_comm_net[ak] = safe_sub_i64(es->daily_aid_comm_net[ak], tf.commodity_qty);
+            er->daily_aid_comm_net[ak] = safe_add_i64(er->daily_aid_comm_net[ak], tf.commodity_qty);
+            int64_t sp = std::max<int64_t>(100LL, world_market.spot_price_cents[ak]);
+            principal_cents = safe_mul_div_i64(tf.commodity_qty, sp, QTY_SCALE);
+            summary = "Вооружения (ВПК) " + std::to_string(tf.commodity_qty / QTY_SCALE) + " ед.";
+        } else {
+            auto uit = unit_index.find(tf.equip_unit_type);
+            if (uit == unit_index.end() || tf.equip_count <= 0) {
+                out["message"] = String::utf8("Некорректный тип техники.");
+                return out;
+            }
+            const UnitTypeDef &def = unit_catalog[uit->second];
+            int64_t need_m = safe_mul_div_i64(std::max<int64_t>(0, double_to_cents(def.cost_treasury)), tf.equip_count, 1LL);
+            int64_t need_st = safe_mul_div_i64(std::max<int64_t>(0, double_to_qty(def.cost_steel)), tf.equip_count, 1LL);
+            int64_t need_fu = safe_mul_div_i64(std::max<int64_t>(0, double_to_qty(def.cost_oil)), tf.equip_count, 1LL);
+            int64_t need_tu = safe_mul_div_i64(std::max<int64_t>(0, double_to_qty(def.cost_tungsten)), tf.equip_count, 1LL);
+            if (es->treasury_cents < need_m ||
+                es->stock[static_cast<size_t>(CommodityId::STEEL)] < need_st ||
+                es->stock[static_cast<size_t>(CommodityId::FUEL)] < need_fu ||
+                es->stock[static_cast<size_t>(CommodityId::TUNGSTEN)] < need_tu) {
+                out["message"] = String::utf8("У отправителя недостаточно средств/ресурсов для поставки техники.");
+                return out;
+            }
+            const RegionData *rear = nullptr;
+            for (const RegionData *rp : regions_dense) {
+                if (rp->owner_id != tf.recipient_id) continue;
+                if (def.domain == 2 && !rp->is_coastal) continue;
+                rear = rp;
+                if (rp->is_capital) break;
+            }
+            if (!rear) {
+                out["message"] = String::utf8("У получателя нет подходящего города для развёртывания техники.");
+                return out;
+            }
+            ledger_consume_money(tf.sender_id, need_m);
+            if (need_st > 0) ledger_consume_commodity(tf.sender_id, static_cast<uint16_t>(CommodityId::STEEL), need_st);
+            if (need_fu > 0) ledger_consume_commodity(tf.sender_id, static_cast<uint16_t>(CommodityId::FUEL), need_fu);
+            if (need_tu > 0) ledger_consume_commodity(tf.sender_id, static_cast<uint16_t>(CommodityId::TUNGSTEN), need_tu);
+            for (int32_t qi = 0; qi < tf.equip_count; ++qi) {
+                UnitProductionOrder ord;
+                ord.id = next_unit_prod_id++;
+                ord.country_id = tf.recipient_id;
+                ord.region_id = rear->id;
+                ord.unit_type = def.id;
+                ord.days_left = std::max(2, def.build_days);
+                ord.total_days = ord.days_left;
+                unit_production_queue.push_back(std::move(ord));
+            }
+            cr->lend_lease_received_count += tf.equip_count;
+            principal_cents = need_m + safe_mul_div_i64(need_st, std::max<int64_t>(50LL, world_market.spot_price_cents[static_cast<size_t>(CommodityId::STEEL)]), QTY_SCALE);
+            summary = def.name + " x" + std::to_string(tf.equip_count) + " (в г. " + rear->city_name + ")";
+        }
+    } else { // MONEY
+        if (tf.money_cents <= 0 || es->treasury_cents < tf.money_cents) {
+            out["message"] = String::utf8("У отправителя недостаточно средств в казне.");
+            return out;
+        }
+        if (!ledger_transfer_money(tf.sender_id, tf.recipient_id, tf.money_cents)) {
+            out["message"] = String::utf8("Ошибка перевода средств.");
+            return out;
+        }
+        principal_cents = tf.money_cents;
+        summary = std::to_string(tf.money_cents / 100LL) + " у.е.";
+    }
+
+    // 3. Execute mode-specific counterpart (LoanContract or Barter reverse leg)
+    if (tf.mode == TransferMode::LOAN && principal_cents > 0) {
+        LoanContract ln;
+        ln.id = next_loan_id++;
+        ln.lender_id = tf.sender_id;
+        ln.borrower_id = tf.recipient_id;
+        ln.proposer_id = tf.sender_id;
+        ln.is_domestic = false;
+        ln.is_lend_lease = (tf.kind == TransferKind::ARMS);
+        ln.principal_cents = principal_cents;
+        ln.remaining_principal_cents = principal_cents;
+        ln.rate_bps = tf.loan_rate_bps;
+        ln.term_days = tf.loan_term_days;
+        ln.days_remaining = tf.loan_term_days;
+        ln.grace_days_left = tf.loan_grace_days;
+        ln.clearing_network_id = es->clearing_network_id;
+        ln.status = LoanStatus::ACTIVE;
+        ln.created_day = total_sim_days;
+        out["loan_id"] = ln.id;
+        loan_contracts.push_back(ln);
+        summary += " [кредит " + std::to_string(tf.loan_rate_bps / 100) + "%, " + std::to_string(tf.loan_term_days) + " дн.]";
+    } else if (tf.mode == TransferMode::BARTER) {
+        if (tf.barter_commodity_id > 0 && tf.barter_qty > 0) {
+            ledger_transfer_commodity(tf.recipient_id, tf.sender_id, tf.barter_commodity_id, tf.barter_qty);
+            er->daily_aid_comm_net[tf.barter_commodity_id] = safe_sub_i64(er->daily_aid_comm_net[tf.barter_commodity_id], tf.barter_qty);
+            es->daily_aid_comm_net[tf.barter_commodity_id] = safe_add_i64(es->daily_aid_comm_net[tf.barter_commodity_id], tf.barter_qty);
+            summary += " <-> " + std::string(get_commodity_catalog()[tf.barter_commodity_id].name_ru) +
+                       " (" + std::to_string(tf.barter_qty / QTY_SCALE) + " ед.)";
+        }
+        if (tf.barter_money_cents > 0) {
+            ledger_transfer_money(tf.recipient_id, tf.sender_id, tf.barter_money_cents);
+            summary += " <-> " + std::to_string(tf.barter_money_cents / 100LL) + " у.е.";
+        }
+    }
+
+    // 4. Mark linked AidRequest fulfilled if applicable
+    if (tf.linked_aid_req_id > 0) {
+        for (auto &ar : aid_requests) {
+            if (ar.id == tf.linked_aid_req_id && ar.status == AidStatus::OPEN) {
+                ar.status = AidStatus::ACCEPTED_FULL;
+                break;
+            }
+        }
+    }
+
+    tf.status = TransferStatus::ACCEPTED;
+    sync_country_legacy_from_eco(tf.sender_id);
+    sync_country_legacy_from_eco(tf.recipient_id);
+    DiploActionType dat = (tf.mode == TransferMode::LOAN) ? DiploActionType::LOAN_GRANTED
+                        : ((tf.mode == TransferMode::BARTER) ? DiploActionType::TRADE_DEAL_FAVORABLE
+                                                             : DiploActionType::RESOURCE_SUPPLY_GIFT);
+    record_diplomatic_action(tf.sender_id, tf.recipient_id, dat, 115, DCTX_DEFENSIVE);
+    push_event("diplomacy",
+               "Передача выполнена: " + cs->name + " -> " + cr->name + " (" + summary + ")",
+               cr->cap_x, cr->cap_y, tf.sender_id, tf.recipient_id);
+    geo_net_version++;
+    geo_net_dirty = true;
+
+    out["ok"] = true;
+    out["accepted"] = true;
+    out["message"] = String::utf8(("Передача выполнена: " + summary + ".").c_str());
+    return out;
+}
+
+Dictionary PixelWarSim::get_transfer_offers_snapshot(int32_t country_id) const {
+    Dictionary out;
+    Array incoming, outgoing;
+    const auto &cat = get_commodity_catalog();
+    for (const auto &tf : transfer_offers) {
+        if (tf.status != TransferStatus::PENDING) continue;
+        if (tf.sender_id != country_id && tf.recipient_id != country_id) continue;
+        Dictionary d;
+        d["id"] = tf.id;
+        d["sender_id"] = tf.sender_id;
+        d["recipient_id"] = tf.recipient_id;
+        const CountryData *cs = get_country_ptr(tf.sender_id);
+        const CountryData *cr = get_country_ptr(tf.recipient_id);
+        d["sender_name"] = String::utf8(cs ? cs->name.c_str() : "?");
+        d["recipient_name"] = String::utf8(cr ? cr->name.c_str() : "?");
+        d["kind"] = static_cast<int32_t>(tf.kind);
+        d["mode"] = static_cast<int32_t>(tf.mode);
+        d["commodity_id"] = static_cast<int32_t>(tf.commodity_id);
+        d["commodity_name"] = (tf.commodity_id > 0 && tf.commodity_id < COMMODITY_COUNT) ? String::utf8(cat[tf.commodity_id].name_ru) : String("");
+        d["commodity_qty"] = tf.commodity_qty;
+        d["equip_unit_type"] = String::utf8(tf.equip_unit_type.c_str());
+        std::string eq_ru = tf.equip_unit_type;
+        if (!tf.equip_unit_type.empty() && unit_index.count(tf.equip_unit_type)) {
+            eq_ru = unit_catalog[unit_index.at(tf.equip_unit_type)].name;
+        }
+        d["equip_unit_name"] = String::utf8(eq_ru.c_str());
+        d["equip_count"] = tf.equip_count;
+        d["money_cents"] = tf.money_cents;
+        d["is_daily"] = tf.is_daily;
+        d["duration_days"] = tf.duration_days;
+        d["loan_term_days"] = tf.loan_term_days;
+        d["loan_rate_bps"] = tf.loan_rate_bps;
+        d["loan_grace_days"] = tf.loan_grace_days;
+        d["barter_commodity_id"] = static_cast<int32_t>(tf.barter_commodity_id);
+        d["barter_commodity_name"] = (tf.barter_commodity_id > 0 && tf.barter_commodity_id < COMMODITY_COUNT) ? String::utf8(cat[tf.barter_commodity_id].name_ru) : String("");
+        d["barter_qty"] = tf.barter_qty;
+        d["barter_money_cents"] = tf.barter_money_cents;
+        d["expires_in"] = std::max(0, tf.expires_day - total_sim_days);
+        if (tf.recipient_id == country_id) incoming.append(d);
+        else outgoing.append(d);
+    }
+    out["incoming"] = incoming;
+    out["outgoing"] = outgoing;
+    return out;
 }
 
 void PixelWarSim::serialize_geo_network_delta(std::vector<uint8_t> &out_buf) {

@@ -14,7 +14,7 @@ namespace godot {
 
 namespace {
 
-static constexpr int32_t PW_NET_PROTOCOL_VERSION = 13;
+static constexpr int32_t PW_NET_PROTOCOL_VERSION = 14;
 static constexpr uint8_t RSUB_CELLS = 1;
 static constexpr uint8_t RSUB_REGIONS = 2;
 static constexpr uint8_t RSUB_UNIT_LIFECYCLE = 3;
@@ -433,6 +433,11 @@ Dictionary PixelWarSim::compute_subsystem_hashes() const {
         eco_h = fnv_mix(eco_h, static_cast<uint64_t>(fn.cash_cents));
         eco_h = fnv_mix(eco_h, static_cast<uint64_t>(fn.gold_qty));
     }
+    eco_h = fnv_mix(eco_h, static_cast<uint64_t>(transfer_offers.size()));
+    for (const auto &tf : transfer_offers) {
+        eco_h = fnv_mix(eco_h, static_cast<uint64_t>(tf.id));
+        eco_h = fnv_mix(eco_h, static_cast<uint64_t>(tf.status));
+    }
 
     // 4. DIPLOMACY HASH (order-independent countries wars/alliances + action ledger + aid)
     uint64_t d_sum = 0, d_xor = 0;
@@ -463,6 +468,11 @@ Dictionary PixelWarSim::compute_subsystem_hashes() const {
     for (const auto &ar : aid_requests) {
         diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(ar.id));
         diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(ar.status));
+    }
+    diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(un_resolutions.size()));
+    for (const auto &ur : un_resolutions) {
+        diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(ur.id));
+        diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(ur.days_remaining));
     }
 
     // 5. RNG / CLOCK HASH
@@ -1090,6 +1100,8 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
         uint64_t th = 14695981039346656037ULL;
         th = fnv_mix(th, static_cast<uint64_t>(c.completed_techs.size()));
         for (const auto &ts : c.completed_techs) th = hash_str_fnv(th, ts);
+        th = fnv_mix(th, static_cast<uint64_t>(c.research_queue.size()));
+        for (const auto &qs : c.research_queue) th = hash_str_fnv(th, qs);
         auto tit = net_last_country_tech_hash.find(c.id);
         bool tech_dirty = (tit == net_last_country_tech_hash.end() || tit->second != th);
 
@@ -1207,6 +1219,7 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
                 w.pod(c.research_progress);
                 if (cflags & 1u) {
                     w.str_vec(c.completed_techs);
+                    w.str_vec(c.research_queue);
                 }
                 w.pod(c.alliance_id);
                 w.pod(c.overlord_id);
@@ -1222,17 +1235,28 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
             w.pod(ext_flags);
             if (ext_flags & 1u) {
                 w.pod(next_unit_prod_id);
-                w.pod(static_cast<uint16_t>(std::min<size_t>(unit_production_queue.size(), 96)));
-                for (size_t i = 0; i < std::min<size_t>(unit_production_queue.size(), 96); ++i) {
-                    const auto &o = unit_production_queue[i];
+                // Prioritize human-controlled queues first so AI queues NEVER crowd out player build lines!
+                std::vector<const UnitProductionOrder *> up_sorted;
+                up_sorted.reserve(unit_production_queue.size());
+                for (const auto &o : unit_production_queue) if (is_human_controlled(o.country_id)) up_sorted.push_back(&o);
+                for (const auto &o : unit_production_queue) if (!is_human_controlled(o.country_id)) up_sorted.push_back(&o);
+                const size_t up_n = std::min<size_t>(up_sorted.size(), 96);
+                w.pod(static_cast<uint16_t>(up_n));
+                for (size_t i = 0; i < up_n; ++i) {
+                    const auto &o = *up_sorted[i];
                     w.pod(o.id); w.pod(o.country_id); w.pod(o.region_id);
                     w.str(o.unit_type); w.str(o.variant_name);
                     w.pod(o.days_left); w.pod(o.total_days); w.pod(o.surrogate_built);
                 }
                 w.pod(next_construction_id);
-                w.pod(static_cast<uint16_t>(std::min<size_t>(construction_queue.size(), 96)));
-                for (size_t i = 0; i < std::min<size_t>(construction_queue.size(), 96); ++i) {
-                    const auto &o = construction_queue[i];
+                std::vector<const ConstructionOrder *> cq_sorted;
+                cq_sorted.reserve(construction_queue.size());
+                for (const auto &o : construction_queue) if (is_human_controlled(o.country_id)) cq_sorted.push_back(&o);
+                for (const auto &o : construction_queue) if (!is_human_controlled(o.country_id)) cq_sorted.push_back(&o);
+                const size_t cq_n = std::min<size_t>(cq_sorted.size(), 96);
+                w.pod(static_cast<uint16_t>(cq_n));
+                for (size_t i = 0; i < cq_n; ++i) {
+                    const auto &o = *cq_sorted[i];
                     w.pod(o.id); w.pod(o.country_id); w.pod(o.region_id);
                     w.str(o.building_type); w.str(o.started_by);
                     w.pod(o.count); w.pod(o.days_left); w.pod(o.total_days);
@@ -1317,6 +1341,27 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
         }
         wah = fnv_mix(wah, ma_sum);
         wah = fnv_mix(wah, ma_xor);
+        wah = fnv_mix(wah, static_cast<uint64_t>(un_resolutions.size()));
+        for (const auto &ur : un_resolutions) {
+            wah = fnv_mix(wah, static_cast<uint64_t>(ur.id));
+            wah = fnv_mix(wah, static_cast<uint64_t>(ur.days_remaining));
+        }
+        uint64_t un_sum = 0, un_xor = 0;
+        for (const auto &ckv : countries) {
+            const CountryData &c = ckv.second;
+            if (c.un_sanctions_days == 0 && c.npt_isolation_days == 0 && c.nato_sanctions_days == 0 &&
+                c.csto_exercise_bonus_days == 0 && c.aggression_infamy < 0.5) continue;
+            uint64_t uh = fnv_mix(14695981039346656037ULL, static_cast<uint64_t>(c.id));
+            uh = fnv_mix(uh, static_cast<uint64_t>(c.un_sanctions_days));
+            uh = fnv_mix(uh, static_cast<uint64_t>(c.npt_isolation_days));
+            uh = fnv_mix(uh, static_cast<uint64_t>(c.nato_sanctions_days));
+            uh = fnv_mix(uh, static_cast<uint64_t>(c.csto_exercise_bonus_days));
+            uh = fnv_mix(uh, static_cast<uint64_t>(std::llround(c.aggression_infamy)));
+            uint64_t um = splitmix64(uh);
+            un_sum += um; un_xor ^= um;
+        }
+        wah = fnv_mix(wah, un_sum);
+        wah = fnv_mix(wah, un_xor);
 
         if (wah != net_last_wars_alliances_hash) {
             net_last_wars_alliances_hash = wah;
@@ -1378,6 +1423,32 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
                 w.pod(ma_countries[i]->id);
                 w.i32_vec(ma_countries[i]->mil_access_with);
             }
+            // Active UN resolutions & international law status days
+            w.pod(static_cast<uint16_t>(std::min<size_t>(un_resolutions.size(), 128)));
+            for (size_t i = 0; i < std::min<size_t>(un_resolutions.size(), 128); ++i) {
+                const auto &ur = un_resolutions[i];
+                w.pod(ur.id); w.str(ur.type); w.pod(ur.target_cid); w.pod(ur.proposer_cid); w.pod(ur.secondary_cid);
+                w.str(ur.title); w.str(ur.desc); w.str(ur.date_str);
+                w.pod(ur.days_remaining); w.pod(ur.votes_for); w.pod(ur.votes_against); w.pod(ur.votes_abstain); w.pod(ur.active);
+            }
+            std::vector<const CountryData *> un_stat_c;
+            for (const auto &ckv : countries) {
+                const CountryData &c = ckv.second;
+                if (c.un_sanctions_days > 0 || c.npt_isolation_days > 0 || c.nato_sanctions_days > 0 ||
+                    c.csto_exercise_bonus_days > 0 || c.aggression_infamy >= 0.5) {
+                    un_stat_c.push_back(&c);
+                }
+            }
+            w.pod(static_cast<uint16_t>(std::min<size_t>(un_stat_c.size(), 256)));
+            for (size_t i = 0; i < std::min<size_t>(un_stat_c.size(), 256); ++i) {
+                const CountryData &c = *un_stat_c[i];
+                w.pod(c.id);
+                w.pod(static_cast<int16_t>(std::lround(c.aggression_infamy)));
+                w.pod(static_cast<int16_t>(c.un_sanctions_days));
+                w.pod(static_cast<int16_t>(c.npt_isolation_days));
+                w.pod(static_cast<int16_t>(c.nato_sanctions_days));
+                w.pod(static_cast<int16_t>(c.csto_exercise_bonus_days));
+            }
             push_mtu_safe(w.buf.data(), w.buf.size());
         }
     }
@@ -1393,9 +1464,14 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
         const size_t n_core = std::min<size_t>(core_ids.size(), 64);
 
         // 5a. RSUB_GEO_COUNTRIES: only changed active countries + only changed strategic stocks (12/pkt <= 850B ZSTD!)
+        struct GeoStockDelta {
+            uint8_t core_idx;
+            int64_t stock, escrow, prod, cons, net, army_c, ind_c, trd_n, aid_n;
+            uint8_t def_flag;
+        };
         struct GeoCountryDelta {
             const CountryEcoProfile *e;
-            std::vector<std::tuple<uint8_t, int64_t, int64_t>> changed_stocks;
+            std::vector<GeoStockDelta> changed_stocks;
         };
         std::vector<GeoCountryDelta> changed_eco;
         changed_eco.reserve(64);
@@ -1422,10 +1498,14 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
             eh = fnv_mix(eh, static_cast<uint64_t>(e.customs_union_id));
             eh = fnv_mix(eh, static_cast<uint64_t>(e.pipeline_level));
             eh = fnv_mix(eh, e.auto_import_deficit ? 1ULL : 0ULL);
+            eh = fnv_mix(eh, e.fuel_deficit_active ? 1ULL : 0ULL);
+            eh = fnv_mix(eh, static_cast<uint64_t>(e.storage_cap));
             for (size_t k = 0; k < n_core; ++k) {
                 uint16_t cid = core_ids[k];
                 eh = fnv_mix(eh, static_cast<uint64_t>(e.stock[cid]));
                 eh = fnv_mix(eh, static_cast<uint64_t>(e.escrow_comm[cid]));
+                eh = fnv_mix(eh, static_cast<uint64_t>(e.daily_net[cid]));
+                eh = fnv_mix(eh, static_cast<uint64_t>(e.deficit_flags[cid]));
             }
 
             auto it = net_last_eco_hash.find(e.country_id);
@@ -1433,15 +1513,22 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
                 bool had_prev = (net_last_eco_core_stocks.find(e.country_id) != net_last_eco_core_stocks.end());
                 auto &prev_st = net_last_eco_core_stocks[e.country_id];
                 auto &prev_es = net_last_eco_core_escrow[e.country_id];
+                const bool send_all_core = !had_prev || is_human_controlled(e.country_id);
                 GeoCountryDelta d{&e, {}};
                 for (size_t k = 0; k < n_core; ++k) {
                     uint16_t cid = core_ids[k];
                     int64_t s = e.stock[cid];
                     int64_t es = e.escrow_comm[cid];
-                    if (!had_prev || prev_st[k] != s || prev_es[k] != es) {
+                    if (send_all_core || prev_st[k] != s || prev_es[k] != es) {
                         prev_st[k] = s;
                         prev_es[k] = es;
-                        d.changed_stocks.emplace_back(static_cast<uint8_t>(k), s, es);
+                        d.changed_stocks.push_back({
+                            static_cast<uint8_t>(k), s, es,
+                            e.daily_prod[cid], e.daily_cons[cid], e.daily_net[cid],
+                            e.daily_army_cons[cid], e.daily_ind_cons[cid],
+                            e.last_trade_comm_net[cid], e.last_aid_comm_net[cid],
+                            e.deficit_flags[cid]
+                        });
                     }
                 }
                 net_last_eco_hash[e.country_id] = eh;
@@ -1449,7 +1536,7 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
             }
         }
 
-        constexpr size_t MAX_ECO_PER_PKT = 6;
+        constexpr size_t MAX_ECO_PER_PKT = 4;
         for (size_t off = 0; off < changed_eco.size(); off += MAX_ECO_PER_PKT) {
             size_t cnt = std::min(MAX_ECO_PER_PKT, changed_eco.size() - off);
             MpBinW w;
@@ -1468,6 +1555,7 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
                 w.pod(e.daily_budget_spend_cents);
                 w.pod(e.daily_debt_service_cents);
                 w.pod(e.daily_net_cents);
+                w.pod(e.storage_cap);
                 w.pod(static_cast<int8_t>(e.tax_rate_pct));
                 w.pod(static_cast<int8_t>(e.mil_budget_pct));
                 w.pod(static_cast<int8_t>(e.social_budget_pct));
@@ -1485,13 +1573,20 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
                 w.pod(static_cast<int16_t>(e.base_tariff_bps));
                 w.pod(static_cast<int16_t>(e.transit_fee_bps));
                 w.pod(static_cast<uint8_t>(e.pipeline_level));
-                w.pod(static_cast<uint8_t>(e.auto_import_deficit ? 1u : 0u));
+                uint8_t bflags = (e.auto_import_deficit ? 1u : 0u) |
+                                 (e.fuel_deficit_active ? 2u : 0u) |
+                                 (e.fuel_air_grounded ? 4u : 0u);
+                w.pod(bflags);
+                w.pod(static_cast<uint8_t>(std::clamp(e.fuel_speed_pen_pct, 0, 100)));
+                w.pod(static_cast<uint8_t>(std::clamp(e.fuel_combat_pen_pct, 0, 100)));
                 const auto &cs = changed_eco[off + i].changed_stocks;
                 w.pod(static_cast<uint8_t>(cs.size()));
-                for (const auto &tup : cs) {
-                    w.pod(std::get<0>(tup));
-                    w.pod(std::get<1>(tup));
-                    w.pod(std::get<2>(tup));
+                for (const auto &sd : cs) {
+                    w.pod(sd.core_idx);
+                    w.pod(sd.stock); w.pod(sd.escrow);
+                    w.pod(sd.prod); w.pod(sd.cons); w.pod(sd.net);
+                    w.pod(sd.army_c); w.pod(sd.ind_c); w.pod(sd.trd_n); w.pod(sd.aid_n);
+                    w.pod(sd.def_flag);
                 }
             }
             push_mtu_safe(w.buf.data(), w.buf.size());
@@ -1581,6 +1676,13 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
             th = fnv_mix(th, static_cast<uint64_t>(u.status));
         }
         th = fnv_mix(th, static_cast<uint64_t>(fear_memory_bonus.size()));
+        th = fnv_mix(th, static_cast<uint64_t>(transfer_offers.size()));
+        for (const auto &tf : transfer_offers) {
+            th = fnv_mix(th, static_cast<uint64_t>(tf.id));
+            th = fnv_mix(th, static_cast<uint64_t>(tf.status));
+            th = fnv_mix(th, static_cast<uint64_t>(tf.commodity_qty));
+            th = fnv_mix(th, static_cast<uint64_t>(tf.money_cents));
+        }
 
         if (th != net_last_geo_tables_hash) {
             net_last_geo_tables_hash = th;
@@ -1661,6 +1763,16 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
             for (const auto &kv : ultimatum_cooldown_until_day) { w.pod(kv.first); w.pod(kv.second); }
             w.pod(static_cast<uint32_t>(fear_memory_bonus.size()));
             for (const auto &kv : fear_memory_bonus) { w.pod(kv.first); w.pod(kv.second); }
+            w.pod(static_cast<uint32_t>(transfer_offers.size()));
+            for (const auto &tf : transfer_offers) {
+                w.pod(tf.id); w.pod(tf.sender_id); w.pod(tf.recipient_id); w.pod(tf.linked_aid_req_id);
+                w.pod(tf.kind); w.pod(tf.mode); w.pod(tf.commodity_id); w.pod(tf.commodity_qty);
+                w.str(tf.equip_unit_type); w.pod(tf.equip_count); w.pod(tf.money_cents);
+                w.pod(tf.is_daily); w.pod(tf.duration_days);
+                w.pod(tf.loan_term_days); w.pod(tf.loan_rate_bps); w.pod(tf.loan_grace_days);
+                w.pod(tf.barter_commodity_id); w.pod(tf.barter_qty); w.pod(tf.barter_money_cents);
+                w.pod(tf.created_day); w.pod(tf.expires_day); w.pod(tf.status); w.str(tf.note_ru);
+            }
             push_mtu_safe(w.buf.data(), w.buf.size());
         }
     }
@@ -1904,8 +2016,10 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
             std::string arby = r.str();
             double rprog = r.pod<double>();
             std::vector<std::string> ctechs;
+            std::vector<std::string> rqueue;
             if (cflags & 1u) {
                 ctechs = r.str_vec();
+                rqueue = r.str_vec();
             }
             int32_t alid = r.pod<int32_t>();
             int32_t ovid = r.pod<int32_t>();
@@ -1913,7 +2027,7 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
             int32_t atr = r.pod<int32_t>();
             if (r.ok && countries.count(cid)) {
                 CountryData &c = countries[cid];
-                c.alive = alive; c.treasury = tr; c.total_population = pop; c.manpower = mp;
+                c.alive = alive; c.total_population = pop; c.manpower = mp;
                 c.pending_mobilization = pmob; c.mobilization_days_left = mdays;
                 c.stability = stab; c.happiness = hap; c.nukes_tactical = nt; c.nukes_strategic = ns;
                 if (c.wars_with != wars || c.alliance_id != alid || c.overlord_id != ovid) {
@@ -1926,12 +2040,20 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
                     }
                 }
                 c.wars_with = std::move(wars);
-                c.res_oil = oil; c.res_steel = stl; c.res_tungsten = tng; c.res_uranium = urn;
-                c.res_food = food; c.res_power = pwr; c.political_power = pp; c.daily_income = dinc;
+                // Keep country_eco as single authoritative source of truth for treasury/resources!
+                if (!geo_economy_initialized || !get_eco_ptr(cid)) {
+                    c.treasury = tr;
+                    c.res_oil = oil; c.res_steel = stl; c.res_tungsten = tng; c.res_uranium = urn;
+                    c.res_food = food; c.daily_income = dinc;
+                } else {
+                    sync_country_legacy_from_eco(cid);
+                }
+                c.res_power = pwr; c.political_power = pp;
                 c.active_research_id = std::move(arid); c.active_research_by = std::move(arby);
                 c.research_progress = rprog;
                 if (cflags & 1u) {
                     c.completed_techs = std::move(ctechs);
+                    c.research_queue = std::move(rqueue);
                 }
                 c.alliance_id = alid; c.overlord_id = ovid;
                 c.cached_maritime_trade_income = mti; c.cached_active_trade_routes = atr;
@@ -2012,6 +2134,7 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
             int64_t dbud = r.pod<int64_t>();
             int64_t dds = r.pod<int64_t>();
             int64_t dnet = r.pod<int64_t>();
+            int64_t scap = r.pod<int64_t>();
             int32_t tax = static_cast<int32_t>(r.pod<int8_t>());
             int32_t mil = static_cast<int32_t>(r.pod<int8_t>());
             int32_t soc = static_cast<int32_t>(r.pod<int8_t>());
@@ -2029,7 +2152,9 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
             int32_t btar = static_cast<int32_t>(r.pod<int16_t>());
             int32_t tfee = static_cast<int32_t>(r.pod<int16_t>());
             int32_t plvl = static_cast<int32_t>(r.pod<uint8_t>());
-            bool aimp = (r.pod<uint8_t>() != 0u);
+            uint8_t bflags = r.pod<uint8_t>();
+            int32_t fsp = static_cast<int32_t>(r.pod<uint8_t>());
+            int32_t fcp = static_cast<int32_t>(r.pod<uint8_t>());
             uint8_t nst = r.pod<uint8_t>();
 
             CountryEcoProfile *ep = (cid > 0 && static_cast<size_t>(cid) < country_eco.size())
@@ -2044,6 +2169,7 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
                 ep->daily_budget_spend_cents = dbud;
                 ep->daily_debt_service_cents = dds;
                 ep->daily_net_cents = dnet;
+                ep->storage_cap = scap;
                 ep->tax_rate_pct = tax;
                 ep->mil_budget_pct = mil;
                 ep->social_budget_pct = soc;
@@ -2061,17 +2187,40 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
                 ep->base_tariff_bps = btar;
                 ep->transit_fee_bps = tfee;
                 ep->pipeline_level = plvl;
-                ep->auto_import_deficit = aimp;
+                ep->auto_import_deficit = (bflags & 1u) != 0u;
+                ep->fuel_deficit_active = (bflags & 2u) != 0u;
+                ep->fuel_air_grounded = (bflags & 4u) != 0u;
+                ep->fuel_speed_pen_pct = fsp;
+                ep->fuel_combat_pen_pct = fcp;
             }
             for (uint8_t s = 0; s < nst && r.ok; ++s) {
                 uint8_t k = r.pod<uint8_t>();
                 int64_t sv = r.pod<int64_t>();
                 int64_t ev = r.pod<int64_t>();
+                int64_t pv = r.pod<int64_t>();
+                int64_t cv = r.pod<int64_t>();
+                int64_t nv = r.pod<int64_t>();
+                int64_t av = r.pod<int64_t>();
+                int64_t iv = r.pod<int64_t>();
+                int64_t tv = r.pod<int64_t>();
+                int64_t aiv = r.pod<int64_t>();
+                uint8_t df = r.pod<uint8_t>();
                 if (r.ok && ep && ep->active && k < n_core) {
                     uint16_t com_id = core_ids[k];
                     ep->stock[com_id] = sv;
                     ep->escrow_comm[com_id] = ev;
+                    ep->daily_prod[com_id] = pv;
+                    ep->daily_cons[com_id] = cv;
+                    ep->daily_net[com_id] = nv;
+                    ep->daily_army_cons[com_id] = av;
+                    ep->daily_ind_cons[com_id] = iv;
+                    ep->last_trade_comm_net[com_id] = tv;
+                    ep->last_aid_comm_net[com_id] = aiv;
+                    ep->deficit_flags[com_id] = df;
                 }
+            }
+            if (r.ok && ep && ep->active) {
+                sync_country_legacy_from_eco(cid);
             }
         }
         return r.ok;
@@ -2280,6 +2429,25 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
                 fear_memory_bonus[k] = v;
             }
         }
+        transfer_offers.clear();
+        uint32_t tfn = r.pod<uint32_t>();
+        if (r.ok && tfn < 4096) {
+            transfer_offers.reserve(tfn);
+            for (uint32_t i = 0; i < tfn && r.ok; ++i) {
+                TransferOffer tf;
+                tf.id = r.pod<int32_t>(); tf.sender_id = r.pod<int32_t>(); tf.recipient_id = r.pod<int32_t>();
+                tf.linked_aid_req_id = r.pod<int32_t>();
+                tf.kind = r.pod<TransferKind>(); tf.mode = r.pod<TransferMode>();
+                tf.commodity_id = r.pod<uint16_t>(); tf.commodity_qty = r.pod<int64_t>();
+                tf.equip_unit_type = r.str(); tf.equip_count = r.pod<int32_t>(); tf.money_cents = r.pod<int64_t>();
+                tf.is_daily = r.pod<bool>(); tf.duration_days = r.pod<int32_t>();
+                tf.loan_term_days = r.pod<int32_t>(); tf.loan_rate_bps = r.pod<int32_t>(); tf.loan_grace_days = r.pod<int32_t>();
+                tf.barter_commodity_id = r.pod<uint16_t>(); tf.barter_qty = r.pod<int64_t>(); tf.barter_money_cents = r.pod<int64_t>();
+                tf.created_day = r.pod<int32_t>(); tf.expires_day = r.pod<int32_t>();
+                tf.status = r.pod<TransferStatus>(); tf.note_ru = r.str();
+                transfer_offers.push_back(std::move(tf));
+            }
+        }
         return r.ok;
     }
 
@@ -2346,15 +2514,52 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
             int32_t cid = r.pod<int32_t>();
             next_ma[cid] = r.i32_vec();
         }
+        uint16_t urn = r.pod<uint16_t>();
+        std::vector<UNResolution> next_ur;
+        next_ur.reserve(urn);
+        for (uint16_t i = 0; i < urn && r.ok; ++i) {
+            UNResolution ur;
+            ur.id = r.pod<int32_t>(); ur.type = r.str(); ur.target_cid = r.pod<int32_t>();
+            ur.proposer_cid = r.pod<int32_t>(); ur.secondary_cid = r.pod<int32_t>();
+            ur.title = r.str(); ur.desc = r.str(); ur.date_str = r.str();
+            ur.days_remaining = r.pod<int32_t>(); ur.votes_for = r.pod<int32_t>();
+            ur.votes_against = r.pod<int32_t>(); ur.votes_abstain = r.pod<int32_t>(); ur.active = r.pod<bool>();
+            next_ur.push_back(std::move(ur));
+        }
+        uint16_t usn = r.pod<uint16_t>();
+        struct UnStatRec { int32_t cid; int16_t inf, un_d, npt_d, nato_d, csto_d; };
+        std::vector<UnStatRec> next_us;
+        next_us.reserve(usn);
+        for (uint16_t i = 0; i < usn && r.ok; ++i) {
+            UnStatRec u;
+            u.cid = r.pod<int32_t>(); u.inf = r.pod<int16_t>(); u.un_d = r.pod<int16_t>();
+            u.npt_d = r.pod<int16_t>(); u.nato_d = r.pod<int16_t>(); u.csto_d = r.pod<int16_t>();
+            next_us.push_back(u);
+        }
         if (r.ok) {
             active_wars = std::move(next_wars);
             rebuild_active_wars_dense();
             pending_peace_conferences = std::move(next_pcs);
             alliances = std::move(next_al);
+            un_resolutions = std::move(next_ur);
             for (auto &ckv : countries) {
                 auto mit = next_ma.find(ckv.first);
                 if (mit != next_ma.end()) ckv.second.mil_access_with = std::move(mit->second);
                 else ckv.second.mil_access_with.clear();
+                ckv.second.aggression_infamy = 0.0;
+                ckv.second.un_sanctions_days = 0;
+                ckv.second.npt_isolation_days = 0;
+                ckv.second.nato_sanctions_days = 0;
+                ckv.second.csto_exercise_bonus_days = 0;
+            }
+            for (const auto &u : next_us) {
+                if (CountryData *cp = get_country_ptr(u.cid)) {
+                    cp->aggression_infamy = static_cast<double>(u.inf);
+                    cp->un_sanctions_days = u.un_d;
+                    cp->npt_isolation_days = u.npt_d;
+                    cp->nato_sanctions_days = u.nato_d;
+                    cp->csto_exercise_bonus_days = u.csto_d;
+                }
             }
             rebuild_diplo_matrix();
             palette_dirty = true;

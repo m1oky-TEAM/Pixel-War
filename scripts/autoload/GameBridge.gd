@@ -32,6 +32,8 @@ signal peace_conference_ready(conf: Dictionary)
 signal incoming_territory_deal(deal: Dictionary, from_peer_id: int)
 signal territory_deal_resolved(ok: bool, message: String)
 signal geo_action_feedback(ok: bool, message: String)
+signal un_action_feedback(ok: bool, message: String)
+signal transfer_action_feedback(ok: bool, message: String, offer_id: int, pending_confirm: bool)
 signal train_unit_feedback(ok: bool, message: String, spawn_x: float, spawn_y: float, is_queued: bool)
 signal diplo_action_feedback(ok: bool, message: String, diplo_type: String, target_id: int)
 
@@ -191,7 +193,7 @@ func get_local_protocol_version() -> int:
 		return mp_debug_protocol_override
 	if sim != null and sim.has_method("get_protocol_version"):
 		return int(sim.call("get_protocol_version"))
-	return 12
+	return 14
 
 
 func get_local_core_build_hash() -> String:
@@ -526,14 +528,14 @@ func _host_drain_ch1_outbox(force_all: bool, only_peer_id: int = -1) -> void:
 			sent += 1
 
 
-func _host_pump_reliable_sync(send_beacon_now: bool, allow_cells_drain: bool, allow_human_fiscal: bool) -> void:
+func _host_pump_reliable_sync(send_beacon_now: bool, allow_cells_drain: bool, allow_human_fiscal: bool, force_geo: bool = false) -> void:
 	if sim == null or net == null:
 		return
 	# Snapshot ready peers ONCE so every peer receives a strictly consistent, isolated FIFO stream!
 	var ready_peers: PackedInt32Array = net.call("get_delta_ready_peers")
 
 	# 1. Channel 1 (RELIABLE, per-peer paced FIFO): structural diffs only (coalesced RLE cells, regions, spawns/deaths, diplomacy/geo)
-	var rel_pkts: Array = sim.call("pop_reliable_sync_packets_ex", send_beacon_now, allow_cells_drain, allow_human_fiscal)
+	var rel_pkts: Array = sim.call("pop_reliable_sync_packets_ex", send_beacon_now or force_geo, allow_cells_drain, allow_human_fiscal)
 	for rp in rel_pkts:
 		var pb: PackedByteArray = rp
 		if pb.size() > 0:
@@ -1441,6 +1443,14 @@ func _dispatch_cmd_feedback(fb: Dictionary) -> void:
 			geo_action_feedback.emit(ok, msg)
 			if msg != "":
 				notification_received.emit("diplomacy" if ok else "info_toast", msg)
+		"un":
+			un_action_feedback.emit(ok, msg)
+			if msg != "":
+				notification_received.emit("diplomacy" if ok else "info_toast", msg)
+		"transfer":
+			transfer_action_feedback.emit(ok, msg, int(fb.get("offer_id", 0)), bool(fb.get("pending", false)))
+			if msg != "":
+				notification_received.emit("diplomacy" if ok else "info_toast", msg)
 		"territory_deal":
 			territory_deal_resolved.emit(ok, msg)
 			if msg != "":
@@ -2023,6 +2033,10 @@ func set_mp_game_speed(new_speed: int) -> void:
 	var pkt := {"game_speed": spd, "by_nick": player_nickname}
 	if is_host:
 		game_speed = spd
+		if spd == 0 and net_state == NetState.IN_GAME and sim != null and net != null and net.call("is_server_running"):
+			_host_pump_reliable_sync(true, true, true, true)
+			_host_drain_ch1_outbox(true)
+			net.call("flush_network")
 		if net != null and net.has_method("broadcast_lobby_packet"):
 			net.call("broadcast_lobby_packet", 17, JSON.stringify(pkt).to_utf8_buffer())
 		mp_speed_changed.emit(spd, player_nickname)
@@ -2245,11 +2259,29 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 				sim.call("cmd_start_research_by", cid, str(cmd.get("tech_id", "")), by_nick)
 			else:
 				sim.call("cmd_start_research", cid, str(cmd.get("tech_id", "")))
+		"queue_research":
+			if sim.has_method("cmd_queue_research"):
+				var q_ok: bool = bool(sim.call("cmd_queue_research", cid, str(cmd.get("tech_id", "")), by_nick))
+				cmd_fb = {"kind": "geo", "ok": q_ok, "msg": "" if q_ok else "Не удалось добавить технологию в очередь (лимит 4 или не выполнены требования)."}
+		"dequeue_research":
+			if sim.has_method("cmd_dequeue_research"):
+				sim.call("cmd_dequeue_research", cid, str(cmd.get("tech_id", "")))
 		"cancel_research":
 			if sim.has_method("cmd_cancel_research"):
 				sim.call("cmd_cancel_research", cid)
 		"clear_lasso":
 			sim.call("cmd_clear_lasso_orders", cid)
+		"train_unit_batch":
+			if sim.has_method("cmd_train_unit_batch"):
+				var tb_res: Dictionary = sim.call("cmd_train_unit_batch", cid, str(cmd.get("unit_type", "infantry")), int(cmd.get("region_id", 0)), str(cmd.get("variant_name", "")), int(cmd.get("count", 1)))
+				cmd_fb = {
+					"kind": "train",
+					"ok": bool(tb_res.get("ok", false)),
+					"msg": str(tb_res.get("message", "")),
+					"x": float(tb_res.get("spawn_x", 0.0)),
+					"y": float(tb_res.get("spawn_y", 0.0)),
+					"queued": bool(tb_res.get("is_queued", false)),
+				}
 		"train_unit":
 			if sim.has_method("cmd_train_unit_ex"):
 				var tr_res: Dictionary = sim.call("cmd_train_unit_ex", cid, str(cmd.get("unit_type", "infantry")), int(cmd.get("region_id", 0)), str(cmd.get("variant_name", "")))
@@ -2321,10 +2353,34 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 			sim.call("cmd_deploy_units_from_base", cid, int(cmd.get("base_id", 0)), duids,
 				float(cmd.get("tx", -1.0)), float(cmd.get("ty", -1.0)))
 		"un_propose":
-			sim.call("cmd_un_propose_resolution", cid, str(cmd.get("res_type", "")),
+			var un_r: Dictionary = sim.call("cmd_un_propose_resolution", cid, str(cmd.get("res_type", "")),
 				int(cmd.get("target_cid", 0)), int(cmd.get("secondary_cid", 0)))
+			cmd_fb = {"kind": "un", "ok": bool(un_r.get("passed", false)), "msg": str(un_r.get("message", ""))}
 		"charter_action":
-			sim.call("cmd_alliance_charter_action", cid, str(cmd.get("charter_action", "")))
+			var ch_r: Dictionary = sim.call("cmd_alliance_charter_action", cid, str(cmd.get("charter_action", "")))
+			cmd_fb = {"kind": "un", "ok": bool(ch_r.get("ok", false)), "msg": str(ch_r.get("message", ""))}
+		"send_transfer_offer":
+			if sim.has_method("cmd_send_transfer_offer"):
+				var trf_r: Dictionary = sim.call("cmd_send_transfer_offer", cid, cmd.get("offer", {}))
+				cmd_fb = {
+					"kind": "transfer",
+					"ok": bool(trf_r.get("ok", false)),
+					"msg": str(trf_r.get("message", "")),
+					"offer_id": int(trf_r.get("offer_id", 0)),
+					"pending": bool(trf_r.get("pending_confirm", false)),
+				}
+		"respond_transfer_offer":
+			if sim.has_method("cmd_respond_transfer_offer"):
+				var trf_rr: Dictionary = sim.call("cmd_respond_transfer_offer", cid,
+					int(cmd.get("offer_id", 0)), bool(cmd.get("accept", false)),
+					int(cmd.get("override_qty", -1)), int(cmd.get("override_money_cents", -1)))
+				cmd_fb = {
+					"kind": "transfer",
+					"ok": bool(trf_rr.get("ok", false)),
+					"msg": str(trf_rr.get("message", "")),
+					"offer_id": int(cmd.get("offer_id", 0)),
+					"pending": false,
+				}
 		"nuke_strike":
 			var tx := float(cmd.get("x", 0.0))
 			var ty := float(cmd.get("y", 0.0))
@@ -2424,103 +2480,103 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 				host_broadcast_paced_resync("Мирный договор")
 			if str(pres_ex.get("message", "")) != "":
 				notification_received.emit("peace" if bool(pres_ex.get("ok", false)) else "info_toast", str(pres_ex.get("message", "")))
-				geo_action_feedback.emit(bool(pres_ex.get("ok", false)), str(pres_ex.get("message", "")))
+				cmd_fb = {"kind": "geo", "ok": bool(pres_ex.get("ok", false)), "msg": str(pres_ex.get("message", ""))}
 		"set_fiscal_policy":
 			sim.call("cmd_set_fiscal_policy", cid, int(cmd.get("tax_pct", 22)), int(cmd.get("mil_pct", 18)),
 				int(cmd.get("social_pct", 14)), int(cmd.get("infra_pct", 12)), int(cmd.get("subsidy_pct", 8)), bool(cmd.get("auto_import", true)))
-			geo_action_feedback.emit(true, "Параметры бюджета и автозакупки обновлены.")
+			cmd_fb = {"kind": "geo", "ok": true, "msg": "Параметры бюджета и автозакупки обновлены."}
 		"issue_emission":
 			var em_r: Dictionary = sim.call("cmd_issue_currency_emission", cid, int(cmd.get("amount_cents", 0)))
-			geo_action_feedback.emit(bool(em_r.get("ok", false)), str(em_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(em_r.get("ok", false)), "msg": str(em_r.get("message", ""))}
 		"set_trade_policy":
 			sim.call("cmd_set_trade_policy", cid, int(cmd.get("base_tariff_bps", -1)), int(cmd.get("transit_fee_bps", -1)),
 				int(cmd.get("partner_id", 0)), int(cmd.get("partner_tariff_bps", -1)), int(cmd.get("export_ban_cid", 0)),
 				bool(cmd.get("ban_val", false)), int(cmd.get("close_transit_cid", 0)), bool(cmd.get("close_val", false)))
-			geo_action_feedback.emit(true, "Торговая политика обновлена.")
+			cmd_fb = {"kind": "geo", "ok": true, "msg": "Торговая политика обновлена."}
 		"upgrade_pipeline":
 			var up_r: Dictionary = sim.call("cmd_upgrade_pipeline", cid)
-			geo_action_feedback.emit(bool(up_r.get("ok", false)), str(up_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(up_r.get("ok", false)), "msg": str(up_r.get("message", ""))}
 		"customs_union":
 			var cu_r: Dictionary = sim.call("cmd_create_or_join_customs_union", cid, str(cmd.get("name", "Таможенный союз")),
 				int(cmd.get("join_union_id", 0)), int(cmd.get("ext_tariff_bps", 1200)))
-			geo_action_feedback.emit(bool(cu_r.get("ok", false)), str(cu_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(cu_r.get("ok", false)), "msg": str(cu_r.get("message", ""))}
 		"spot_trade":
 			var sp_r: Dictionary = sim.call("cmd_spot_trade", cid, int(cmd.get("commodity_id", 0)), int(cmd.get("qty_units", 0)), bool(cmd.get("is_buy", true)))
-			geo_action_feedback.emit(bool(sp_r.get("ok", false)), str(sp_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(sp_r.get("ok", false)), "msg": str(sp_r.get("message", ""))}
 		"propose_trade_offer":
 			var oid: int = int(sim.call("cmd_propose_trade_offer", cid, cmd.get("offer", {})))
-			geo_action_feedback.emit(oid > 0, "Торговое предложение отправлено." if oid > 0 else "Не удалось создать торговое предложение.")
+			cmd_fb = {"kind": "geo", "ok": oid > 0, "msg": "Торговое предложение отправлено." if oid > 0 else "Не удалось создать торговое предложение."}
 		"counter_trade_offer":
 			var cok: bool = bool(sim.call("cmd_counter_trade_offer", cid, int(cmd.get("offer_id", 0)), cmd.get("counter", {})))
-			geo_action_feedback.emit(cok, "Контрпредложение отправлено." if cok else "Не удалось изменить условия сделки.")
+			cmd_fb = {"kind": "geo", "ok": cok, "msg": "Контрпредложение отправлено." if cok else "Не удалось изменить условия сделки."}
 		"respond_trade_offer":
 			var ro_r: Dictionary = sim.call("cmd_respond_trade_offer", cid, int(cmd.get("offer_id", 0)), bool(cmd.get("accept", false)))
-			geo_action_feedback.emit(bool(ro_r.get("ok", false)), str(ro_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(ro_r.get("ok", false)), "msg": str(ro_r.get("message", ""))}
 		"cancel_trade_contract":
 			var cc_ok: bool = bool(sim.call("cmd_cancel_trade_contract", cid, int(cmd.get("contract_id", 0))))
-			geo_action_feedback.emit(cc_ok, "Торговый контракт расторгнут." if cc_ok else "Контракт не найден.")
+			cmd_fb = {"kind": "geo", "ok": cc_ok, "msg": "Торговый контракт расторгнут." if cc_ok else "Контракт не найден."}
 		"take_domestic_loan":
 			var dl_r: Dictionary = sim.call("cmd_take_domestic_loan", cid, int(cmd.get("amount_cents", 0)), int(cmd.get("term_days", 180)), bool(cmd.get("monetize_cb", false)))
-			geo_action_feedback.emit(bool(dl_r.get("ok", false)), str(dl_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(dl_r.get("ok", false)), "msg": str(dl_r.get("message", ""))}
 		"repay_loan":
 			var rl_r: Dictionary = sim.call("cmd_repay_loan_early", cid, int(cmd.get("loan_id", 0)), int(cmd.get("pay_cents", 0)))
-			geo_action_feedback.emit(bool(rl_r.get("ok", false)), str(rl_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(rl_r.get("ok", false)), "msg": str(rl_r.get("message", ""))}
 		"propose_external_loan":
 			var lid: int = int(sim.call("cmd_propose_external_loan", cid, cmd.get("loan", {})))
-			geo_action_feedback.emit(lid > 0, "Запрос внешнего кредита отправлен." if lid > 0 else "Не удалось сформировать заявку на кредит.")
+			cmd_fb = {"kind": "geo", "ok": lid > 0, "msg": "Запрос внешнего кредита отправлен." if lid > 0 else "Не удалось сформировать заявку на кредит."}
 		"counter_external_loan":
 			var cl_ok: bool = bool(sim.call("cmd_counter_external_loan", cid, int(cmd.get("loan_id", 0)), cmd.get("counter", {})))
-			geo_action_feedback.emit(cl_ok, "Контрпредложение по кредиту отправлено." if cl_ok else "Не удалось изменить условия кредита.")
+			cmd_fb = {"kind": "geo", "ok": cl_ok, "msg": "Контрпредложение по кредиту отправлено." if cl_ok else "Не удалось изменить условия кредита."}
 		"respond_external_loan":
 			var rel_r: Dictionary = sim.call("cmd_respond_external_loan", cid, int(cmd.get("loan_id", 0)), bool(cmd.get("accept", false)))
-			geo_action_feedback.emit(bool(rel_r.get("ok", false)), str(rel_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(rel_r.get("ok", false)), "msg": str(rel_r.get("message", ""))}
 		"restructure_loan":
 			var rst_r: Dictionary = sim.call("cmd_restructure_loan", cid, int(cmd.get("loan_id", 0)), int(cmd.get("extra_days", 180)), int(cmd.get("new_rate_bps", 600)), int(cmd.get("haircut_pct", 0)))
-			geo_action_feedback.emit(bool(rst_r.get("ok", false)), str(rst_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(rst_r.get("ok", false)), "msg": str(rst_r.get("message", ""))}
 		"default_loan":
 			var def_r: Dictionary = sim.call("cmd_default_loan", cid, int(cmd.get("loan_id", 0)))
-			geo_action_feedback.emit(bool(def_r.get("ok", false)), str(def_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(def_r.get("ok", false)), "msg": str(def_r.get("message", ""))}
 		"deposit_foreign_reserve":
 			var dep_r: Dictionary = sim.call("cmd_deposit_foreign_reserve", cid, int(cmd.get("custodian_id", 0)), bool(cmd.get("is_gold", false)), int(cmd.get("amount", 0)))
-			geo_action_feedback.emit(bool(dep_r.get("ok", false)), str(dep_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(dep_r.get("ok", false)), "msg": str(dep_r.get("message", ""))}
 		"withdraw_foreign_reserve":
 			var wd_r: Dictionary = sim.call("cmd_withdraw_foreign_reserve", cid, int(cmd.get("deposit_id", 0)), int(cmd.get("amount", 0)))
-			geo_action_feedback.emit(bool(wd_r.get("ok", false)), str(wd_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(wd_r.get("ok", false)), "msg": str(wd_r.get("message", ""))}
 		"switch_clearing":
 			var sw_ok: bool = bool(sim.call("cmd_switch_clearing_network", cid, int(cmd.get("network_id", 1))))
-			geo_action_feedback.emit(sw_ok, "Расчётная система переключена." if sw_ok else "Переключение недоступно.")
+			cmd_fb = {"kind": "geo", "ok": sw_ok, "msg": "Расчётная система переключена." if sw_ok else "Переключение недоступно."}
 		"create_fund":
 			var fid: int = int(sim.call("cmd_create_fund", cid, str(cmd.get("name", "Фонд")), int(cmd.get("kind", 0)),
 				int(cmd.get("strategy", 0)), int(cmd.get("custodian_hub_id", 0)), int(cmd.get("auto_bps", 500)), int(cmd.get("voting_mode", 0))))
-			geo_action_feedback.emit(fid > 0, "Фонд учреждён." if fid > 0 else "Не удалось создать фонд.")
+			cmd_fb = {"kind": "geo", "ok": fid > 0, "msg": "Фонд учреждён." if fid > 0 else "Не удалось создать фонд."}
 		"fund_transfer":
 			var ft_r: Dictionary = sim.call("cmd_fund_transfer", cid, int(cmd.get("fund_id", 0)), bool(cmd.get("is_deposit", true)), bool(cmd.get("is_gold", false)), int(cmd.get("amount", 0)))
-			geo_action_feedback.emit(bool(ft_r.get("ok", false)), str(ft_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(ft_r.get("ok", false)), "msg": str(ft_r.get("message", ""))}
 		"fund_propose_tranche":
 			var pid: int = int(sim.call("cmd_fund_propose_tranche", cid, int(cmd.get("fund_id", 0)), int(cmd.get("recipient_id", 0)), int(cmd.get("tranche_kind", 0)), int(cmd.get("amount_cents", 0))))
-			geo_action_feedback.emit(pid > 0, "Транш поставлен на голосование." if pid > 0 else "Не удалось вынести транш на голосование.")
+			cmd_fb = {"kind": "geo", "ok": pid > 0, "msg": "Транш поставлен на голосование." if pid > 0 else "Не удалось вынести транш на голосование."}
 		"fund_vote_tranche":
 			var fv_r: Dictionary = sim.call("cmd_fund_vote_tranche", cid, int(cmd.get("fund_id", 0)), int(cmd.get("prop_id", 0)), bool(cmd.get("vote_yes", true)))
-			geo_action_feedback.emit(bool(fv_r.get("ok", false)), str(fv_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(fv_r.get("ok", false)), "msg": str(fv_r.get("message", ""))}
 		"impose_sanctions":
 			var sn_r: Dictionary = sim.call("cmd_impose_sanctions", cid, int(cmd.get("target_id", 0)), int(cmd.get("flags", 0)), bool(cmd.get("is_counter", false)), bool(cmd.get("require_gold", false)))
-			geo_action_feedback.emit(bool(sn_r.get("ok", false)), str(sn_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(sn_r.get("ok", false)), "msg": str(sn_r.get("message", ""))}
 		"lift_sanctions":
 			var ls_ok: bool = bool(sim.call("cmd_lift_sanctions", cid, int(cmd.get("target_id", 0))))
-			geo_action_feedback.emit(ls_ok, "Санкции сняты." if ls_ok else "Активных санкций не найдено.")
+			cmd_fb = {"kind": "geo", "ok": ls_ok, "msg": "Санкции сняты." if ls_ok else "Активных санкций не найдено."}
 		"manage_frozen_asset":
 			var mf_r: Dictionary = sim.call("cmd_manage_frozen_asset", cid, int(cmd.get("frozen_id", 0)), int(cmd.get("op_action", 0)), int(cmd.get("beneficiary_cid", 0)), int(cmd.get("target_fund_id", 0)))
-			geo_action_feedback.emit(bool(mf_r.get("ok", false)), str(mf_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(mf_r.get("ok", false)), "msg": str(mf_r.get("message", ""))}
 		"substantive_diplomacy":
 			var sd_r: Dictionary = sim.call("cmd_substantive_diplomacy", cid, int(cmd.get("target_id", 0)), str(cmd.get("action_kind", "")), cmd.get("params", {}))
-			geo_action_feedback.emit(bool(sd_r.get("ok", false)), str(sd_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(sd_r.get("ok", false)), "msg": str(sd_r.get("message", ""))}
 		"create_aid_request":
 			var arid: int = int(sim.call("cmd_create_aid_request", cid, int(cmd.get("recipient_id", 0)), int(cmd.get("wanted_flags", 0)),
 				int(cmd.get("comm_id", 0)), int(cmd.get("comm_qty", 0)), int(cmd.get("money_cents", 0)), int(cmd.get("divisions", 0))))
-			geo_action_feedback.emit(arid > 0, "Запрос о помощи отправлен." if arid > 0 else "Запрос отклонён (кулдаун или неверные параметры).")
+			cmd_fb = {"kind": "geo", "ok": arid > 0, "msg": "Запрос о помощи отправлен." if arid > 0 else "Запрос отклонён (кулдаун или неверные параметры)."}
 		"respond_aid_request":
 			var ra_r: Dictionary = sim.call("cmd_respond_aid_request", cid, int(cmd.get("req_id", 0)), cmd.get("response", {}))
-			geo_action_feedback.emit(bool(ra_r.get("ok", false)), str(ra_r.get("message", "")))
+			cmd_fb = {"kind": "geo", "ok": bool(ra_r.get("ok", false)), "msg": str(ra_r.get("message", ""))}
 		"issue_ultimatum":
 			var ul_r: Dictionary = sim.call("cmd_issue_ultimatum", cid, int(cmd.get("target_id", 0)), cmd.get("demand", {}))
 			cmd_fb = {
@@ -2568,7 +2624,9 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 				for ri in range(rpeers.size()):
 					_net_peer_ch2_urgent[int(rpeers[ri])] = true
 			else:
-				_host_pump_reliable_sync(false, false, true)
+				var fb_kind := str(cmd_fb.get("kind", ""))
+				var is_geo_cmd := (fb_kind == "geo" or fb_kind == "transfer" or fb_kind == "un")
+				_host_pump_reliable_sync(false, false, true, is_geo_cmd)
 				net.call("flush_network")
 		if peer_id > 0 and cmd_seq > 0:
 			var ack_c := {"match_id": mp_match_id, "cmd_seq": cmd_seq, "sim_tick": int(sim.call("get_sim_tick"))}

@@ -7,9 +7,14 @@ extends PanelContainer
 ## - Dynamic tactical frontline analysis diagnostics.
 
 signal peace_requested(winner_id: int, loser_id: int)
+signal country_dossier_requested(cid: int)
+signal ally_help_requested(cid: int)
 
 var _selected_war_id: int = -1
 var _primary_enemy_id: int = 0
+var _last_refresh_msec: int = 0
+var _last_wars_sig: String = ""
+var _last_detail_sig: String = ""
 var _btn_peace_sign: Button
 var _wars_list_box: VBoxContainer
 var _title_lbl: Label
@@ -127,8 +132,7 @@ func _build_ui() -> void:
 	_empty_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_empty_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_empty_lbl.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_empty_lbl.add_theme_font_size_override("font_size", 13)
-	_empty_lbl.add_theme_color_override("font_color", Color(0.62, 0.74, 0.86))
+	DesignTokens.apply_ui(_empty_lbl, 13, "regular", DesignTokens.TEXT_SECONDARY)
 	_empty_lbl.visible = false
 	root.add_child(_empty_lbl)
 
@@ -313,6 +317,9 @@ func _build_ui() -> void:
 
 func open_dialog(focus_cid_a: int = 0, focus_cid_b: int = 0) -> void:
 	visible = true
+	_last_wars_sig = ""
+	_last_detail_sig = ""
+	_last_refresh_msec = 0
 	if focus_cid_a > 0 and GameBridge.sim != null:
 		var wars: Array = GameBridge.sim.call("get_wars_analyzer_data")
 		for w in wars:
@@ -327,12 +334,17 @@ func open_dialog(focus_cid_a: int = 0, focus_cid_b: int = 0) -> void:
 			if has_a and has_b:
 				_selected_war_id = int(w.get("id", -1))
 				break
-	refresh()
+	refresh(true)
 
 
 func _on_state_tick() -> void:
-	if visible:
-		refresh()
+	if not visible:
+		return
+	var now := Time.get_ticks_msec()
+	if now - _last_refresh_msec < 350:
+		return
+	_last_refresh_msec = now
+	refresh(false)
 
 
 func _clear_box(box: Control) -> void:
@@ -349,9 +361,7 @@ func _add_balance_row(label: String, atk_val: float, def_val: float, atk_txt: St
 	la.text = atk_txt
 	la.custom_minimum_size = Vector2(96, 0)
 	la.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	la.add_theme_font_override("font", IconLibrary.get_mono_font(true))
-	la.add_theme_font_size_override("font_size", 11)
-	la.add_theme_color_override("font_color", Color(0.98, 0.56, 0.52))
+	DesignTokens.apply_mono(la, 11, true, DesignTokens.ACCENT_RED)
 	hb.add_child(la)
 
 	var mid := VBoxContainer.new()
@@ -360,8 +370,7 @@ func _add_balance_row(label: String, atk_val: float, def_val: float, atk_txt: St
 	var cl := Label.new()
 	cl.text = label
 	cl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	cl.add_theme_font_size_override("font_size", 10)
-	cl.add_theme_color_override("font_color", Color(0.76, 0.84, 0.94))
+	DesignTokens.apply_ui(cl, 10, "medium", DesignTokens.TEXT_SECONDARY)
 	mid.add_child(cl)
 
 	var pb := ProgressBar.new()
@@ -387,9 +396,11 @@ func _add_balance_row(label: String, atk_val: float, def_val: float, atk_txt: St
 
 func _populate_side_box(box: VBoxContainer, members: Array) -> void:
 	_clear_box(box)
+	var help_badge := KeybindManager.get_bracket_badge("ui_transfer_aid")
 	for p in members:
+		var cid := int(p.get("country_id", 0))
 		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 6)
+		row.add_theme_constant_override("separation", 5)
 
 		var fl := TextureRect.new()
 		fl.texture = FlagGenerator.get_flag_texture(
@@ -407,25 +418,51 @@ func _populate_side_box(box: VBoxContainer, members: Array) -> void:
 		nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		nm.clip_text = true
 		nm.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		nm.add_theme_font_size_override("font_size", 11)
-		nm.add_theme_color_override("font_color", Color(0.94, 0.97, 1.0))
+		DesignTokens.apply_ui(nm, 11, "medium", DesignTokens.TEXT_PRIMARY)
 		row.add_child(nm)
 
 		var tag_pc := PanelContainer.new()
 		var reason := str(p.get("join_reason", ""))
-		var tc := Color(0.86, 0.34, 0.30, 0.90) if reason.contains("Инициатор") else (Color(0.24, 0.56, 0.92, 0.90) if reason.contains("НАТО") else Color(0.28, 0.72, 0.46, 0.90))
-		tag_pc.add_theme_stylebox_override("panel", _make_style(Color(tc.r * 0.22, tc.g * 0.22, tc.b * 0.22, 0.95), tc, 5, 6.0, 2.0))
+		var tc := DesignTokens.ACCENT_RED if reason.contains("Инициатор") else (DesignTokens.ACCENT_BLUE if reason.contains("НАТО") else DesignTokens.ACCENT_GREEN)
+		var tbg := DesignTokens.BG_RED_DIM if reason.contains("Инициатор") else (DesignTokens.BG_BLUE_DIM if reason.contains("НАТО") else DesignTokens.BG_GREEN_DIM)
+		tag_pc.add_theme_stylebox_override("panel", _make_style(tbg, tc, 1, 6.0, 2.0))
 		var tl := Label.new()
 		tl.text = reason
-		tl.add_theme_font_size_override("font_size", 9)
-		tl.add_theme_color_override("font_color", tc.lightened(0.45))
+		DesignTokens.apply_ui(tl, 9, "semibold", tc)
 		tag_pc.add_child(tl)
 		row.add_child(tag_pc)
+
+		if cid > 0 and cid != GameBridge.player_country_id:
+			var cap_cid := cid
+			var is_ally_side := GameBridge.sim != null and bool(GameBridge.sim.call("is_country_ally_with_player", cid))
+			if is_ally_side:
+				var hb_btn := Button.new()
+				hb_btn.text = "Помочь %s" % help_badge if help_badge != "" else "Помочь"
+				hb_btn.custom_minimum_size = Vector2(0, 22)
+				DesignTokens.style_button(hb_btn, "amber", 6, 1)
+				DesignTokens.apply_ui(hb_btn, 9, "semibold", DesignTokens.TEXT_BRIGHT)
+				hb_btn.pressed.connect(func():
+					visible = false
+					ally_help_requested.emit(cap_cid)
+					AudioSynth.play_click()
+				)
+				row.add_child(hb_btn)
+			var dos_btn := Button.new()
+			dos_btn.text = "Досье"
+			dos_btn.custom_minimum_size = Vector2(0, 22)
+			DesignTokens.style_button(dos_btn, "recessed", 6, 1)
+			DesignTokens.apply_ui(dos_btn, 9, "medium", DesignTokens.TEXT_SECONDARY)
+			dos_btn.pressed.connect(func():
+				visible = false
+				country_dossier_requested.emit(cap_cid)
+				AudioSynth.play_click()
+			)
+			row.add_child(dos_btn)
 
 		box.add_child(row)
 
 
-func refresh() -> void:
+func refresh(force: bool = false) -> void:
 	if GameBridge.sim == null or not GameBridge.sim.call("is_initialized"):
 		return
 	var wars: Array = GameBridge.sim.call("get_wars_analyzer_data")
@@ -434,6 +471,11 @@ func refresh() -> void:
 		_content_split.visible = false
 		_title_lbl.text = ""
 		_meta_lbl.text = ""
+		_btn_peace_sign.visible = false
+		_primary_enemy_id = 0
+		_selected_war_id = -1
+		_last_wars_sig = "empty"
+		_last_detail_sig = "empty"
 		return
 
 	_empty_lbl.visible = false
@@ -449,26 +491,52 @@ func refresh() -> void:
 	if not found_sel:
 		_selected_war_id = int(cur_war.get("id", -1))
 
-	_clear_box(_wars_list_box)
+	var wlist_parts: PackedStringArray = PackedStringArray([str(_selected_war_id)])
 	for w in wars:
-		var wid := int(w.get("id", -1))
-		var wb := Button.new()
-		wb.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		wb.clip_text = true
-		wb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		wb.custom_minimum_size = Vector2(0, 32)
-		wb.add_theme_font_size_override("font_size", 11)
-		var is_pl := bool(w.get("player_involved", false))
-		wb.text = ("[Ваша] " if is_pl else "") + str(w.get("name", ""))
-		var active_b := (wid == _selected_war_id)
-		DesignTokens.style_button(wb, "danger" if active_b else "recessed", 8, 4)
-		var cap_wid := wid
-		wb.pressed.connect(func():
-			_selected_war_id = cap_wid
-			refresh()
-			AudioSynth.play_click()
-		)
-		_wars_list_box.add_child(wb)
+		wlist_parts.append("%d:%s:%d" % [int(w.get("id", -1)), str(w.get("name", "")), 1 if bool(w.get("player_involved", false)) else 0])
+	var wlist_sig := "|".join(wlist_parts)
+	if force or wlist_sig != _last_wars_sig:
+		_last_wars_sig = wlist_sig
+		_clear_box(_wars_list_box)
+		for w in wars:
+			var wid := int(w.get("id", -1))
+			var wb := Button.new()
+			wb.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			wb.clip_text = true
+			wb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			wb.custom_minimum_size = Vector2(0, 32)
+			wb.add_theme_font_size_override("font_size", 11)
+			var is_pl := bool(w.get("player_involved", false))
+			wb.text = ("[Ваша] " if is_pl else "") + str(w.get("name", ""))
+			var active_b := (wid == _selected_war_id)
+			DesignTokens.style_button(wb, "danger" if active_b else "recessed", 8, 4)
+			var cap_wid := wid
+			wb.pressed.connect(func():
+				_selected_war_id = cap_wid
+				refresh(true)
+				AudioSynth.play_click()
+			)
+			_wars_list_box.add_child(wb)
+
+	var at: Dictionary = cur_war.get("atk_totals", {})
+	var dt: Dictionary = cur_war.get("def_totals", {})
+	var caps: Array = cur_war.get("captured_cities", [])
+	var diags: Array = cur_war.get("front_analysis", [])
+	var detail_sig := "%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d" % [
+		_selected_war_id,
+		int(cur_war.get("duration_days", 0)),
+		(cur_war.get("attackers", []) as Array).size(),
+		(cur_war.get("defenders", []) as Array).size(),
+		int(at.get("divisions", 0)), int(dt.get("divisions", 0)),
+		int(at.get("tanks", 0)), int(dt.get("tanks", 0)),
+		int(at.get("manpower_lost", 0)), int(dt.get("manpower_lost", 0)),
+		int(at.get("capitulation_pct", 0.0)), int(dt.get("capitulation_pct", 0.0)),
+		caps.size(), diags.size(),
+		1 if bool(cur_war.get("can_sign_peace", false)) else 0
+	]
+	if not force and detail_sig == _last_detail_sig:
+		return
+	_last_detail_sig = detail_sig
 
 	_title_lbl.text = str(cur_war.get("name", ""))
 	_meta_lbl.text = "Цель: %s | Начало: %s (%d дн.)" % [
@@ -477,9 +545,6 @@ func refresh() -> void:
 
 	_populate_side_box(_atk_box, cur_war.get("attackers", []))
 	_populate_side_box(_def_box, cur_war.get("defenders", []))
-
-	var at: Dictionary = cur_war.get("atk_totals", {})
-	var dt: Dictionary = cur_war.get("def_totals", {})
 
 	_clear_box(_balance_box)
 	_add_balance_row("Активные дивизии", float(at.get("divisions", 0)), float(dt.get("divisions", 0)),
@@ -495,9 +560,7 @@ func refresh() -> void:
 
 	_clear_box(_casualties_box)
 	var cl1 := Label.new()
-	cl1.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-	cl1.add_theme_font_size_override("font_size", 11)
-	cl1.add_theme_color_override("font_color", Color(0.92, 0.94, 0.98))
+	DesignTokens.apply_mono(cl1, 11, false, DesignTokens.TEXT_PRIMARY)
 	cl1.text = "Потери личного состава:   Агрессоры %s чел.  |  Обороняющиеся %s чел." % [
 		IconLibrary.format_int(int(at.get("manpower_lost", 0))),
 		IconLibrary.format_int(int(dt.get("manpower_lost", 0)))
@@ -505,9 +568,7 @@ func refresh() -> void:
 	_casualties_box.add_child(cl1)
 
 	var cl2 := Label.new()
-	cl2.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-	cl2.add_theme_font_size_override("font_size", 11)
-	cl2.add_theme_color_override("font_color", Color(0.78, 0.86, 0.95))
+	DesignTokens.apply_mono(cl2, 11, false, DesignTokens.TEXT_SECONDARY)
 	cl2.text = "Потери техники / дивизий: Агрессоры %d ед. (%d див.)  |  Обороняющиеся %d ед. (%d див.)" % [
 		int(at.get("equipment_lost", 0)), int(at.get("divisions_lost", 0)),
 		int(dt.get("equipment_lost", 0)), int(dt.get("divisions_lost", 0))
@@ -521,7 +582,6 @@ func refresh() -> void:
 	_cap_def_lbl.text = "Капитуляция обороняющихся: %d%% (потеряно терр.: %.1f%%)" % [int(def_cap), float(dt.get("territory_lost_pct", 0.0))]
 	_cap_def_bar.value = def_cap
 
-	var caps: Array = cur_war.get("captured_cities", [])
 	if caps.is_empty():
 		_cities_lbl.text = "Захваченные ключевые города: пока нет"
 	else:
@@ -541,7 +601,6 @@ func refresh() -> void:
 		_btn_peace_sign.tooltip_text = "Доступно при перевесе >= 70%% или готовности врага к миру (сейчас: %d%%)" % int(cur_war.get("primary_enemy_cap_pct", 0))
 
 	_clear_box(_diag_box)
-	var diags: Array = cur_war.get("front_analysis", [])
 	for dg in diags:
 		var kind := str(dg.get("kind", "warn"))
 		var col := DesignTokens.ACCENT_GREEN if kind == "good" else (DesignTokens.ACCENT_RED if kind == "bad" else DesignTokens.ACCENT_AMBER)

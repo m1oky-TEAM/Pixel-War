@@ -18,6 +18,9 @@ var _deploy_sel_btn: Button
 var _deploy_all_btn: Button
 var _deploy_front_btn: Button
 var _upgrade_btn: Button
+var _feedback_lbl: Label
+var _last_base_sig: String = ""
+var _top_clearance: float = 48.0
 
 
 func _ready() -> void:
@@ -42,20 +45,19 @@ func _fit_to_viewport() -> void:
 	if vp.x < 100.0 or vp.y < 100.0:
 		vp = Vector2(1600, 900)
 	var w := minf(460.0, vp.x - 66.0)
+	var top_y := maxf(48.0, _top_clearance)
 	offset_right = -10.0
 	offset_left = -10.0 - w
-	offset_top = 48.0
-	offset_bottom = minf(548.0, vp.y - 48.0)
+	offset_top = top_y
+	offset_bottom = minf(top_y + 500.0, vp.y - 48.0)
 
 
-func _make_style(bg: Color, border: Color, radius: int = 1, px: float = 10.0, py: float = 7.0) -> StyleBoxFlat:
-	return DesignTokens.make_flat(bg, border, clampi(radius, 0, 2), 1, int(round(px)), int(round(py)))
-
-
-func _style_btn(b: Button, bg: Color, hov: Color, brd: Color) -> void:
-	b.add_theme_stylebox_override("normal", _make_style(bg, brd, 1, 8.0, 4.0))
-	b.add_theme_stylebox_override("hover", _make_style(hov, brd.lightened(0.18), 1, 8.0, 4.0))
-	b.add_theme_stylebox_override("pressed", _make_style(bg.darkened(0.15), DesignTokens.ACCENT_AMBER, 1, 8.0, 4.0))
+func set_top_clearance(y_px: float) -> void:
+	var clamped := maxf(48.0, y_px)
+	if absf(clamped - _top_clearance) < 1.0:
+		return
+	_top_clearance = clamped
+	_fit_to_viewport()
 
 
 func _build_ui() -> void:
@@ -163,12 +165,33 @@ func _build_ui() -> void:
 	_upgrade_btn.pressed.connect(_on_upgrade_pressed)
 	r2.add_child(_upgrade_btn)
 
+	_feedback_lbl = Label.new()
+	_feedback_lbl.visible = false
+	_feedback_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	_feedback_lbl.custom_minimum_size = Vector2(10, 0)
+	DesignTokens.apply_mono(_feedback_lbl, 10, false, DesignTokens.ACCENT_AMBER)
+	root.add_child(_feedback_lbl)
+
+
+func _show_feedback(msg: String, is_err: bool = true) -> void:
+	if _feedback_lbl == null:
+		return
+	_feedback_lbl.visible = not msg.is_empty()
+	_feedback_lbl.text = msg
+	_feedback_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED if is_err else DesignTokens.ACCENT_GREEN)
+	if not msg.is_empty():
+		GameBridge.notification_received.emit("info_toast", msg)
+
 
 func open_for_base(base_id: int) -> void:
 	_base_id = base_id
 	_selected_garrison_ids.clear()
+	_last_base_sig = ""
+	if _feedback_lbl != null:
+		_feedback_lbl.visible = false
 	visible = true
-	refresh()
+	_fit_to_viewport()
+	refresh(true)
 
 
 func _chosen_ids_array() -> Array[int]:
@@ -184,20 +207,40 @@ func _on_deploy_selected() -> void:
 		return
 	var ids := _chosen_ids_array()
 	if ids.is_empty():
+		_show_feedback("Выберите хотя бы одну дивизию в списке гарнизона.", true)
+		AudioSynth.play_diplo_reject()
+		return
+	var info: Dictionary = GameBridge.sim.call("get_military_base_info", _base_id) if GameBridge.sim != null else {}
+	if int(info.get("build_days_left", 0)) > 0:
+		_show_feedback("База ещё строится (осталось %d дн.)." % int(info.get("build_days_left", 0)), true)
+		AudioSynth.play_diplo_reject()
 		return
 	GameBridge.submit_command({"action": "deploy_from_base", "base_id": _base_id, "unit_ids": ids, "tx": -1.0, "ty": -1.0})
 	_selected_garrison_ids.clear()
+	_last_base_sig = ""
+	_show_feedback("Выведено дивизий из гарнизона: %d" % ids.size(), false)
 	AudioSynth.play_confirm()
-	refresh()
+	refresh(true)
 
 
 func _on_deploy_all() -> void:
 	if _base_id <= 0:
 		return
+	var info: Dictionary = GameBridge.sim.call("get_military_base_info", _base_id) if GameBridge.sim != null else {}
+	if int(info.get("build_days_left", 0)) > 0:
+		_show_feedback("База ещё строится (осталось %d дн.)." % int(info.get("build_days_left", 0)), true)
+		AudioSynth.play_diplo_reject()
+		return
+	if int(info.get("garrison_count", 0)) <= 0:
+		_show_feedback("В гарнизоне базы нет войск для развёртывания.", true)
+		AudioSynth.play_diplo_reject()
+		return
 	GameBridge.submit_command({"action": "deploy_from_base", "base_id": _base_id, "unit_ids": [], "tx": -1.0, "ty": -1.0})
 	_selected_garrison_ids.clear()
+	_last_base_sig = ""
+	_show_feedback("Весь гарнизон выведен на карту.", false)
 	AudioSynth.play_confirm()
-	refresh()
+	refresh(true)
 
 
 func _on_deploy_to_point() -> void:
@@ -210,14 +253,37 @@ func _on_deploy_to_point() -> void:
 
 
 func _on_upgrade_pressed() -> void:
-	if _base_id <= 0:
+	if _base_id <= 0 or GameBridge.sim == null:
+		return
+	var info: Dictionary = GameBridge.sim.call("get_military_base_info", _base_id)
+	var lvl := int(info.get("level", 1))
+	if lvl >= 5:
+		_show_feedback("Достигнут максимальный уровень базы (5).", true)
+		AudioSynth.play_diplo_reject()
+		return
+	if int(info.get("build_days_left", 0)) > 0:
+		_show_feedback("Нельзя улучшить базу во время строительства (осталось %d дн.)." % int(info.get("build_days_left", 0)), true)
+		AudioSynth.play_diplo_reject()
+		return
+	var hud_s: Dictionary = GameBridge.sim.call("get_hud_fast_snapshot", GameBridge.player_country_id)
+	var need_t := float(info.get("upgrade_cost_treasury", 280))
+	var need_s := float(info.get("upgrade_cost_steel", 30))
+	if float(hud_s.get("treasury", 0.0)) < need_t:
+		_show_feedback("Недостаточно казны для улучшения (нужно %.0f)." % need_t, true)
+		AudioSynth.play_diplo_reject()
+		return
+	if float(hud_s.get("steel", 0.0)) < need_s:
+		_show_feedback("Недостаточно стали для улучшения (нужно %.0f)." % need_s, true)
+		AudioSynth.play_diplo_reject()
 		return
 	GameBridge.submit_command({"action": "upgrade_base", "base_id": _base_id})
+	_last_base_sig = ""
+	_show_feedback("Запущено улучшение базы до Ур.%d." % (lvl + 1), false)
 	AudioSynth.play_confirm()
-	refresh()
+	refresh(true)
 
 
-func refresh() -> void:
+func refresh(force: bool = false) -> void:
 	if _base_id <= 0 or GameBridge.sim == null or not GameBridge.sim.call("is_initialized"):
 		return
 	var info: Dictionary = GameBridge.sim.call("get_military_base_info", _base_id)
@@ -230,6 +296,25 @@ func refresh() -> void:
 	var lvl := int(info.get("level", 1))
 	var gar_cnt := int(info.get("garrison_count", 0))
 	var cap := int(info.get("capacity", 15))
+	var gar: Array = info.get("garrison_units", [])
+
+	var sig_parts: PackedStringArray = PackedStringArray([
+		str(_base_id), str(lvl), str(b_left), str(gar_cnt), str(cap),
+		str(int(info.get("fort_level", 1))), str(int(info.get("aa_level", 1))),
+		str(int(info.get("supply_stock", 100))), str(is_mine)
+	])
+	for u in gar:
+		var uid := int(u.get("id", 0))
+		sig_parts.append("%d:%d:%d:%d" % [
+			uid,
+			int(round(float(u.get("hp", 100.0)))),
+			int(round(float(u.get("org", 100.0)))),
+			1 if bool(_selected_garrison_ids.get(uid, false)) else 0
+		])
+	var new_sig := "|".join(sig_parts)
+	if not force and new_sig == _last_base_sig:
+		return
+	_last_base_sig = new_sig
 
 	var built_by := str(info.get("built_by", ""))
 	var by_tag := (" | Построил: %s" % built_by) if built_by != "" else ""
@@ -248,13 +333,12 @@ func refresh() -> void:
 		_list_box.remove_child(ch)
 		ch.queue_free()
 
-	var gar: Array = info.get("garrison_units", [])
 	if gar.is_empty():
 		var el := Label.new()
 		el.text = "В гарнизоне пока нет войск. Выделите дивизии на карте и нажмите ПКМ по базе или кнопку «На базу»."
 		el.autowrap_mode = TextServer.AUTOWRAP_WORD
-		el.add_theme_font_size_override("font_size", 11)
-		el.add_theme_color_override("font_color", Color(0.58, 0.70, 0.84))
+		el.custom_minimum_size = Vector2(10, 0)
+		DesignTokens.apply_ui(el, 11, "regular", DesignTokens.TEXT_SECONDARY)
 		_list_box.add_child(el)
 	else:
 		for u in gar:
@@ -271,7 +355,7 @@ func refresh() -> void:
 			var cap_uid := uid
 			btn.pressed.connect(func():
 				_selected_garrison_ids[cap_uid] = not bool(_selected_garrison_ids.get(cap_uid, false))
-				refresh()
+				refresh(true)
 				AudioSynth.play_click()
 			)
 
@@ -297,16 +381,13 @@ func refresh() -> void:
 			ul.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			ul.clip_text = true
 			ul.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-			ul.add_theme_font_size_override("font_size", 11)
-			ul.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0))
+			DesignTokens.apply_ui(ul, 11, "medium", DesignTokens.TEXT_PRIMARY)
 			ul.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			rh.add_child(ul)
 
 			var st := Label.new()
 			st.text = "HP %d%% | Орг %d%%" % [hp_pct, org_pct]
-			st.add_theme_font_override("font", IconLibrary.get_mono_font(false))
-			st.add_theme_font_size_override("font_size", 10)
-			st.add_theme_color_override("font_color", Color(0.38, 0.92, 0.58) if hp_pct >= 65 else Color(0.98, 0.76, 0.30))
+			DesignTokens.apply_mono(st, 10, false, DesignTokens.ACCENT_GREEN if hp_pct >= 65 else DesignTokens.ACCENT_AMBER)
 			st.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			rh.add_child(st)
 

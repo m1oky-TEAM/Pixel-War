@@ -345,11 +345,19 @@ void PixelWarSim::_bind_methods() {
                          &PixelWarSim::get_unit_production_queue);
     ClassDB::bind_method(D_METHOD("cmd_start_research", "country_id", "tech_id"), &PixelWarSim::cmd_start_research);
     ClassDB::bind_method(D_METHOD("cmd_start_research_by", "country_id", "tech_id", "by_nick"), &PixelWarSim::cmd_start_research_by);
+    ClassDB::bind_method(D_METHOD("cmd_queue_research", "country_id", "tech_id", "by_nick"), &PixelWarSim::cmd_queue_research, DEFVAL(String("")));
+    ClassDB::bind_method(D_METHOD("cmd_dequeue_research", "country_id", "tech_id"), &PixelWarSim::cmd_dequeue_research);
     ClassDB::bind_method(D_METHOD("cmd_cancel_research", "country_id"), &PixelWarSim::cmd_cancel_research);
     ClassDB::bind_method(D_METHOD("cmd_train_unit", "country_id", "unit_type", "region_id", "variant_name"),
                          &PixelWarSim::cmd_train_unit);
     ClassDB::bind_method(D_METHOD("cmd_train_unit_ex", "country_id", "unit_type", "region_id", "variant_name"),
                          &PixelWarSim::cmd_train_unit_ex);
+    ClassDB::bind_method(D_METHOD("cmd_train_unit_batch", "country_id", "unit_type", "region_id", "variant_name", "count"),
+                         &PixelWarSim::cmd_train_unit_batch);
+    ClassDB::bind_method(D_METHOD("find_nearest_transport_for_units", "country_id", "unit_ids"),
+                         &PixelWarSim::find_nearest_transport_for_units);
+    ClassDB::bind_method(D_METHOD("find_nearby_land_units_for_ship", "country_id", "ship_id", "max_count"),
+                         &PixelWarSim::find_nearby_land_units_for_ship, DEFVAL(5));
     ClassDB::bind_method(D_METHOD("get_last_train_error"), &PixelWarSim::get_last_train_error);
     ClassDB::bind_method(D_METHOD("cmd_submit_lasso_order", "country_id", "polygon", "arrow_mode"),
                          &PixelWarSim::cmd_submit_lasso_order);
@@ -514,6 +522,7 @@ void PixelWarSim::_bind_methods() {
 
     // Geo-economy, Periodic Table (118 + alloys), Trade, Loans, Funds, Sanctions, RelationAnalyzer, AidRequest
     ClassDB::bind_method(D_METHOD("get_periodic_table_catalog"), &PixelWarSim::get_periodic_table_catalog);
+    ClassDB::bind_method(D_METHOD("get_resource_strip_snapshot", "country_id"), &PixelWarSim::get_resource_strip_snapshot);
     ClassDB::bind_method(D_METHOD("get_country_economy_snapshot", "country_id"), &PixelWarSim::get_country_economy_snapshot);
     ClassDB::bind_method(D_METHOD("get_world_market_snapshot", "viewer_cid"), &PixelWarSim::get_world_market_snapshot);
     ClassDB::bind_method(D_METHOD("get_trade_offers_and_contracts", "country_id"), &PixelWarSim::get_trade_offers_and_contracts);
@@ -600,6 +609,14 @@ void PixelWarSim::_bind_methods() {
                          &PixelWarSim::cmd_respond_ultimatum);
     ClassDB::bind_method(D_METHOD("get_ultimatums_snapshot", "country_id"),
                          &PixelWarSim::get_ultimatums_snapshot);
+    ClassDB::bind_method(D_METHOD("preview_transfer_offer", "sender_id", "offer_dict"),
+                         &PixelWarSim::preview_transfer_offer);
+    ClassDB::bind_method(D_METHOD("cmd_send_transfer_offer", "sender_id", "offer_dict"),
+                         &PixelWarSim::cmd_send_transfer_offer);
+    ClassDB::bind_method(D_METHOD("cmd_respond_transfer_offer", "responder_id", "offer_id", "accept", "override_qty", "override_money_cents"),
+                         &PixelWarSim::cmd_respond_transfer_offer, DEFVAL(-1), DEFVAL(-1));
+    ClassDB::bind_method(D_METHOD("get_transfer_offers_snapshot", "country_id"),
+                         &PixelWarSim::get_transfer_offers_snapshot);
 
     ClassDB::bind_method(D_METHOD("set_show_trade_routes_layer", "enabled"), &PixelWarSim::set_show_trade_routes_layer);
     ClassDB::bind_method(D_METHOD("get_show_trade_routes_layer"), &PixelWarSim::get_show_trade_routes_layer);
@@ -3712,6 +3729,20 @@ Array PixelWarSim::get_construction_queue(int32_t country_id) const {
     return arr;
 }
 
+double PixelWarSim::compute_country_research_speed(const CountryData &c) const {
+    double speed = 1.6 + get_tech_bonus(c, "research_speed");
+    if (c.government == "technocracy") speed *= 1.32;
+    if (c.government == "democracy") speed *= 1.12;
+    if (c.alliance_id > 0 && alliances.count(c.alliance_id) && alliances.at(c.alliance_id).members.size() > 1) {
+        speed *= 1.15;
+    }
+    if (const CountryEcoProfile *ep = get_eco_ptr(c.id)) {
+        speed *= (0.85 + static_cast<double>(ep->infra_rd_budget_pct) * 0.012);
+    }
+    speed *= (c.is_ai ? get_difficulty_ai_mult() : get_difficulty_player_mult());
+    return std::max(0.25, speed);
+}
+
 bool PixelWarSim::cmd_start_research(int32_t country_id, const String &tech_id) {
     return cmd_start_research_by(country_id, tech_id, String(""));
 }
@@ -3728,6 +3759,8 @@ bool PixelWarSim::cmd_start_research_by(int32_t country_id, const String &tech_i
     for (const auto &pre : td.prereqs) {
         if (!has_tech(c, pre)) return false;
     }
+    // Remove from queue if already queued
+    c.research_queue.erase(std::remove(c.research_queue.begin(), c.research_queue.end(), tid), c.research_queue.end());
     if (c.active_research_id != tid) {
         c.active_research_id = tid;
         c.active_research_by = by_nick.utf8().get_data();
@@ -3736,12 +3769,96 @@ bool PixelWarSim::cmd_start_research_by(int32_t country_id, const String &tech_i
     return true;
 }
 
+bool PixelWarSim::cmd_queue_research(int32_t country_id, const String &tech_id, const String &by_nick) {
+    auto cit = countries.find(country_id);
+    if (cit == countries.end()) return false;
+    std::string tid = tech_id.utf8().get_data();
+    auto tit = tech_index.find(tid);
+    if (tit == tech_index.end()) return false;
+    CountryData &c = cit->second;
+    if (has_tech(c, tid) || c.active_research_id == tid) return false;
+    if (std::find(c.research_queue.begin(), c.research_queue.end(), tid) != c.research_queue.end()) return false;
+
+    const TechDef &td = tech_catalog[tit->second];
+    bool all_done = true;
+    for (const auto &pre : td.prereqs) {
+        bool in_done = has_tech(c, pre);
+        if (!in_done) {
+            all_done = false;
+            bool in_active = (c.active_research_id == pre);
+            bool in_q = (std::find(c.research_queue.begin(), c.research_queue.end(), pre) != c.research_queue.end());
+            if (!in_active && !in_q) return false;
+        }
+    }
+    if (c.active_research_id.empty() && all_done) {
+        c.active_research_id = tid;
+        c.active_research_by = by_nick.utf8().get_data();
+        c.research_progress = 0.0;
+        return true;
+    }
+    if (c.research_queue.size() >= 4) return false;
+    c.research_queue.push_back(tid);
+    return true;
+}
+
+bool PixelWarSim::cmd_dequeue_research(int32_t country_id, const String &tech_id) {
+    auto cit = countries.find(country_id);
+    if (cit == countries.end()) return false;
+    CountryData &c = cit->second;
+    std::string tid = tech_id.utf8().get_data();
+    if (tid.empty() || c.active_research_id == tid) {
+        return cmd_cancel_research(country_id);
+    }
+    auto it = std::find(c.research_queue.begin(), c.research_queue.end(), tid);
+    if (it == c.research_queue.end()) return false;
+    c.research_queue.erase(it);
+    // Prune any queued tech whose prerequisite was removed from active+queue
+    bool pruned = true;
+    while (pruned) {
+        pruned = false;
+        for (size_t i = 0; i < c.research_queue.size(); ++i) {
+            auto tit = tech_index.find(c.research_queue[i]);
+            if (tit == tech_index.end()) { c.research_queue.erase(c.research_queue.begin() + static_cast<ptrdiff_t>(i)); pruned = true; break; }
+            bool ok = true;
+            for (const auto &pre : tech_catalog[tit->second].prereqs) {
+                if (has_tech(c, pre) || c.active_research_id == pre) continue;
+                bool earlier = false;
+                for (size_t j = 0; j < i; ++j) {
+                    if (c.research_queue[j] == pre) { earlier = true; break; }
+                }
+                if (!earlier) { ok = false; break; }
+            }
+            if (!ok) {
+                c.research_queue.erase(c.research_queue.begin() + static_cast<ptrdiff_t>(i));
+                pruned = true;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
 bool PixelWarSim::cmd_cancel_research(int32_t country_id) {
     auto cit = countries.find(country_id);
     if (cit == countries.end()) return false;
-    cit->second.active_research_id.clear();
-    cit->second.active_research_by.clear();
-    cit->second.research_progress = 0.0;
+    CountryData &c = cit->second;
+    c.active_research_id.clear();
+    c.active_research_by.clear();
+    c.research_progress = 0.0;
+    // Promote first eligible queued research automatically if available
+    for (auto it = c.research_queue.begin(); it != c.research_queue.end(); ++it) {
+        auto tit = tech_index.find(*it);
+        if (tit == tech_index.end() || has_tech(c, *it)) continue;
+        bool ok = true;
+        for (const auto &pre : tech_catalog[tit->second].prereqs) {
+            if (!has_tech(c, pre)) { ok = false; break; }
+        }
+        if (ok) {
+            c.active_research_id = *it;
+            c.research_queue.erase(it);
+            break;
+        }
+    }
     return true;
 }
 
@@ -4325,6 +4442,17 @@ void PixelWarSim::step_spawn_release_queue() {
                     }
                 }
             }
+            if (!spawned_ok) {
+                // Refund full unit cost if city/base was lost or completely blocked (zero silent loss!)
+                ledger_add_money(it->country_id, std::max<int64_t>(0, double_to_cents(def.cost_treasury)));
+                if (def.cost_steel > 0.0) ledger_add_commodity(it->country_id, static_cast<uint16_t>(CommodityId::STEEL), double_to_qty(def.cost_steel));
+                if (def.cost_oil > 0.0) ledger_add_commodity(it->country_id, static_cast<uint16_t>(CommodityId::FUEL), double_to_qty(def.cost_oil));
+                cit->second.manpower += def.cost_manpower;
+                if (is_human_controlled(it->country_id)) {
+                    push_event("military", "Развёртывание «" + def.name + "» отменено (нет свободного города/порта) — ресурсы возвращены.",
+                               cit->second.cap_x, cit->second.cap_y, it->country_id);
+                }
+            }
         }
 
         released_this_tick.insert(src);
@@ -4468,6 +4596,16 @@ void PixelWarSim::step_unit_production_queue() {
                         : ("Сформировано соединение: " + mname + " (г. " + spawn_r->city_name + ")");
                     push_event("military", msg, spawn_r->cx, spawn_r->cy, cit->second.id);
                 }
+            } else {
+                // Refund resources cleanly if no valid owned region/port remains when assembly finishes
+                ledger_add_money(it->country_id, std::max<int64_t>(0, double_to_cents(def.cost_treasury)));
+                if (def.cost_steel > 0.0) ledger_add_commodity(it->country_id, static_cast<uint16_t>(CommodityId::STEEL), double_to_qty(def.cost_steel));
+                if (def.cost_oil > 0.0) ledger_add_commodity(it->country_id, static_cast<uint16_t>(CommodityId::FUEL), double_to_qty(def.cost_oil));
+                cit->second.manpower += def.cost_manpower;
+                if (is_human_controlled(cit->second.id)) {
+                    push_event("military", "Сборка «" + def.name + "» отменена (нет доступного города/порта) — средства возвращены.",
+                               cit->second.cap_x, cit->second.cap_y, cit->second.id);
+                }
             }
             it = unit_production_queue.erase(it);
         } else {
@@ -4504,6 +4642,95 @@ Array PixelWarSim::get_unit_production_queue(int32_t country_id) const {
         arr.append(d);
     }
     return arr;
+}
+
+Dictionary PixelWarSim::cmd_train_unit_batch(int32_t country_id, const String &unit_type,
+                                             int32_t region_id, const String &variant_name, int32_t count) {
+    int32_t req = std::clamp(count, 1, 20);
+    int32_t done = 0;
+    Dictionary last_ok;
+    Dictionary last_err;
+    for (int32_t i = 0; i < req; ++i) {
+        Dictionary r = cmd_train_unit_ex(country_id, unit_type, region_id, variant_name);
+        if (static_cast<bool>(r.get("ok", false))) {
+            done++;
+            last_ok = r;
+        } else {
+            last_err = r;
+            break;
+        }
+    }
+    Dictionary out;
+    out["ok"] = (done > 0);
+    out["trained_count"] = done;
+    out["requested_count"] = req;
+    if (done > 0) {
+        out["spawn_x"] = last_ok.get("spawn_x", 0.0f);
+        out["spawn_y"] = last_ok.get("spawn_y", 0.0f);
+        out["is_queued"] = last_ok.get("is_queued", false);
+        if (done == 1) {
+            out["message"] = last_ok.get("message", String(""));
+        } else {
+            String base_m = last_ok.get("message", String(""));
+            out["message"] = String::utf8(("Заказано: " + std::to_string(done) + "/" + std::to_string(req) + " — ").c_str()) + base_m;
+        }
+    } else {
+        out["message"] = last_err.get("message", String::utf8("Не удалось сформировать подразделения."));
+    }
+    return out;
+}
+
+int64_t PixelWarSim::find_nearest_transport_for_units(int32_t country_id, const PackedInt64Array &unit_ids) const {
+    if (unit_ids.is_empty()) return 0;
+    float cx = 0.0f, cy = 0.0f;
+    int32_t cnt = 0;
+    for (int64_t i = 0; i < unit_ids.size(); ++i) {
+        const UnitData *u = units.find_ptr(static_cast<uint64_t>(unit_ids[i]));
+        if (u && u->hp > 0.0f && u->country_id == country_id && u->domain == 0 && u->garrison_base_id == 0 && u->embarked_ship_id == 0) {
+            cx += u->x; cy += u->y; cnt++;
+        }
+    }
+    if (cnt <= 0) return 0;
+    cx /= static_cast<float>(cnt);
+    cy /= static_cast<float>(cnt);
+
+    const float max_r = 160.0f * grid_scale_factor();
+    float best_d2 = max_r * max_r;
+    int64_t best_ship = 0;
+    for (const UnitData &sh : units.dense()) {
+        if (sh.hp <= 0.0f || sh.country_id != country_id || sh.domain != 2 || !sh.cached_is_transport) continue;
+        if (sh.cached_cargo_count >= 5) continue;
+        float dx = sh.x - cx, dy = sh.y - cy;
+        float d2 = dx * dx + dy * dy;
+        if (d2 < best_d2) {
+            best_d2 = d2;
+            best_ship = static_cast<int64_t>(sh.id);
+        }
+    }
+    return best_ship;
+}
+
+PackedInt64Array PixelWarSim::find_nearby_land_units_for_ship(int32_t country_id, int64_t ship_id, int32_t max_count) const {
+    PackedInt64Array out;
+    const UnitData *sh = units.find_ptr(static_cast<uint64_t>(ship_id));
+    if (!sh || sh->hp <= 0.0f || sh->country_id != country_id || sh->domain != 2 || !sh->cached_is_transport) return out;
+    int32_t room = std::min(std::clamp(max_count, 1, 5), std::max(0, 5 - sh->cached_cargo_count));
+    if (room <= 0) return out;
+
+    const float max_r = 36.0f * grid_scale_factor();
+    const float max_r2 = max_r * max_r;
+    std::vector<std::pair<float, uint64_t>> cands;
+    for (const UnitData &u : units.dense()) {
+        if (u.hp <= 0.0f || u.country_id != country_id || u.domain != 0 || u.garrison_base_id > 0 || u.embarked_ship_id > 0) continue;
+        float dx = u.x - sh->x, dy = u.y - sh->y;
+        float d2 = dx * dx + dy * dy;
+        if (d2 <= max_r2) cands.emplace_back(d2, u.id);
+    }
+    std::sort(cands.begin(), cands.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    for (size_t i = 0; i < cands.size() && out.size() < room; ++i) {
+        out.append(static_cast<int64_t>(cands[i].second));
+    }
+    return out;
 }
 
 Dictionary PixelWarSim::cmd_train_unit_ex(int32_t country_id, const String &unit_type,
@@ -8425,16 +8652,7 @@ void PixelWarSim::step_research_and_nukes() {
         CountryData &c = *cp;
         if (!c.alive) continue;
 
-        double speed = 1.6 + get_tech_bonus(c, "research_speed");
-        if (c.government == "technocracy") speed *= 1.32;
-        if (c.government == "democracy") speed *= 1.12;
-        if (c.alliance_id > 0 && alliances.count(c.alliance_id) && alliances[c.alliance_id].members.size() > 1) {
-            speed *= 1.15;
-        }
-        if (const CountryEcoProfile *ep = get_eco_ptr(c.id)) {
-            speed *= (0.85 + static_cast<double>(ep->infra_rd_budget_pct) * 0.012);
-        }
-        speed *= (c.is_ai ? get_difficulty_ai_mult() : get_difficulty_player_mult());
+        double speed = compute_country_research_speed(c);
 
         if (!c.active_research_id.empty() && tech_index.count(c.active_research_id)) {
             const TechDef &td = tech_catalog[tech_index[c.active_research_id]];
@@ -8442,11 +8660,48 @@ void PixelWarSim::step_research_and_nukes() {
             if (c.research_progress >= td.cost) {
                 c.completed_techs.push_back(td.id);
                 c.active_research_id.clear();
+                c.active_research_by.clear();
                 c.research_progress = 0.0;
-                if (!c.is_ai || c.id == human_country_id) {
+                if (is_human_controlled(c.id)) {
                     push_event("research", "Исследование завершено: " + td.name,
                                c.cap_x, c.cap_y, c.id);
                 }
+                // Auto-promote next eligible research from 4-slot queue!
+                for (auto qit = c.research_queue.begin(); qit != c.research_queue.end(); ) {
+                    auto tit = tech_index.find(*qit);
+                    if (tit == tech_index.end() || has_tech(c, *qit)) {
+                        qit = c.research_queue.erase(qit);
+                        continue;
+                    }
+                    bool pre_ok = true;
+                    for (const auto &pre : tech_catalog[tit->second].prereqs) {
+                        if (!has_tech(c, pre)) { pre_ok = false; break; }
+                    }
+                    if (pre_ok) {
+                        c.active_research_id = *qit;
+                        c.research_queue.erase(qit);
+                        break;
+                    }
+                    ++qit;
+                }
+            }
+        } else if (!c.research_queue.empty()) {
+            for (auto qit = c.research_queue.begin(); qit != c.research_queue.end(); ) {
+                auto tit = tech_index.find(*qit);
+                if (tit == tech_index.end() || has_tech(c, *qit)) {
+                    qit = c.research_queue.erase(qit);
+                    continue;
+                }
+                bool pre_ok = true;
+                for (const auto &pre : tech_catalog[tit->second].prereqs) {
+                    if (!has_tech(c, pre)) { pre_ok = false; break; }
+                }
+                if (pre_ok) {
+                    c.active_research_id = *qit;
+                    c.research_queue.erase(qit);
+                    break;
+                }
+                ++qit;
             }
         }
 
@@ -9548,8 +9803,23 @@ void PixelWarSim::step_aviation_missions() {
         if (u.domain != 1 || u.hp <= 0.0f || u.garrison_base_id > 0) continue;
 
         const CountryData *cp = get_country_ptr(u.country_id);
+        CountryEcoProfile *ep = get_eco_ptr(u.country_id);
         const bool at_war = (cp && !cp->wars_with.empty());
+        const bool no_fuel = (ep && (ep->fuel_deficit_active || ep->stock[static_cast<size_t>(CommodityId::FUEL)] < QTY_SCALE));
         const float eff_r = std::max(14.0f, u.fire_range) * sc;
+
+        auto refuel_from_stock = [&](float max_gain) {
+            if (u.air_fuel >= 99.5f) return;
+            if (!ep) { u.air_fuel = std::min(100.0f, u.air_fuel + max_gain); return; }
+            const uint16_t kfu = static_cast<uint16_t>(CommodityId::FUEL);
+            constexpr int64_t kRefuelBatch = 25LL; // 0.25 FUEL unit per refuel step
+            if (ep->stock[kfu] >= kRefuelBatch) {
+                ledger_consume_commodity(u.country_id, kfu, kRefuelBatch);
+                ep->daily_cons[kfu] = safe_add_i64(ep->daily_cons[kfu], kRefuelBatch);
+                ep->daily_army_cons[kfu] = safe_add_i64(ep->daily_army_cons[kfu], kRefuelBatch);
+                u.air_fuel = std::min(100.0f, u.air_fuel + max_gain);
+            }
+        };
 
         // 1. RTB (Returning to nearest friendly airbase/city/carrier to rearm & refuel)
         if (u.air_mission == static_cast<uint8_t>(AirMission::RTB)) {
@@ -9557,12 +9827,12 @@ void PixelWarSim::step_aviation_missions() {
             float dh = std::hypot(home.x - u.x, home.y - u.y);
             if (dh <= 6.5f * sc) {
                 u.air_ammo = std::min(100.0f, u.air_ammo + 22.0f);
-                u.air_fuel = std::min(100.0f, u.air_fuel + 25.0f);
+                refuel_from_stock(25.0f);
                 u.hp = std::min(u.max_hp, u.hp + 1.0f);
                 u.org = std::min(u.max_org, u.org + 3.5f);
                 u.target_x = u.x;
                 u.target_y = u.y;
-                if (u.air_ammo >= 98.0f && u.air_fuel >= 98.0f) {
+                if (u.air_ammo >= 98.0f && u.air_fuel >= 98.0f && !no_fuel) {
                     uint8_t resume_m = (u.air_prev_mission >= 1 && u.air_prev_mission <= 3)
                         ? u.air_prev_mission
                         : ((u.type_id == "fighter") ? static_cast<uint8_t>(AirMission::SUPERIORITY)
@@ -9584,11 +9854,11 @@ void PixelWarSim::step_aviation_missions() {
             continue;
         }
 
-        // 2. STANDBY (Parked at airbase: top off ammo/fuel, auto-scramble if enemy enters 48*sc!)
+        // 2. STANDBY (Parked at airbase: top off ammo/fuel, auto-scramble if enemy enters 48*sc & fuel > 0!)
         if (u.air_mission == static_cast<uint8_t>(AirMission::STANDBY)) {
             u.air_ammo = std::min(100.0f, u.air_ammo + 12.0f);
-            u.air_fuel = std::min(100.0f, u.air_fuel + 15.0f);
-            if (at_war && !u.hold_position && ((sim_tick + u.id) % 6ULL == 0ULL)) {
+            refuel_from_stock(15.0f);
+            if (at_war && !no_fuel && u.air_fuel >= 35.0f && !u.hold_position && ((sim_tick + u.id) % 6ULL == 0ULL)) {
                 bool scramble = false;
                 float sx = u.x, sy = u.y;
                 const float scr_r2 = (48.0f * sc) * (48.0f * sc);
@@ -9620,8 +9890,8 @@ void PixelWarSim::step_aviation_missions() {
         }
 
         // 3. ACTIVE SORTIE (AIR_SUPERIORITY, AIR_CAS, AIR_ESCORT)
-        u.air_fuel = std::max(0.0f, u.air_fuel - 0.14f);
-        if (u.air_fuel < 14.0f || u.air_ammo <= 0.5f) {
+        u.air_fuel = std::max(0.0f, u.air_fuel - (no_fuel ? 0.35f : 0.14f));
+        if (u.air_fuel < (no_fuel ? 30.0f : 14.0f) || u.air_ammo <= 0.5f) {
             u.air_prev_mission = u.air_mission;
             u.air_mission = static_cast<uint8_t>(AirMission::RTB);
             u.target_unit_id = 0;
@@ -9804,9 +10074,27 @@ void PixelWarSim::step_maritime_trade_and_naval() {
         }
     }
 
-    // 3. Process Amphibious Disembarkation (NAVAL_LANDING) & Escort Shadowing (NAVAL_ESCORT)
+    // 3. Process Deferred Expeditionary Sealift, Amphibious Disembarkation (NAVAL_LANDING) & Escort Shadowing
     for (UnitData &sh : uvec) {
         if (sh.hp <= 0.0f || sh.domain != 2) continue;
+
+        if (sh.cached_is_transport && sh.naval_mission == static_cast<uint8_t>(NavalMission::EMBARK_WAIT) &&
+            sh.pending_amphib_x > 1.0f && sh.cached_cargo_count > 0) {
+            bool any_still_boarding = false;
+            for (const UnitData &lu : uvec) {
+                if (lu.hp > 0.0f && lu.heading_to_ship_id == sh.id && lu.embarked_ship_id == 0) {
+                    any_still_boarding = true;
+                    break;
+                }
+            }
+            if (!any_still_boarding || sh.cached_cargo_count >= 5) {
+                float lx = sh.pending_amphib_x;
+                float ly = sh.pending_amphib_y;
+                sh.pending_amphib_x = 0.0f;
+                sh.pending_amphib_y = 0.0f;
+                cmd_disembark_ship(sh.country_id, static_cast<int64_t>(sh.id), lx, ly);
+            }
+        }
 
         if (sh.cached_is_transport && sh.naval_mission == static_cast<uint8_t>(NavalMission::LANDING)) {
             float d_drop = std::hypot(sh.target_x - sh.x, sh.target_y - sh.y);
@@ -10346,10 +10634,19 @@ void PixelWarSim::step_units_and_combat() {
             : std::clamp(0.45f + 0.55f * (a.piercing / std::max(1.0f, tgt.armor)), 0.45f, 1.0f);
         float cover_mult = (tgt.domain == 0) ? get_cover_damage_mult(tidx, tx_i, ty_i, a.cached_is_artillery || a.type_id == "bomber") : 1.0f;
         float sup_m = a.encircled ? 0.44f : (0.52f + 0.48f * (a.supply / 100.0f));
+        const CountryEcoProfile *a_eco = get_eco_ptr(a.country_id);
+        float fuel_atk_m = 1.0f;
+        if (a_eco && (a_eco->fuel_deficit_active || a_eco->stock[static_cast<size_t>(CommodityId::FUEL)] < QTY_SCALE)) {
+            if (a.domain == 2 || a.cached_is_armor || a.cached_is_artillery || a.type_id == "motorized") {
+                fuel_atk_m = 0.60f; // -40% combat power without FUEL
+            } else if (a.domain == 1) {
+                fuel_atk_m = 0.65f;
+            }
+        }
         float hp_m = 0.45f + 0.55f * (a.hp / std::max(1.0f, a.max_hp));
         float diseng_m = (a.combat_state == static_cast<uint8_t>(UnitCombatState::DISENGAGING)) ? 0.55f : 1.0f;
 
-        float raw_dmg = (eff_atk * armor_mult * cover_mult * sup_m * hp_m * diseng_m) /
+        float raw_dmg = (eff_atk * armor_mult * cover_mult * sup_m * fuel_atk_m * hp_m * diseng_m) /
                         (1.0f + tgt.defense * 0.028f) * (0.28f * std::max(1.5f, a.reload_time));
         float min_floor = std::max(0.85f, eff_atk * 0.14f * 0.22f * std::max(1.0f, a.reload_time * 0.5f));
         float hp_dmg = std::max(min_floor, raw_dmg);
@@ -11061,7 +11358,16 @@ void PixelWarSim::step_units_and_combat() {
                 arrive_mult = std::clamp(dist / arrive_slow_r, 0.32f, 1.0f);
             }
 
-            float step = u.speed * 0.27f * move_scale * ter_mult * combat_speed_mult * arrive_mult *
+            const CountryEcoProfile *u_eco = get_eco_ptr(u.country_id);
+            float fuel_spd_m = 1.0f;
+            if (u_eco && (u_eco->fuel_deficit_active || u_eco->stock[static_cast<size_t>(CommodityId::FUEL)] < QTY_SCALE)) {
+                if (u.domain == 2 || u.cached_is_armor || u.cached_is_artillery || u.type_id == "motorized") {
+                    fuel_spd_m = 0.45f; // -55% movement speed when out of FUEL!
+                } else if (u.domain == 1) {
+                    fuel_spd_m = 0.70f;
+                }
+            }
+            float step = u.speed * 0.27f * move_scale * ter_mult * combat_speed_mult * arrive_mult * fuel_spd_m *
                          (0.45f + 0.55f * (u.supply / 100.0f));
             float step_d = std::min(step, dist);
 
@@ -12864,6 +13170,17 @@ Array PixelWarSim::get_all_countries_summary() const {
         d["overlord_id"] = c.overlord_id;
         d["at_war_with_player"] = are_at_war(human_country_id, c.id);
         d["ally_with_player"] = are_allies(human_country_id, c.id);
+        d["is_human_controlled"] = is_human_controlled(c.id);
+        bool can_join_aw = false;
+        if (are_allies(human_country_id, c.id) && !c.wars_with.empty()) {
+            for (int32_t eid : c.wars_with) {
+                if (eid > 0 && eid != human_country_id && !are_at_war(human_country_id, eid) && !are_allies(human_country_id, eid)) {
+                    const CountryData *ce = get_country_ptr(eid);
+                    if (ce && ce->alive) { can_join_aw = true; break; }
+                }
+            }
+        }
+        d["can_join_ally_war"] = can_join_aw;
         d["war_count"] = static_cast<int32_t>(c.wars_with.size());
         d["unit_count"] = ucnt.count(c.id) ? ucnt.at(c.id) : 0;
         d["cap_x"] = c.cap_x;
@@ -12963,25 +13280,80 @@ Array PixelWarSim::get_tech_tree_for_country(int32_t country_id) const {
     auto cit = countries.find(country_id);
     if (cit == countries.end()) return arr;
     const CountryData &c = cit->second;
+    const double speed_per_day = compute_country_research_speed(c) * 2.0; // step runs twice per day (ticks % 6 == 3)
+
+    auto effect_ru = [](const std::string &ek, double ev) -> std::string {
+        int pct = static_cast<int>(std::lround(ev * 100.0));
+        if (ek == "industry_output") return "Выпуск промышленности и добычи +" + std::to_string(pct) + "%";
+        if (ek == "research_speed") return "Скорость науки +" + std::to_string(pct) + "%";
+        if (ek == "unit_attack" || ek == "infantry_atk") return "Атака пехоты и войск +" + std::to_string(pct) + "%";
+        if (ek == "unit_defense" || ek == "infantry_def") return "Оборона пехоты и войск +" + std::to_string(pct) + "%";
+        if (ek == "unit_speed") return "Скорость марша +" + std::to_string(pct) + "%";
+        if (ek == "armor_attack" || ek == "armor_atk") return "Огневая мощь бронетехники +" + std::to_string(pct) + "%";
+        if (ek == "armor_def") return "Броня и стойкость танков +" + std::to_string(pct) + "%";
+        if (ek == "air_attack" || ek == "air_atk") return "Ударная мощь авиации +" + std::to_string(pct) + "%";
+        if (ek == "naval_attack") return "Боевая мощь флота +" + std::to_string(pct) + "%";
+        if (ek == "bunker_def") return "Эффективность укреплений +" + std::to_string(pct) + "%";
+        if (ek == "aa_intercept") return "Перехват ПВО/ПРО +" + std::to_string(pct) + "%";
+        return "";
+    };
+
     for (const auto &td : tech_catalog) {
         Dictionary d;
         bool done = has_tech(c, td.id);
+        bool active = (c.active_research_id == td.id);
+        int32_t q_idx = -1;
+        for (size_t qi = 0; qi < c.research_queue.size(); ++qi) {
+            if (c.research_queue[qi] == td.id) { q_idx = static_cast<int32_t>(qi); break; }
+        }
         bool unlockable = !done;
+        bool queue_allowed = !done && !active && (q_idx < 0) && (c.research_queue.size() < 4);
         Array prs;
         for (const auto &p : td.prereqs) {
             prs.append(String::utf8(p.c_str()));
-            if (!has_tech(c, p)) unlockable = false;
+            if (!has_tech(c, p)) {
+                unlockable = false;
+                bool in_act_or_q = (c.active_research_id == p) ||
+                    (std::find(c.research_queue.begin(), c.research_queue.end(), p) != c.research_queue.end());
+                if (!in_act_or_q) queue_allowed = false;
+            }
         }
+        double cur_prog = active ? c.research_progress : (done ? td.cost : 0.0);
+        double rem_cost = std::max(0.0, td.cost - cur_prog);
+        int32_t eta_days = done ? 0 : std::max(1, static_cast<int32_t>(std::ceil(rem_cost / std::max(0.5, speed_per_day))));
+        int32_t total_days = std::max(1, static_cast<int32_t>(std::ceil(td.cost / std::max(0.5, speed_per_day))));
+
+        Array unlocks;
+        for (const auto &u : unit_catalog) {
+            if (u.req_tech == td.id) {
+                unlocks.append(String::utf8(("Юнит: " + u.name).c_str()));
+            }
+        }
+        if (td.id == "nuc_enrichment") unlocks.append(String::utf8("Производство: Обогащение урана и плутония"));
+        else if (td.id == "nuc_warheads") unlocks.append(String::utf8("Оружие: Тактические ядерные боеголовки"));
+        else if (td.id == "nuc_icbm") unlocks.append(String::utf8("Здание/Оружие: Шахты МБР и стратегические ракеты"));
+        std::string eff_s = effect_ru(td.effect_key, td.effect_val);
+        if (!eff_s.empty()) unlocks.append(String::utf8(("Бонус: " + eff_s).c_str()));
+
         d["id"] = String::utf8(td.id.c_str());
         d["name"] = String::utf8(td.name.c_str());
         d["branch"] = String::utf8(td.branch.c_str());
         d["tier"] = td.tier;
         d["cost"] = td.cost;
         d["desc"] = String::utf8(td.desc.c_str());
+        d["effect_key"] = String::utf8(td.effect_key.c_str());
+        d["effect_val"] = td.effect_val;
         d["prereqs"] = prs;
         d["completed"] = done;
-        d["active"] = (c.active_research_id == td.id);
-        d["progress"] = (c.active_research_id == td.id) ? c.research_progress : (done ? td.cost : 0.0);
+        d["active"] = active;
+        d["queued_index"] = q_idx;
+        d["queue_allowed"] = queue_allowed;
+        d["progress"] = cur_prog;
+        d["eta_days"] = eta_days;
+        d["total_days_est"] = total_days;
+        d["research_speed_per_day"] = speed_per_day;
+        d["active_research_by"] = active ? String::utf8(c.active_research_by.c_str()) : String("");
+        d["unlocks_ru"] = unlocks;
         d["unlockable"] = unlockable;
         arr.append(d);
     }
@@ -13326,12 +13698,17 @@ void PixelWarSim::step_international_orgs_daily() {
     }
 
     if (sim_tick > 0 && (sim_tick % (12 * 45) == 0)) {
+        int32_t nato_leader = 0;
+        for (const auto &akv : alliances) {
+            if (akv.second.charter_type == "nato") { nato_leader = akv.second.leader_id; break; }
+        }
         for (const auto &wkv : active_wars) {
             const WarRecord &wr = wkv.second;
             if (!wr.active || wr.attackers.empty() || wr.defenders.empty()) continue;
             int32_t atk0 = wr.attackers[0].country_id;
             int32_t def0 = wr.defenders[0].country_id;
-            if (countries.count(atk0) && countries.count(def0) &&
+            bool rel_ok = (nato_leader <= 0) || (get_relations_internal(nato_leader, def0) >= -10.0);
+            if (countries.count(atk0) && countries.count(def0) && rel_ok &&
                 countries[atk0].nato_sanctions_days > 0 && countries[def0].alive &&
                 countries[def0].alliance_id == 0 && countries[def0].government != "communism") {
                 ledger_add_money(def0, 22000LL);
@@ -14010,6 +14387,46 @@ Dictionary PixelWarSim::get_peace_conference_preview(int32_t winner_id, int32_t 
     out["forced_capitulation"] = forced;
     out["can_sign_peace"] = can_sign;
     out["can_impose_terms"] = (forced || cap_pct >= 70.0);
+
+    // Exact bilateral financial/sanctions statuses for the 4 Peace Treaty clauses
+    int64_t frz_cash = 0, frz_gold = 0, overdue_debt = 0;
+    int32_t act_sanc = 0;
+    bool has_transit_ban = false;
+    for (const auto &fa : frozen_assets) {
+        if (fa.status != FrozenAssetStatus::FROZEN && fa.status != FrozenAssetStatus::YIELD_REDIRECT) continue;
+        bool bilat = (fa.owner_id == winner_id && fa.custodian_id == loser_id) ||
+                     (fa.owner_id == loser_id && fa.custodian_id == winner_id);
+        if (!bilat) continue;
+        if (fa.asset_kind == FrozenAssetKind::GOLD) frz_gold = safe_add_i64(frz_gold, fa.principal_amount);
+        else frz_cash = safe_add_i64(frz_cash, safe_add_i64(fa.principal_amount, fa.accrued_yield_cents));
+    }
+    for (const auto &sp : sanction_packages) {
+        if (!sp.active) continue;
+        if ((sp.issuer_id == winner_id && sp.target_id == loser_id) ||
+            (sp.issuer_id == loser_id && sp.target_id == winner_id)) {
+            act_sanc++;
+            if (sp.flags & SANC_CLOSE_TRANSIT) has_transit_ban = true;
+        }
+    }
+    for (const auto &ln : loan_contracts) {
+        if (ln.is_domestic) continue;
+        if (ln.status != LoanStatus::ACTIVE && ln.status != LoanStatus::ARREARS && ln.status != LoanStatus::DEFAULTED) continue;
+        if ((ln.lender_id == winner_id && ln.borrower_id == loser_id) ||
+            (ln.lender_id == loser_id && ln.borrower_id == winner_id)) {
+            overdue_debt = safe_add_i64(overdue_debt, ln.remaining_principal_cents);
+        }
+    }
+    if (const CountryEcoProfile *ew = get_eco_ptr(winner_id)) {
+        if (ew->is_transit_closed_for(loser_id)) has_transit_ban = true;
+    }
+    if (const CountryEcoProfile *el = get_eco_ptr(loser_id)) {
+        if (el->is_transit_closed_for(winner_id)) has_transit_ban = true;
+    }
+    out["frozen_cash_cents"] = frz_cash;
+    out["frozen_gold_qty"] = frz_gold;
+    out["active_sanctions_count"] = act_sanc;
+    out["overdue_debt_cents"] = overdue_debt;
+    out["has_trade_embargo"] = has_transit_ban || (act_sanc > 0);
     return out;
 }
 
@@ -14907,6 +15324,7 @@ Dictionary PixelWarSim::get_un_and_charters_info(int32_t country_id) const {
     out["npt_isolation_days"] = me.npt_isolation_days;
     out["nato_sanctions_days"] = me.nato_sanctions_days;
     out["csto_exercise_bonus_days"] = me.csto_exercise_bonus_days;
+    out["player_pp"] = static_cast<int32_t>(std::floor(me.political_power));
     out["my_alliance_id"] = me.alliance_id;
     std::string my_charter = "none";
     if (me.alliance_id > 0 && alliances.count(me.alliance_id)) {
@@ -14921,6 +15339,8 @@ Dictionary PixelWarSim::get_un_and_charters_info(int32_t country_id) const {
         rd["type"] = String::utf8(it->type.c_str());
         rd["target_cid"] = it->target_cid;
         rd["target_name"] = String::utf8((countries.count(it->target_cid) ? countries.at(it->target_cid).name : "Мировое сообщество").c_str());
+        rd["proposer_cid"] = it->proposer_cid;
+        rd["proposer_name"] = String::utf8((it->proposer_cid > 0 && countries.count(it->proposer_cid) ? countries.at(it->proposer_cid).name : "СБ ООН").c_str());
         rd["title"] = String::utf8(it->title.c_str());
         rd["desc"] = String::utf8(it->desc.c_str());
         rd["date"] = String::utf8(it->date_str.c_str());
@@ -14931,6 +15351,12 @@ Dictionary PixelWarSim::get_un_and_charters_info(int32_t country_id) const {
         res_arr.append(rd);
     }
     out["resolutions"] = res_arr;
+
+    // Precompute live unit counts once (O(U))
+    std::unordered_map<int32_t, int32_t> ucnt;
+    for (const UnitData &u : units.dense()) {
+        if (u.hp > 0.0f) ucnt[u.country_id]++;
+    }
 
     Array blocs;
     for (const auto &akv : alliances) {
@@ -14946,27 +15372,111 @@ Dictionary PixelWarSim::get_un_and_charters_info(int32_t country_id) const {
         bd["exercises_cooldown_days"] = al.exercises_cooldown_days;
         bd["is_member"] = (me.alliance_id == al.id);
         Array mems;
+        Array mem_objs;
         for (int32_t m : al.members) {
-            if (countries.count(m) && countries.at(m).alive) mems.append(String::utf8(countries.at(m).name.c_str()));
+            auto mit = countries.find(m);
+            if (mit == countries.end() || !mit->second.alive) continue;
+            const CountryData &mc = mit->second;
+            mems.append(String::utf8(mc.name.c_str()));
+            Dictionary md;
+            md["id"] = mc.id;
+            md["iso"] = String::utf8(mc.iso_code.c_str());
+            md["name"] = String::utf8(mc.name.c_str());
+            md["is_leader"] = (mc.id == al.leader_id);
+            md["is_human"] = is_human_controlled(mc.id);
+            md["at_war"] = !mc.wars_with.empty();
+            bool under_atk = (mc.cached_lost_core_regions > 0) || (mc.capital_occupied_by > 0) ||
+                             (!mc.wars_with.empty() && mc.current_cells < mc.starting_cells);
+            md["under_attack"] = under_atk;
+            bool can_jw = false;
+            if (me.alliance_id == al.id && mc.id != country_id && !mc.wars_with.empty()) {
+                for (int32_t eid : mc.wars_with) {
+                    if (eid > 0 && eid != country_id && !are_at_war(country_id, eid) && !are_allies(country_id, eid)) {
+                        const CountryData *ce = get_country_ptr(eid);
+                        if (ce && ce->alive) { can_jw = true; break; }
+                    }
+                }
+            }
+            md["can_join_war"] = can_jw;
+            md["army_count"] = ucnt.count(mc.id) ? ucnt.at(mc.id) : 0;
+            md["relation"] = static_cast<int32_t>(std::lround(get_relations_internal(country_id, mc.id)));
+            md["flag_layout"] = String::utf8(mc.flag_layout.c_str());
+            md["flag_c1"] = String::utf8(color_to_hex(mc.flag_c1).c_str());
+            md["flag_c2"] = String::utf8(color_to_hex(mc.flag_c2).c_str());
+            md["flag_c3"] = String::utf8(color_to_hex(mc.flag_c3).c_str());
+            md["flag_emblem"] = String::utf8(mc.flag_emblem.c_str());
+            mem_objs.append(md);
         }
         bd["member_names"] = mems;
+        bd["members"] = mem_objs;
         bd["member_count"] = mems.size();
         blocs.append(bd);
     }
     out["blocs"] = blocs;
 
-    Array agg_targets;
+    // Precompute frozen totals per country for UN Unfreeze sorting
+    std::unordered_map<int32_t, int64_t> frz_by_owner;
+    for (const auto &fa : frozen_assets) {
+        if (fa.status == FrozenAssetStatus::FROZEN || fa.status == FrozenAssetStatus::YIELD_REDIRECT) {
+            frz_by_owner[fa.owner_id] = safe_add_i64(frz_by_owner[fa.owner_id], fa.principal_amount);
+        }
+    }
+
+    struct TargetSortRow {
+        const CountryData *c;
+        int32_t priority;
+        int64_t frozen_amt;
+    };
+    std::vector<TargetSortRow> rows;
+    rows.reserve(countries.size());
     for (const auto &ckv : countries) {
         const CountryData &c = ckv.second;
         if (!c.alive || c.id == country_id) continue;
-        if (!c.wars_with.empty() || c.aggression_infamy >= 10.0) {
-            Dictionary td;
-            td["id"] = c.id;
-            td["name"] = String::utf8(c.name.c_str());
-            td["infamy"] = std::round(c.aggression_infamy);
-            td["sanctioned"] = (c.un_sanctions_days > 0);
-            agg_targets.append(td);
-        }
+        int64_t famt = frz_by_owner.count(c.id) ? frz_by_owner.at(c.id) : 0LL;
+        int32_t prio = 0;
+        if (are_at_war(country_id, c.id)) prio += 400;
+        if (c.aggression_infamy >= 10.0) prio += 250 + static_cast<int32_t>(c.aggression_infamy);
+        if (!c.wars_with.empty()) prio += 160;
+        if (famt > 0) prio += 140;
+        if (c.nukes_tactical > 0 || c.nukes_strategic > 0) prio += 90;
+        if (is_human_controlled(c.id)) prio += 120;
+        if (c.gdp_billions >= 800.0) prio += 50;
+        rows.push_back({&c, prio, famt});
+    }
+    std::sort(rows.begin(), rows.end(), [](const TargetSortRow &a, const TargetSortRow &b) {
+        if (a.priority != b.priority) return a.priority > b.priority;
+        return a.c->gdp_billions > b.c->gdp_billions;
+    });
+
+    Array agg_targets;
+    for (const auto &row : rows) {
+        const CountryData &c = *row.c;
+        int vf = 4, va = 2;
+        if (!c.wars_with.empty()) vf += 5;
+        if (c.aggression_infamy >= 15.0) vf += 4;
+        if (c.npt_isolation_days > 0) vf += 3;
+        if (is_great_power(c) && c.aggression_infamy < 18.0) va += 4;
+        vf = std::clamp(vf, 1, 14);
+        va = std::clamp(va, 1, 15 - vf);
+        int vab = std::max(0, 15 - vf - va);
+        bool has_npt = (c.nukes_tactical > 0 || c.nukes_strategic > 0 || c.npt_isolation_days > 0);
+
+        Dictionary td;
+        td["id"] = c.id;
+        td["name"] = String::utf8(c.name.c_str());
+        td["iso"] = String::utf8(c.iso_code.c_str());
+        td["infamy"] = std::round(c.aggression_infamy);
+        td["sanctioned"] = (c.un_sanctions_days > 0);
+        td["at_war"] = !c.wars_with.empty();
+        td["at_war_with_me"] = are_at_war(country_id, c.id);
+        td["is_human"] = is_human_controlled(c.id);
+        td["has_frozen_assets"] = (row.frozen_amt > 0);
+        td["frozen_total"] = row.frozen_amt;
+        td["has_npt_violation"] = has_npt;
+        td["votes_for_sanc"] = vf;
+        td["votes_against_sanc"] = va;
+        td["votes_abstain_sanc"] = vab;
+        agg_targets.append(td);
     }
     out["sanction_targets"] = agg_targets;
     return out;

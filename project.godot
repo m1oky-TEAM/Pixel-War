@@ -20,6 +20,7 @@ config/icon="res://assets/ui/icon.png"
 
 GameBridge="*res://scripts/autoload/GameBridge.gd"
 AudioSynth="*res://scripts/autoload/AudioSynth.gd"
+KeybindManager="*res://scripts/autoload/KeybindManager.gd"
 
 [display]
 

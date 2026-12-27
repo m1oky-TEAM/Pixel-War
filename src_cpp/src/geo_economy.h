@@ -258,9 +258,21 @@ struct CountryEcoProfile {
     std::array<int64_t, COMMODITY_COUNT> daily_prod{};
     std::array<int64_t, COMMODITY_COUNT> daily_cons{};
     std::array<int64_t, COMMODITY_COUNT> daily_net{};
+    std::array<int64_t, COMMODITY_COUNT> daily_army_cons{};
+    std::array<int64_t, COMMODITY_COUNT> daily_ind_cons{};
+    std::array<int64_t, COMMODITY_COUNT> daily_trade_comm_net{};
+    std::array<int64_t, COMMODITY_COUNT> daily_aid_comm_net{};
+    std::array<int64_t, COMMODITY_COUNT> last_trade_comm_net{};
+    std::array<int64_t, COMMODITY_COUNT> last_aid_comm_net{};
     std::array<int32_t, COMMODITY_COUNT> deposit_richness{}; // 0..1000 regional geology richness
     std::array<uint8_t, COMMODITY_COUNT> export_ban{};       // 0=open, 1=banned
     std::array<uint8_t, COMMODITY_COUNT> deficit_flags{};    // 0=ok, 1=auto_imported, 2=surrogate_slowdown
+
+    // Live physical FUEL deficit state (authoritative, mirrored to HUD & MP clients)
+    bool fuel_deficit_active = false;
+    int32_t fuel_speed_pen_pct = 0;
+    int32_t fuel_combat_pen_pct = 0;
+    bool fuel_air_grounded = false;
 
     // Compact per-partner tariff overrides (small flat vector: <partner_cid, tariff_bps>)
     std::vector<std::pair<int32_t, int32_t>> partner_tariffs;
@@ -726,6 +738,52 @@ struct UltimatumOffer {
     int32_t expires_day = 10;
     UltimatumStatus status = UltimatumStatus::OPEN;
     std::string summary_ru;
+};
+
+// Unified Direct Transfer / Ally Aid Offer (Gift / Loan / Barter — SP + ENet MP)
+enum class TransferKind : uint8_t {
+    RESOURCE = 0,
+    ARMS     = 1,
+    MONEY    = 2
+};
+
+enum class TransferMode : uint8_t {
+    GIFT   = 0,
+    LOAN   = 1,
+    BARTER = 2
+};
+
+enum class TransferStatus : uint8_t {
+    PENDING  = 0,
+    ACCEPTED = 1,
+    REJECTED = 2,
+    EXPIRED  = 3
+};
+
+struct TransferOffer {
+    int32_t id = 0;
+    int32_t sender_id = 0;
+    int32_t recipient_id = 0;
+    int32_t linked_aid_req_id = 0;
+    TransferKind kind = TransferKind::RESOURCE;
+    TransferMode mode = TransferMode::GIFT;
+    uint16_t commodity_id = static_cast<uint16_t>(CommodityId::FUEL);
+    int64_t commodity_qty = 0;
+    std::string equip_unit_type;
+    int32_t equip_count = 0;
+    int64_t money_cents = 0;
+    bool is_daily = false;
+    int32_t duration_days = 30;
+    int32_t loan_term_days = 90;
+    int32_t loan_rate_bps = 0;
+    int32_t loan_grace_days = 15;
+    uint16_t barter_commodity_id = 0;
+    int64_t barter_qty = 0;
+    int64_t barter_money_cents = 0;
+    int32_t created_day = 0;
+    int32_t expires_day = 15;
+    TransferStatus status = TransferStatus::PENDING;
+    std::string note_ru;
 };
 
 const char *diplo_action_type_to_ru(DiploActionType t);

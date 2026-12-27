@@ -4,7 +4,9 @@ extends RefCounted
 ## Guarantees authentic flags for Russia, USA, Vatican (Keys of Saint Peter), China, UK, Greece, and microstates.
 
 static var _flag_cache: Dictionary = {}
+static var _canonical_img_cache: Dictionary = {} # base_key -> canonical 96x64 Image
 static var _emblem_cache: Dictionary = {}
+const MAX_FLAG_CACHE_ENTRIES := 512
 
 
 static func _parse_hex(hex_str: String, fallback: Color) -> Color:
@@ -62,9 +64,25 @@ static func get_flag_texture(layout: String, c1_hex: String, c2_hex: String, c3_
 		c3_hex = "#0D5EAF"
 		emblem = "none"
 
-	var key := "%s|%s|%s|%s|%s|%s|%d|%d" % [iso_code, layout, c1_hex, c2_hex, c3_hex, emblem, width, height]
+	var base_key := "%s|%s|%s|%s|%s|%s" % [iso_code, layout, c1_hex, c2_hex, c3_hex, emblem]
+	var key := "%s|%d|%d" % [base_key, width, height]
 	if _flag_cache.has(key):
 		return _flag_cache[key]
+	if _flag_cache.size() >= MAX_FLAG_CACHE_ENTRIES:
+		_flag_cache.clear()
+	if _canonical_img_cache.size() >= 320:
+		_canonical_img_cache.clear()
+
+	# Render canonical 96x64 flag image ONCE per country and derive smaller crisp pixel sizes via nearest downsample
+	if width <= 96 and height <= 64 and not (width == 96 and height == 64):
+		if not _canonical_img_cache.has(base_key):
+			var _canon_tex := get_flag_texture(layout, c1_hex, c2_hex, c3_hex, emblem, 96, 64, iso_code)
+		if _canonical_img_cache.has(base_key):
+			var src_img: Image = (_canonical_img_cache[base_key] as Image).duplicate()
+			src_img.resize(maxi(4, width), maxi(4, height), Image.INTERPOLATE_NEAREST)
+			var derived := ImageTexture.create_from_image(src_img)
+			_flag_cache[key] = derived
+			return derived
 
 	var img := Image.create(width, height, false, Image.FORMAT_RGBA8)
 	var c1 := _parse_hex(c1_hex, Color.WHITE)
@@ -196,6 +214,8 @@ static func get_flag_texture(layout: String, c1_hex: String, c2_hex: String, c3_
 		img.set_pixel(0, y, img.get_pixel(0, y).darkened(0.42))
 		img.set_pixel(width - 1, y, img.get_pixel(width - 1, y).darkened(0.42))
 
+	if width == 96 and height == 64:
+		_canonical_img_cache[base_key] = img
 	var tex := ImageTexture.create_from_image(img)
 	_flag_cache[key] = tex
 	return tex

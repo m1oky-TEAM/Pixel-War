@@ -30,13 +30,24 @@ const AI_RU := {
 }
 
 const UNIT_BASE_RU := {
-	"mbt": "Основной боевой танк (ОБТ)",
-	"fighter": "Многоцелевой истребитель",
-	"attack_heli": "Ударный вертолёт",
+	"infantry": "Пехотная дивизия",
+	"motorized": "Моторизованная пехота",
+	"artillery": "Ствольная артиллерия (САУ)",
 	"mlrs": "РСЗО",
-	"ifv": "БМП / БТР",
-	"uav": "Ударный БПЛА",
+	"ifv": "Механизированная БМП / БТР",
+	"light_tank": "Лёгкая танковая дивизия",
+	"medium_tank": "Средняя танковая дивизия",
+	"mbt": "Основной боевой танк (ОБТ)",
+	"attack_heli": "Ударный вертолёт",
+	"transport_heli": "Транспортно-десантный вертолёт",
+	"uav": "Ударно-разведывательный БПЛА",
+	"fighter": "Многоцелевой истребитель",
+	"bomber": "Стратегический бомбардировщик",
+	"transport_ship": "Десантный корабль (БДК)",
+	"trade_ship": "Торговое судно (конвой)",
 	"submarine": "Подводная лодка (АПЛ)",
+	"destroyer": "Эсминец УРО",
+	"cruiser": "Ракетный крейсер",
 	"carrier": "Авианосец",
 }
 
@@ -52,7 +63,7 @@ static func get_icon(icon_name: String) -> Texture2D:
 			var dpi_tex = ClassDB.instantiate("DPITexture")
 			if dpi_tex != null and dpi_tex.has_method("set_source"):
 				dpi_tex.call("set_source", svg_str)
-				if dpi_tex is Texture2D:
+				if dpi_tex is Texture2D and (dpi_tex as Texture2D).get_width() > 0:
 					_icon_cache[icon_name] = dpi_tex
 					return dpi_tex
 	# Fallback: crisp 2x SVG rasterization or imported resource
@@ -60,15 +71,17 @@ static func get_icon(icon_name: String) -> Texture2D:
 		var f := FileAccess.open(path, FileAccess.READ)
 		if f != null:
 			var img := Image.new()
-			if img.load_svg_from_buffer(f.get_buffer(f.get_length()), 1.0) == OK:
+			if img.load_svg_from_buffer(f.get_buffer(f.get_length()), 2.0) == OK and img.get_width() > 0:
 				var itex := ImageTexture.create_from_image(img)
 				_icon_cache[icon_name] = itex
 				return itex
 	if ResourceLoader.exists(path):
 		var tex := load(path) as Texture2D
-		if tex != null:
+		if tex != null and tex.get_width() > 0:
 			_icon_cache[icon_name] = tex
 			return tex
+	if OS.is_debug_build():
+		push_warning("[IconLibrary] SVG icon not found or invalid: " + path)
 	return null
 
 
@@ -206,10 +219,13 @@ static func format_int(val: int) -> String:
 
 
 static func format_pop_short(val: int) -> String:
-	if val >= 1000000000:
-		return "%.2f млрд" % (float(val) / 1000000000.0)
-	if val >= 1000000:
-		return "%.1f млн" % (float(val) / 1000000.0)
-	if val >= 1000:
-		return "%.0f тыс." % (float(val) / 1000.0)
+	var neg := val < 0
+	var a := absi(val)
+	var prefix := "-" if neg else ""
+	if a >= 1000000000:
+		return "%s%.2f млрд" % [prefix, float(a) / 1000000000.0]
+	if a >= 1000000:
+		return "%s%.1f млн" % [prefix, float(a) / 1000000.0]
+	if a >= 1000:
+		return "%s%.0f тыс." % [prefix, float(a) / 1000.0]
 	return str(val)
