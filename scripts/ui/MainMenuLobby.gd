@@ -52,10 +52,18 @@ var _default_country_meta_by_id: Dictionary = {}
 var _default_pop_by_cid: Dictionary = {}
 var _active_save_source_meta: Dictionary = {}
 
-# World Seed & Dynamic World controls
+# World Seed, Dynamic World & Sandbox+ Mode controls
 var _seed_edit: LineEdit
 var _seed_rnd_btn: Button
 var _dynamic_world_cb: CheckBox
+var _mode_std_btn: Button
+var _mode_sbx_btn: Button
+var _sbx_cfg_btn: Button
+var _sbx_summary_lbl: Label
+var _sandbox_modal: Control
+var _sbx_widgets: Dictionary = {}
+var _meta_grid_w: float = 5760.0
+var _meta_grid_h: float = 2880.0
 
 # Right Showcase Card widgets (2.5D cursor-tilting card + foreground emblem parallax)
 var _select_left_card: PanelContainer
@@ -176,6 +184,8 @@ func _load_preview_assets() -> void:
 		var parsed = JSON.parse_string(f.get_as_text())
 		f.close()
 		if parsed is Dictionary:
+			_meta_grid_w = maxf(1.0, float(parsed.get("width", 5760)))
+			_meta_grid_h = maxf(1.0, float(parsed.get("height", 2880)))
 			_meta_countries = parsed.get("countries", [])
 			for r in parsed.get("regions", []):
 				var cid := int(r.get("country_id", 0))
@@ -744,6 +754,52 @@ func _build_country_select_screen() -> void:
 	)
 	rvb.add_child(_dynamic_world_cb)
 
+	# Match Mode Selector: Обычный / Песочница (Sandbox+) + Settings modal button
+	var mode_row := HBoxContainer.new()
+	mode_row.add_theme_constant_override("separation", 5)
+	rvb.add_child(mode_row)
+	var mlbl := Label.new()
+	mlbl.text = "Режим:"
+	DesignTokens.apply_ui(mlbl, 11, "medium", DesignTokens.TEXT_SECONDARY)
+	mode_row.add_child(mlbl)
+	_mode_std_btn = Button.new()
+	_mode_std_btn.text = "Обычный"
+	_mode_std_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_mode_std_btn.custom_minimum_size = Vector2(0, 28)
+	_mode_std_btn.pressed.connect(func():
+		GameBridge.sandbox_config["enabled"] = false
+		_refresh_sandbox_mode_ui()
+		_sync_sandbox_to_lobby()
+		AudioSynth.play_click()
+	)
+	mode_row.add_child(_mode_std_btn)
+	_mode_sbx_btn = Button.new()
+	_mode_sbx_btn.text = "Песочница"
+	_mode_sbx_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_mode_sbx_btn.custom_minimum_size = Vector2(0, 28)
+	_mode_sbx_btn.pressed.connect(func():
+		GameBridge.sandbox_config["enabled"] = true
+		_refresh_sandbox_mode_ui()
+		_sync_sandbox_to_lobby()
+		AudioSynth.play_click()
+	)
+	mode_row.add_child(_mode_sbx_btn)
+	_sbx_cfg_btn = Button.new()
+	_sbx_cfg_btn.text = "Настроить"
+	_sbx_cfg_btn.icon = IconLibrary.get_icon("settings")
+	_sbx_cfg_btn.custom_minimum_size = Vector2(0, 28)
+	_sbx_cfg_btn.tooltip_text = "Открыть подробные настройки режима «Песочница (Sandbox+)»"
+	DesignTokens.style_button(_sbx_cfg_btn, "amber", 7, 3)
+	_sbx_cfg_btn.pressed.connect(func():
+		open_sandbox_modal()
+		AudioSynth.play_click()
+	)
+	mode_row.add_child(_sbx_cfg_btn)
+
+	_sbx_summary_lbl = DesignTokens.make_ellipsis_label("", 10, DesignTokens.ACCENT_AMBER, true)
+	_sbx_summary_lbl.visible = false
+	rvb.add_child(_sbx_summary_lbl)
+
 	var diff_row := HBoxContainer.new()
 	diff_row.add_theme_constant_override("separation", 8)
 	rvb.add_child(diff_row)
@@ -778,6 +834,8 @@ func _build_country_select_screen() -> void:
 
 	_select_country(1)
 	_apply_country_filters()
+	_build_sandbox_settings_modal()
+	_refresh_sandbox_mode_ui()
 
 
 # =========================================================================
@@ -1419,6 +1477,7 @@ func _open_country_select(mp_mode: String, host_ip: String, save_path: String) -
 			_dynamic_world_cb.button_pressed = GameBridge.dynamic_world_mode
 		_select_title_lbl.text = "ВЫБОР ГОСУДАРСТВА — ОДИНОЧНАЯ ИГРА"
 		_launch_btn.text = "Начать игру"
+	_refresh_sandbox_mode_ui()
 	_show_screen("select")
 
 
@@ -1663,6 +1722,7 @@ func _enter_host_lobby(save_path: String) -> void:
 		GameBridge.host_broadcast_roster()
 
 	_rebuild_mp_roster()
+	_refresh_sandbox_mode_ui()
 	_show_screen("select")
 
 
@@ -1722,6 +1782,7 @@ func _enter_client_lobby(host_ip: String, room_name: String, password: String = 
 	_launch_btn.disabled = true
 	_launch_btn.text = "Подключение к хосту..."
 	_rebuild_mp_roster()
+	_refresh_sandbox_mode_ui()
 	_show_screen("select")
 
 
@@ -1735,6 +1796,8 @@ func _leave_mp_lobby() -> void:
 	_coop_modal.visible = false
 	if _mp_save_modal != null:
 		_mp_save_modal.visible = false
+	if _sandbox_modal != null:
+		_sandbox_modal.visible = false
 	_diff_opt.disabled = false
 	_launch_btn.disabled = false
 	_pending_save_path = ""
@@ -1797,6 +1860,8 @@ func _on_launch_pressed() -> void:
 		_coop_modal.visible = false
 		if _mp_save_modal != null:
 			_mp_save_modal.visible = false
+		if _sandbox_modal != null:
+			_sandbox_modal.visible = false
 		start_modern_world.emit(GameBridge.player_country_id, _diff_opt.selected, "host_lobby", _pending_host_ip, GAME_PORT, _pending_save_path)
 	else:
 		start_modern_world.emit(_selected_country_id, _diff_opt.selected, _pending_mp_mode, _pending_host_ip, GAME_PORT, _pending_save_path)
@@ -1901,6 +1966,7 @@ func _on_mp_roster_changed() -> void:
 				if _country_meta_by_id.has(my_cid):
 					_select_country(my_cid)
 	_update_coop_button_visibility()
+	_refresh_sandbox_mode_ui()
 	_rebuild_mp_roster()
 
 
@@ -2029,6 +2095,7 @@ func _on_lobby_coop_response(resp: Dictionary) -> void:
 		_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED)
 		AudioSynth.play_diplo_reject()
 	_update_coop_button_visibility()
+	_refresh_sandbox_mode_ui()
 	_rebuild_mp_roster()
 
 
@@ -2348,8 +2415,8 @@ func _draw_preview_map() -> void:
 	# Draw crisp tactical amber target reticle & label on selected country
 	if _country_meta_by_id.has(_selected_country_id):
 		var c: Dictionary = _country_meta_by_id[_selected_country_id]
-		var cx := float(c.get("cap_x", 1920.0)) / 3840.0
-		var cy := float(c.get("cap_y", 960.0)) / 1920.0
+		var cx := float(c.get("cap_x", _meta_grid_w * 0.5)) / maxf(1.0, _meta_grid_w)
+		var cy := float(c.get("cap_y", _meta_grid_h * 0.5)) / maxf(1.0, _meta_grid_h)
 		var pt := r.position + Vector2(cx * r.size.x, cy * r.size.y)
 		var amb := DesignTokens.ACCENT_AMBER
 		_map_canvas.draw_arc(pt, 10.0, 0.0, TAU, 24, amb, 1.5)
@@ -3031,3 +3098,332 @@ func _refresh_save_list() -> void:
 
 func get_lobby_name() -> String:
 	return _lobby_name_edit.text.strip_edges() if _lobby_name_edit != null else "Партия Pixel-War"
+
+
+# =========================================================================
+# SANDBOX+ CONFIGURATOR MODAL (DIGITAL HQ GRAPHITE + AMBER)
+# =========================================================================
+func _sync_sandbox_to_lobby() -> void:
+	if _mp_lobby_active and _pending_mp_mode == "host_lobby":
+		GameBridge.host_broadcast_roster()
+
+
+func _refresh_sandbox_mode_ui() -> void:
+	if _mode_std_btn == null or _mode_sbx_btn == null:
+		return
+	var is_client_locked := (_mp_lobby_active and _pending_mp_mode == "client_lobby")
+	var is_save_locked := (_pending_save_path != "" or not _active_save_source_meta.is_empty())
+	var sbx_on := bool(GameBridge.sandbox_config.get("enabled", false))
+	var edit_locked := is_client_locked or is_save_locked
+	_mode_std_btn.disabled = edit_locked
+	_mode_sbx_btn.disabled = edit_locked
+	DesignTokens.style_button(_mode_std_btn, "recessed" if sbx_on else "steel", 6, 3)
+	DesignTokens.style_button(_mode_sbx_btn, "amber" if sbx_on else "recessed", 6, 3)
+	if _sbx_cfg_btn != null:
+		_sbx_cfg_btn.visible = sbx_on
+		_sbx_cfg_btn.text = "Просмотр" if is_client_locked else "Настроить"
+		_sbx_cfg_btn.disabled = false
+	if _sbx_summary_lbl != null:
+		if sbx_on:
+			var cfg := GameBridge.sandbox_config
+			var perm_ru := "Все игроки" if int(cfg.get("mp_permission", 0)) == 1 else "Только хост"
+			var tags: Array[String] = ["Права: %s" % perm_ru]
+			if bool(cfg.get("infinite_treasury", false)): tags.append("Казна ∞")
+			if float(cfg.get("start_economy_mult", 1.0)) > 1.01: tags.append("Экон. x%d" % int(round(float(cfg.get("start_economy_mult", 1.0)))))
+			if bool(cfg.get("instant_build", false)): tags.append("Мгн. стройка")
+			if bool(cfg.get("instant_train", false)): tags.append("Мгн. найм")
+			if bool(cfg.get("infinite_nukes", false)): tags.append("ЯО ∞")
+			if bool(cfg.get("passive_ai", false)): tags.append("Пассив. ИИ")
+			_sbx_summary_lbl.text = "ПЕСОЧНИЦА: " + " | ".join(tags)
+			_sbx_summary_lbl.visible = true
+		else:
+			_sbx_summary_lbl.visible = false
+
+
+func _build_sandbox_settings_modal() -> void:
+	_sandbox_modal = ColorRect.new()
+	_sandbox_modal.name = "SandboxSettingsModal"
+	_sandbox_modal.z_index = 28
+	_sandbox_modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_sandbox_modal.color = Color(0.0, 0.0, 0.0, 0.0)
+	_sandbox_modal.visible = false
+	DesignTokens.attach_glass_blur(_sandbox_modal, 0.72, 2.0, Color(0, 0, 0, 0), false)
+	add_child(_sandbox_modal)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_sandbox_modal.add_child(center)
+
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(880, 560)
+	card.add_theme_stylebox_override("panel", DesignTokens.make_flat(Color("#0E1117"), Color("#F59E0B"), 1, 1, 18, 14, 12))
+	DesignTokens.attach_corner_ticks(card, Color("#F59E0B"), 10.0, 1.5)
+	center.add_child(card)
+
+	var root_vb := VBoxContainer.new()
+	root_vb.add_theme_constant_override("separation", 10)
+	card.add_child(root_vb)
+
+	# Header
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 10)
+	root_vb.add_child(hdr)
+	var ic := TextureRect.new()
+	ic.texture = IconLibrary.get_icon("settings")
+	ic.custom_minimum_size = Vector2(18, 18)
+	ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	ic.modulate = Color("#F59E0B")
+	hdr.add_child(ic)
+	var title := Label.new()
+	title.text = "НАСТРОЙКА РЕЖИМА «ПЕСОЧНИЦА (SANDBOX+)»"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.apply_display(title, 15, true, Color("#F59E0B"))
+	hdr.add_child(title)
+	var close_x := Button.new()
+	close_x.icon = IconLibrary.get_icon("close")
+	close_x.custom_minimum_size = Vector2(28, 28)
+	DesignTokens.style_button(close_x, "ghost", 3, 2)
+	close_x.pressed.connect(func():
+		_sandbox_modal.visible = false
+		AudioSynth.play_click()
+	)
+	hdr.add_child(close_x)
+
+	# Presets Row
+	var prow := HBoxContainer.new()
+	prow.add_theme_constant_override("separation", 6)
+	root_vb.add_child(prow)
+	var plbl := Label.new()
+	plbl.text = "Пресеты:"
+	DesignTokens.apply_ui(plbl, 11, "medium", DesignTokens.TEXT_SECONDARY)
+	prow.add_child(plbl)
+	var presets := [
+		["balance_test", "Тест баланса", "steel"],
+		["total_chaos", "Полный хаос", "danger"],
+		["builder", "Строитель", "sage"],
+		["reset", "Сброс", "recessed"],
+	]
+	var preset_btns: Array[Button] = []
+	for pdef in presets:
+		var pb := Button.new()
+		pb.text = str(pdef[1])
+		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pb.custom_minimum_size = Vector2(0, 28)
+		DesignTokens.style_button(pb, str(pdef[2]), 8, 3)
+		DesignTokens.apply_ui(pb, 11, "semibold", DesignTokens.TEXT_PRIMARY)
+		var pkey := str(pdef[0])
+		pb.pressed.connect(func():
+			GameBridge.sandbox_config = GameBridge.sandbox_preset(pkey)
+			_load_sandbox_widgets_from_config()
+			_refresh_sandbox_mode_ui()
+			_sync_sandbox_to_lobby()
+			AudioSynth.play_click()
+		)
+		prow.add_child(pb)
+		preset_btns.append(pb)
+	_sbx_widgets["_preset_btns"] = preset_btns
+
+	# Scrollable 2-column body (fits 1280x720..4K cleanly!)
+	var sc := ScrollContainer.new()
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	root_vb.add_child(sc)
+
+	var cols := HBoxContainer.new()
+	cols.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cols.add_theme_constant_override("separation", 12)
+	sc.add_child(cols)
+
+	var col_l := VBoxContainer.new()
+	col_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col_l.add_theme_constant_override("separation", 8)
+	cols.add_child(col_l)
+
+	var col_r := VBoxContainer.new()
+	col_r.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col_r.add_theme_constant_override("separation", 8)
+	cols.add_child(col_r)
+
+	# Helper to create recessed section card
+	var make_sec := func(parent: Control, hdr_txt: String) -> VBoxContainer:
+		var pc := PanelContainer.new()
+		pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pc.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 8, DesignTokens.BORDER_GRID))
+		parent.add_child(pc)
+		var vb := VBoxContainer.new()
+		vb.add_theme_constant_override("separation", 5)
+		pc.add_child(vb)
+		var hl := Label.new()
+		hl.text = hdr_txt
+		DesignTokens.apply_display(hl, 11, true, Color("#F59E0B"))
+		vb.add_child(hl)
+		return vb
+
+	var add_cb := func(parent: Control, key: String, label_txt: String) -> CheckBox:
+		var cb := CheckBox.new()
+		cb.text = label_txt
+		DesignTokens.apply_ui(cb, 11, "regular", DesignTokens.TEXT_PRIMARY)
+		parent.add_child(cb)
+		_sbx_widgets[key] = cb
+		return cb
+
+	# Group 1: Multiplayer permissions
+	var g_mp: VBoxContainer = make_sec.call(col_l, "ПРАВА В МУЛЬТИПЛЕЕРЕ")
+	var mp_row := HBoxContainer.new()
+	mp_row.add_theme_constant_override("separation", 8)
+	g_mp.add_child(mp_row)
+	var mp_l := Label.new(); mp_l.text = "Доступ к инструментам:"; DesignTokens.apply_ui(mp_l, 11, "medium", DesignTokens.TEXT_SECONDARY)
+	mp_row.add_child(mp_l)
+	var mp_opt := OptionButton.new()
+	mp_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mp_opt.add_item("Только хост")
+	mp_opt.add_item("Все игроки")
+	mp_row.add_child(mp_opt)
+	_sbx_widgets["mp_permission"] = mp_opt
+	add_cb.call(g_mp, "forbid_tools_in_combat", "Запретить инструменты во время боя")
+
+	# Group 2: Economy
+	var g_eco: VBoxContainer = make_sec.call(col_l, "ЭКОНОМИКА И РЕСУРСЫ")
+	add_cb.call(g_eco, "infinite_treasury", "Бесконечная казна (неснижаемый резерв)")
+	var em_row := HBoxContainer.new()
+	em_row.add_theme_constant_override("separation", 8)
+	g_eco.add_child(em_row)
+	var em_l := Label.new(); em_l.text = "Стартовый множитель казны/ВВП:"; em_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.apply_ui(em_l, 11, "regular", DesignTokens.TEXT_PRIMARY)
+	var em_spin := SpinBox.new(); em_spin.min_value = 1; em_spin.max_value = 100; em_spin.step = 1; em_spin.suffix = "x"; em_spin.custom_minimum_size = Vector2(88, 26)
+	em_row.add_child(em_l); em_row.add_child(em_spin)
+	_sbx_widgets["start_economy_mult"] = em_spin
+	add_cb.call(g_eco, "infinite_resources", "Бесконечные ресурсы, топливо и еда")
+	add_cb.call(g_eco, "disable_famine", "Отключить голод и дефициты продовольствия")
+	add_cb.call(g_eco, "disable_inflation_defaults", "Отключить инфляцию и суверенные дефолты")
+
+	# Group 3: Army & Construction
+	var g_mil: VBoxContainer = make_sec.call(col_l, "АРМИЯ, СТРОЙКА И НАУКА")
+	add_cb.call(g_mil, "instant_build", "Мгновенное строительство (1 тик)")
+	add_cb.call(g_mil, "instant_train", "Мгновенный найм и выпуск юнитов")
+	add_cb.call(g_mil, "unlimited_supply_cap", "Безлимитное снабжение (без штрафа перелимита)")
+	add_cb.call(g_mil, "infinite_manpower", "Бесконечные рекруты (людской резерв)")
+	add_cb.call(g_mil, "free_army_upkeep", "Бесплатное содержание армии")
+	var rs_row := HBoxContainer.new()
+	rs_row.add_theme_constant_override("separation", 8)
+	g_mil.add_child(rs_row)
+	var rs_l := Label.new(); rs_l.text = "Скорость исследований:"; rs_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.apply_ui(rs_l, 11, "regular", DesignTokens.TEXT_PRIMARY)
+	var rs_spin := SpinBox.new(); rs_spin.min_value = 1; rs_spin.max_value = 20; rs_spin.step = 1; rs_spin.suffix = "x"; rs_spin.custom_minimum_size = Vector2(88, 26)
+	rs_row.add_child(rs_l); rs_row.add_child(rs_spin)
+	_sbx_widgets["research_speed_mult"] = rs_spin
+	add_cb.call(g_mil, "unlock_all_techs", "Все технологии открыты со старта")
+
+	# Group 4: Nuclear Weapons
+	var g_nuk: VBoxContainer = make_sec.call(col_r, "ЯДЕРНОЕ ОРУЖИЕ")
+	add_cb.call(g_nuk, "infinite_nukes", "Бесконечные тактические и стратегические боеголовки")
+	add_cb.call(g_nuk, "bypass_nuke_reqs", "Пуск без требований технологий и ядерных шахт")
+	add_cb.call(g_nuk, "disable_abm_intercept", "Отключить перехват ПВО / ПРО")
+	var fl_row := HBoxContainer.new()
+	fl_row.add_theme_constant_override("separation", 8)
+	g_nuk.add_child(fl_row)
+	var fl_l := Label.new(); fl_l.text = "Радиационное заражение:"; DesignTokens.apply_ui(fl_l, 11, "medium", DesignTokens.TEXT_SECONDARY)
+	fl_row.add_child(fl_l)
+	var fl_opt := OptionButton.new()
+	fl_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	fl_opt.add_item("Обычное")
+	fl_opt.add_item("Быстрый распад (5x)")
+	fl_opt.add_item("Отключено")
+	fl_row.add_child(fl_opt)
+	_sbx_widgets["fallout_mode"] = fl_opt
+
+	# Group 5: AI & Diplomacy
+	var g_dip: VBoxContainer = make_sec.call(col_r, "ИИ И ДИПЛОМАТИЯ")
+	add_cb.call(g_dip, "passive_ai", "Пассивный ИИ (не объявляет войны без провокации)")
+	add_cb.call(g_dip, "disable_infamy_sanctions", "Отключить мировую агрессию и санкции ООН")
+	add_cb.call(g_dip, "disable_diplo_cooldowns", "Убрать кулдауны и перемирия")
+	add_cb.call(g_dip, "allow_country_switch", "Разрешить смену управляемой страны на лету")
+
+	# Security note
+	var note_pc := PanelContainer.new()
+	note_pc.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_AMBER_DIM, Color("#F59E0B"), 3, 1, 1, 1, 1, 10, 7))
+	col_r.add_child(note_pc)
+	var note_l := Label.new()
+	note_l.autowrap_mode = TextServer.AUTOWRAP_WORD
+	note_l.text = "В обычном режиме «Песочница» жёстко заблокирована и не может быть включена во время партии. В сетевой игре все команды Песочницы исполняются на хосте с полной синхронизацией состояния."
+	DesignTokens.apply_ui(note_l, 11, "regular", DesignTokens.TEXT_PRIMARY)
+	note_pc.add_child(note_l)
+
+	# Footer buttons
+	var frow := HBoxContainer.new()
+	frow.add_theme_constant_override("separation", 10)
+	frow.alignment = BoxContainer.ALIGNMENT_END
+	root_vb.add_child(frow)
+	var can_b := Button.new()
+	can_b.text = "Закрыть"
+	can_b.custom_minimum_size = Vector2(120, 36)
+	DesignTokens.style_button(can_b, "normal", 10, 5)
+	can_b.pressed.connect(func():
+		_sandbox_modal.visible = false
+		AudioSynth.play_click()
+	)
+	frow.add_child(can_b)
+	var save_b := Button.new()
+	save_b.text = "ПРИМЕНИТЬ НАСТРОЙКИ"
+	save_b.icon = IconLibrary.get_icon("check")
+	save_b.custom_minimum_size = Vector2(210, 36)
+	DesignTokens.style_chamfer_cta(save_b, "amber", 8.0, 12, 5)
+	save_b.pressed.connect(func():
+		_save_sandbox_widgets_to_config()
+		_refresh_sandbox_mode_ui()
+		_sync_sandbox_to_lobby()
+		_sandbox_modal.visible = false
+		AudioSynth.play_confirm()
+	)
+	frow.add_child(save_b)
+	_sbx_widgets["_save_btn"] = save_b
+
+
+func open_sandbox_modal() -> void:
+	if _sandbox_modal == null:
+		return
+	_load_sandbox_widgets_from_config()
+	var read_only := (_mp_lobby_active and _pending_mp_mode == "client_lobby")
+	for k in _sbx_widgets.keys():
+		var w = _sbx_widgets[k]
+		if k == "_preset_btns":
+			for pb: Button in w:
+				pb.disabled = read_only
+		elif k == "_save_btn":
+			(w as Button).visible = not read_only
+		elif w is BaseButton:
+			(w as BaseButton).disabled = read_only
+		elif w is SpinBox:
+			(w as SpinBox).editable = not read_only
+	_sandbox_modal.visible = true
+
+
+func _load_sandbox_widgets_from_config() -> void:
+	var cfg := GameBridge.sandbox_config
+	for k in _sbx_widgets.keys():
+		if str(k).begins_with("_"):
+			continue
+		var w = _sbx_widgets[k]
+		if w is CheckBox:
+			(w as CheckBox).button_pressed = bool(cfg.get(k, false))
+		elif w is OptionButton:
+			(w as OptionButton).selected = clampi(int(cfg.get(k, 0)), 0, (w as OptionButton).item_count - 1)
+		elif w is SpinBox:
+			(w as SpinBox).value = float(cfg.get(k, 1.0))
+
+
+func _save_sandbox_widgets_to_config() -> void:
+	var cfg := GameBridge.sandbox_config.duplicate(true)
+	cfg["enabled"] = true
+	for k in _sbx_widgets.keys():
+		if str(k).begins_with("_"):
+			continue
+		var w = _sbx_widgets[k]
+		if w is CheckBox:
+			cfg[k] = (w as CheckBox).button_pressed
+		elif w is OptionButton:
+			cfg[k] = (w as OptionButton).selected
+		elif w is SpinBox:
+			cfg[k] = float((w as SpinBox).value)
+	GameBridge.sandbox_config = cfg

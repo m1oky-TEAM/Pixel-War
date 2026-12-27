@@ -42,6 +42,7 @@ const DEFAULT_SCHEMA: Array = [
 	{"id": "ui_settings", "cat": "Окна и вкладки", "label": "Настройки и управление", "key": KEY_O, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
 	{"id": "ui_event_log", "cat": "Окна и вкладки", "label": "Сводка штаба", "key": KEY_I, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
 	{"id": "ui_quick_help", "cat": "Окна и вкладки", "label": "Памятка новичкам", "key": KEY_F7, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
+	{"id": "ui_sandbox", "cat": "Окна и вкладки", "label": "Инструменты Песочницы", "key": KEY_F12, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
 
 	# --- Армия и удары ---
 	{"id": "tool_select", "cat": "Армия и удары", "label": "Инструмент: Выбор", "key": KEY_Q, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},

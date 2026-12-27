@@ -32,6 +32,55 @@
 
 namespace godot {
 
+inline String to_gd_utf8(const char *s) {
+    return (s && s[0] != '\0') ? String::utf8(s) : String("");
+}
+inline String to_gd_utf8(const std::string &s) {
+    return s.empty() ? String("") : String::utf8(s.c_str());
+}
+
+struct PendingDiploProposal {
+    int32_t id = 0;
+    int32_t actor_id = 0;
+    int32_t target_id = 0;
+    std::string action_type; // "make_colony", "unify_country", "annex_colony", "invite_alliance", "join_alliance", "non_aggression", "mil_access", "make_peace", "white_peace"
+    std::string extra;
+    std::string summary_ru;
+    int32_t created_day = 0;
+    int32_t expires_day = 0;
+    uint8_t status = 0; // 0=OPEN, 1=ACCEPTED, 2=REJECTED, 3=EXPIRED
+};
+
+struct SandboxSettings {
+    bool enabled = false;
+    uint8_t mp_permission = 0; // 0=HOST_ONLY, 1=ALL_PLAYERS
+    bool forbid_tools_in_combat = false;
+    // Economy
+    bool infinite_treasury = false;
+    float start_economy_mult = 1.0f; // 1.0..100.0
+    bool infinite_resources = false;
+    bool disable_famine = false;
+    bool disable_inflation_defaults = false;
+    // Army & Construction
+    bool instant_build = false;
+    bool instant_train = false;
+    bool unlimited_supply_cap = false;
+    bool infinite_manpower = false;
+    bool free_army_upkeep = false;
+    float research_speed_mult = 1.0f; // 1.0..20.0
+    bool unlock_all_techs = false;
+    // Nuclear
+    bool infinite_nukes = false;
+    bool bypass_nuke_reqs = false;
+    bool disable_abm_intercept = false;
+    uint8_t fallout_mode = 0; // 0=normal, 1=fast_decay, 2=disabled
+    // AI & Diplomacy
+    bool passive_ai = false;
+    bool disable_infamy_sanctions = false;
+    bool disable_diplo_cooldowns = false;
+    bool allow_country_switch = false;
+};
+
 struct TechDef {
     std::string id;
     std::string name;
@@ -227,13 +276,17 @@ struct UnitSpatialGrid {
     }
 
     inline int32_t cell_x(float x) const {
-        return std::clamp(static_cast<int32_t>(x * inv_cell), 0, cols - 1);
+        if (cols <= 1) return 0;
+        int32_t c = static_cast<int32_t>(std::floor(x * inv_cell)) % cols;
+        return (c < 0) ? (c + cols) : c;
     }
     inline int32_t cell_y(float y) const {
         return std::clamp(static_cast<int32_t>(y * inv_cell), 0, rows - 1);
     }
     inline int32_t fast_cell_x(float x) const {
-        return std::clamp(static_cast<int32_t>(x * fast_inv_cell), 0, fast_cols - 1);
+        if (fast_cols <= 1) return 0;
+        int32_t c = static_cast<int32_t>(std::floor(x * fast_inv_cell)) % fast_cols;
+        return (c < 0) ? (c + fast_cols) : c;
     }
     inline int32_t fast_cell_y(float y) const {
         return std::clamp(static_cast<int32_t>(y * fast_inv_cell), 0, fast_rows - 1);
@@ -259,10 +312,12 @@ struct UnitSpatialGrid {
         int32_t cx = cell_x(x);
         int32_t cy = cell_y(y);
         int32_t y0 = std::max(0, cy - 1), y1 = std::min(rows - 1, cy + 1);
-        int32_t x0 = std::max(0, cx - 1), x1 = std::min(cols - 1, cx + 1);
+        int32_t dx_min = (cols >= 3) ? -1 : 0;
+        int32_t dx_max = (cols >= 3) ? 1 : (cols - 1);
         for (int32_t by = y0; by <= y1; ++by) {
             size_t row_off = static_cast<size_t>(by) * static_cast<size_t>(cols);
-            for (int32_t bx = x0; bx <= x1; ++bx) {
+            for (int32_t dx = dx_min; dx <= dx_max; ++dx) {
+                int32_t bx = (cols >= 3) ? ((cx + dx + cols) % cols) : dx;
                 for (uint32_t uidx : buckets[row_off + static_cast<size_t>(bx)]) {
                     fn(uidx);
                 }
@@ -277,10 +332,13 @@ struct UnitSpatialGrid {
         int32_t cy = cell_y(y);
         int32_t r_cells = std::clamp(static_cast<int32_t>(std::ceil(radius * inv_cell)), 1, 6);
         int32_t y0 = std::max(0, cy - r_cells), y1 = std::min(rows - 1, cy + r_cells);
-        int32_t x0 = std::max(0, cx - r_cells), x1 = std::min(cols - 1, cx + r_cells);
+        bool full_x = (r_cells * 2 + 1 >= cols);
+        int32_t dx_min = full_x ? 0 : -r_cells;
+        int32_t dx_max = full_x ? (cols - 1) : r_cells;
         for (int32_t by = y0; by <= y1; ++by) {
             size_t row_off = static_cast<size_t>(by) * static_cast<size_t>(cols);
-            for (int32_t bx = x0; bx <= x1; ++bx) {
+            for (int32_t dx = dx_min; dx <= dx_max; ++dx) {
+                int32_t bx = full_x ? dx : ((cx + dx + cols * 8) % cols);
                 for (uint32_t uidx : buckets[row_off + static_cast<size_t>(bx)]) {
                     fn(uidx);
                 }
@@ -294,10 +352,12 @@ struct UnitSpatialGrid {
         int32_t cx = fast_cell_x(x);
         int32_t cy = fast_cell_y(y);
         int32_t y0 = std::max(0, cy - 1), y1 = std::min(fast_rows - 1, cy + 1);
-        int32_t x0 = std::max(0, cx - 1), x1 = std::min(fast_cols - 1, cx + 1);
+        int32_t dx_min = (fast_cols >= 3) ? -1 : 0;
+        int32_t dx_max = (fast_cols >= 3) ? 1 : (fast_cols - 1);
         for (int32_t by = y0; by <= y1; ++by) {
             size_t row_off = static_cast<size_t>(by) * static_cast<size_t>(fast_cols);
-            for (int32_t bx = x0; bx <= x1; ++bx) {
+            for (int32_t dx = dx_min; dx <= dx_max; ++dx) {
+                int32_t bx = (fast_cols >= 3) ? ((cx + dx + fast_cols) % fast_cols) : dx;
                 for (const SpatialUnitEntry &e : fast_buckets[row_off + static_cast<size_t>(bx)]) {
                     fn(e);
                 }
@@ -743,10 +803,6 @@ class PixelWarSim : public Node {
     GDCLASS(PixelWarSim, Node)
 
 public:
-    static constexpr int32_t CHUNK_COLS = 16;
-    static constexpr int32_t CHUNK_ROWS = 8;
-    static constexpr int32_t CHUNK_COUNT = CHUNK_COLS * CHUNK_ROWS; // 128 chunks (240x240 exact squares)
-
     static constexpr uint8_t DIPLO_WAR      = 0x01u;
     static constexpr uint8_t DIPLO_ALLY     = 0x02u;
     static constexpr uint8_t DIPLO_ACCESS   = 0x04u;
@@ -757,6 +813,12 @@ private:
     bool initialized = false;
     int32_t grid_w = 1024;
     int32_t grid_h = 512;
+    int32_t chunk_cols = 16;
+    int32_t chunk_rows = 8;
+    int32_t chunk_count = 128;
+    SandboxSettings sandbox;
+    bool sandbox_start_mult_applied = false;
+    uint64_t net_last_sandbox_hash = 0;
     int32_t difficulty = 1;
     uint64_t sim_tick = 0;
     int32_t game_year = 2026;
@@ -796,6 +858,7 @@ private:
     int32_t next_aid_req_id = 1;
     int32_t next_ultimatum_id = 1;
     int32_t next_transfer_offer_id = 1;
+    int32_t next_diplo_prop_id = 1;
     uint64_t next_action_seq_id = 1;
     uint32_t eco_ai_rr_cursor = 0;
     uint64_t geo_net_version = 1;
@@ -818,6 +881,7 @@ private:
     std::vector<SecurityGuarantee> security_guarantees;
     std::vector<UltimatumOffer> active_ultimatums;
     std::vector<TransferOffer> transfer_offers;
+    std::vector<PendingDiploProposal> pending_diplo_proposals;
     std::unordered_map<uint64_t, int32_t> ultimatum_cooldown_until_day;
     std::unordered_map<uint64_t, int32_t> fear_memory_bonus;
     std::vector<int32_t> scratch_silos_by_cid; // Reusable buffer (eliminates per-tick unordered_map!)
@@ -963,7 +1027,7 @@ private:
 
     // Reusable hot-loop buffers for step_units_and_combat() / step_lasso_capture() / AI / Supply (ZERO per-tick mallocs!)
     struct CountryEcoAcc {
-        int32_t civ = 0, mil = 0, infra = 0, pow = 0, oil = 0, steel = 0, tung = 0, uran = 0, farm = 0;
+        int32_t civ = 0, mil = 0, infra = 0, pow = 0, oil = 0, steel = 0, tung = 0, uran = 0, farm = 0, house_dist = 0;
         int32_t unit_cnt = 0;
         int64_t pop = 0, house = 0, active_army = 0;
         int64_t core_pop = 0, tax_pop = 0;
@@ -1226,8 +1290,8 @@ private:
     bool regions_dirty = true;
     bool palette_dirty = true;
     bool supply_dirty = true;
-    uint64_t dirty_chunk_mask[2] = {~0ULL, ~0ULL};
-    uint64_t dirty_region_chunk_mask[2] = {~0ULL, ~0ULL};
+    std::vector<uint64_t> dirty_chunk_mask{ ~0ULL, ~0ULL };
+    std::vector<uint64_t> dirty_region_chunk_mask{ ~0ULL, ~0ULL };
     std::vector<uint32_t> net_dirty_cells;
     std::unordered_set<uint32_t> net_dirty_set;
     std::unordered_set<int32_t> net_dirty_regions;
@@ -1365,11 +1429,73 @@ private:
         else cell_flags[idx] &= static_cast<uint8_t>(~0x80u);
     }
 
-    inline int32_t chunk_x0(int32_t cx) const { return (cx * grid_w) / CHUNK_COLS; }
-    inline int32_t chunk_x1(int32_t cx) const { return ((cx + 1) * grid_w) / CHUNK_COLS; }
-    inline int32_t chunk_y0(int32_t cy) const { return (cy * grid_h) / CHUNK_ROWS; }
-    inline int32_t chunk_y1(int32_t cy) const { return ((cy + 1) * grid_h) / CHUNK_ROWS; }
-    inline float grid_scale_factor() const { return std::max(0.5f, static_cast<float>(grid_w) / 1536.0f); }
+    inline void configure_chunk_grid() {
+        if (grid_w >= 4800 && grid_h >= 2400) {
+            chunk_cols = 24;
+            chunk_rows = 12;
+        } else {
+            chunk_cols = 16;
+            chunk_rows = 8;
+        }
+        chunk_count = chunk_cols * chunk_rows;
+        const size_t words = static_cast<size_t>((chunk_count + 63) / 64);
+        dirty_chunk_mask.assign(words, ~0ULL);
+        dirty_region_chunk_mask.assign(words, ~0ULL);
+    }
+    inline int32_t chunk_x0(int32_t cx) const { return (cx * grid_w) / std::max(1, chunk_cols); }
+    inline int32_t chunk_x1(int32_t cx) const { return ((cx + 1) * grid_w) / std::max(1, chunk_cols); }
+    inline int32_t chunk_y0(int32_t cy) const { return (cy * grid_h) / std::max(1, chunk_rows); }
+    inline int32_t chunk_y1(int32_t cy) const { return ((cy + 1) * grid_h) / std::max(1, chunk_rows); }
+    inline float grid_scale_factor() const {
+        if (grid_w <= 3840) return std::max(0.5f, static_cast<float>(grid_w) / 1536.0f);
+        return 2.5f + static_cast<float>(grid_w - 3840) / 5485.0f;
+    }
+
+    // Unified Cylindrical World Math (X = seamless wrap around 0..grid_w, Y = pole clamp)
+    inline float wrap_x(float x) const {
+        if (grid_w <= 0) return 0.0f;
+        const float w = static_cast<float>(grid_w);
+        float r = std::fmod(x, w);
+        if (r < 0.0f) r += w;
+        if (r >= w) r -= w;
+        return r;
+    }
+    inline int32_t wrap_ix(int32_t x) const {
+        if (grid_w <= 0) return 0;
+        int32_t r = x % grid_w;
+        return (r < 0) ? (r + grid_w) : r;
+    }
+    inline float clamp_y(float y) const {
+        return std::clamp(y, 1.0f, static_cast<float>(std::max(2, grid_h - 2)));
+    }
+    inline int32_t clamp_iy(int32_t y) const {
+        return std::clamp(y, 0, std::max(0, grid_h - 1));
+    }
+    inline float wrap_dx(float from_x, float to_x) const {
+        float dx = to_x - from_x;
+        if (grid_w > 0) {
+            const float w = static_cast<float>(grid_w);
+            const float hw = w * 0.5f;
+            if (dx > hw) dx -= w;
+            else if (dx < -hw) dx += w;
+        }
+        return dx;
+    }
+    inline float wrap_dist_sq(float x0, float y0, float x1, float y1) const {
+        const float dx = wrap_dx(x0, x1);
+        const float dy = y1 - y0;
+        return dx * dx + dy * dy;
+    }
+    inline float wrap_dist(float x0, float y0, float x1, float y1) const {
+        return std::sqrt(wrap_dist_sq(x0, y0, x1, y1));
+    }
+    inline float wrap_lerp_x(float x0, float x1, float t) const {
+        return wrap_x(x0 + wrap_dx(x0, x1) * t);
+    }
+
+    bool check_sandbox_auth(int32_t actor_cid, bool actor_is_host, std::string &err_out) const;
+    uint64_t compute_sandbox_hash() const;
+    void apply_sandbox_world_effects();
 
     inline CountryData *get_country_ptr(int32_t cid) const {
         return (cid > 0 && static_cast<size_t>(cid) < country_by_id.size()) ? country_by_id[static_cast<size_t>(cid)] : nullptr;
@@ -1463,6 +1589,10 @@ private:
     void init_ai_doctrines_from_seed();
     double compute_bloc_effective_power(int32_t target_cid, int32_t exclude_cid = 0) const;
     bool has_overland_border_contact(int32_t a, int32_t b, float *out_mtn_frac = nullptr) const;
+    bool has_wide_water_between(float x0, float y0, float x1, float y1, int32_t min_water_px = 2) const;
+    int32_t count_local_land_cells(int32_t cx, int32_t cy, int32_t radius) const;
+    void refresh_country_daily_income_preview(int32_t cid);
+    bool execute_diplomacy_action_authorized(int32_t actor_id, int32_t target_id, const std::string &act, const std::string &extra_s, bool consent_granted);
     bool has_clear_water_los(float x0, float y0, float x1, float y1) const;
     Vector2 find_nearest_water_cell(float tx, float ty, float max_radius) const;
     Vector2 find_country_naval_water_spawn(int32_t country_id, float prefer_x, float prefer_y) const;
@@ -1706,7 +1836,11 @@ public:
     Dictionary evaluate_diplomacy_proposal(int32_t actor_id, int32_t target_id, const String &proposal_type) const;
     bool cmd_diplomacy_action(int32_t actor_id, int32_t target_id, const String &action_type, const String &extra);
     Dictionary cmd_diplomacy_action_ex(int32_t actor_id, int32_t target_id, const String &action_type, const String &extra);
-    Dictionary cmd_join_ally_war(int32_t actor_id, int32_t ally_id);
+    Dictionary cmd_join_ally_war(int32_t actor_id, int32_t ally_id, int32_t enemy_id = 0);
+    Dictionary cmd_kick_alliance_member(int32_t actor_id, int32_t alliance_id, int32_t target_cid);
+    Dictionary cmd_leave_alliance(int32_t actor_id, int32_t alliance_id = 0);
+    Dictionary cmd_respond_diplo_proposal(int32_t responder_id, int32_t prop_id, bool accept);
+    Dictionary get_pending_diplo_proposals(int32_t country_id) const;
     Dictionary cmd_send_expeditionary_corps(int32_t sender_id, int32_t ally_id, const PackedInt64Array &unit_ids, int32_t count);
     Dictionary cmd_send_ally_subsidy(int32_t sender_id, int32_t ally_id, int64_t money_cents, int32_t steel_units, int32_t fuel_units, const String &equip_unit_type);
     int32_t count_expeditionary_units(int32_t owner_id, int32_t host_id) const;
@@ -1724,7 +1858,7 @@ public:
 
     // Fast GPU Chunked & Full Texture Exports
     Vector2i get_grid_size() const { return Vector2i(grid_w, grid_h); }
-    Vector2i get_chunk_grid() const { return Vector2i(CHUNK_COLS, CHUNK_ROWS); }
+    Vector2i get_chunk_grid() const { return Vector2i(chunk_cols, chunk_rows); }
     Rect2i get_chunk_rect(int32_t cx, int32_t cy) const;
     PackedInt32Array pop_dirty_chunks();
     PackedInt32Array pop_dirty_region_chunks();
@@ -1917,6 +2051,20 @@ public:
     bool get_show_trade_routes_layer() const { return show_trade_routes_layer; }
     Dictionary verify_ledger_conservation() const;
     int64_t compute_state_hash() const;
+
+    // =================== CONFIGURABLE SANDBOX+ MODE (SP & MP AUTHORITATIVE) ===================
+    Dictionary get_sandbox_settings() const;
+    Dictionary cmd_sandbox_set_config(bool actor_is_host, const Dictionary &cfg);
+    Dictionary cmd_sandbox_spawn_unit(int32_t actor_cid, int32_t target_cid, const String &unit_type,
+                                      float wx, float wy, int32_t count, bool actor_is_host);
+    Dictionary cmd_sandbox_grant_resources(int32_t actor_cid, int32_t target_cid, const String &op,
+                                           int64_t amount, bool actor_is_host);
+    Dictionary cmd_sandbox_diplomacy(int32_t actor_cid, int32_t cid_a, int32_t cid_b,
+                                     const String &op, int32_t extra_id, bool actor_is_host);
+    Dictionary cmd_sandbox_paint_region(int32_t actor_cid, int32_t target_cid, float wx, float wy,
+                                        float radius_px, bool whole_region, bool actor_is_host);
+    Dictionary cmd_sandbox_test_nuke(int32_t actor_cid, int32_t attacker_cid, float wx, float wy,
+                                     bool strategic, bool actor_is_host);
 };
 
 } // namespace godot

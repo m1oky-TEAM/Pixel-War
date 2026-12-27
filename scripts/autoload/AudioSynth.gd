@@ -33,6 +33,7 @@ var _pool_cursor: int = 0
 
 var _camera_ref: Camera2D = null
 var _map_scale: float = 1.0
+var _world_w: float = 5760.0
 var _is_headless: bool = false
 var _bus_ui_name: StringName = &"Master"
 var _bus_dry_name: StringName = &"Master"
@@ -116,9 +117,10 @@ func _setup_audio_buses() -> void:
 		AudioServer.add_bus_effect(idx, rev)
 
 
-func bind_camera(cam: Camera2D, scale_val: float = 1.0) -> void:
+func bind_camera(cam: Camera2D, scale_val: float = 1.0, world_w: float = 5760.0) -> void:
 	_camera_ref = cam
 	_map_scale = maxf(0.1, scale_val)
+	_world_w = maxf(256.0, world_w)
 
 
 func _load_all_wavs() -> void:
@@ -206,10 +208,12 @@ func _compute_spatial_fast(cell_x: float, cell_y: float, min_zoom: float = 1.15)
 	var cam_pos := _camera_ref.position
 	var wx := cell_x * _map_scale
 	var wy := cell_y * _map_scale
-	if wx < cam_pos.x - half_ext.x or wx > cam_pos.x + half_ext.x or wy < cam_pos.y - half_ext.y or wy > cam_pos.y + half_ext.y:
+	var dx := fposmod((wx - cam_pos.x) + _world_w * 0.5, _world_w) - _world_w * 0.5
+	var dy := wy - cam_pos.y
+	if absf(dx) > half_ext.x or absf(dy) > half_ext.y:
 		return false
 	var max_rad := maxf(1.0, half_ext.length())
-	var dist_norm := clampf(Vector2(wx - cam_pos.x, wy - cam_pos.y).length() / max_rad, 0.0, 1.0)
+	var dist_norm := clampf(Vector2(dx, dy).length() / max_rad, 0.0, 1.0)
 	var z_factor := clampf((z - min_zoom) / 2.2, 0.18, 1.0)
 	_sp_dry = clampf((1.0 - dist_norm * 0.78) * z_factor, 0.0, 1.0)
 	_sp_echo = clampf((0.24 + dist_norm * 0.56) * z_factor, 0.0, 1.0)

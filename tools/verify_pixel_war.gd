@@ -39,15 +39,15 @@ func _initialize() -> void:
 		"res://data/units.json",
 		1)
 	if not ok_load:
-		_fail("Failed to load 3840x1920 baked world!")
+		_fail("Failed to load 5760x2880 baked world!")
 		return
 	var load_ms := Time.get_ticks_msec() - t0
 	var gsize: Vector2i = sim.call("get_grid_size")
-	if gsize != Vector2i(3840, 1920):
-		_fail("Expected 3840x1920 grid, got %dx%d" % [gsize.x, gsize.y])
+	if gsize != Vector2i(5760, 2880):
+		_fail("Expected 5760x2880 grid, got %dx%d" % [gsize.x, gsize.y])
 		return
 	var ws: Dictionary = sim.call("get_world_summary")
-	print("[OK] Loaded 3840x1920 world in %d ms | alive_countries=%d units=%d" % [
+	print("[OK] Loaded 5760x2880 world in %d ms | alive_countries=%d units=%d" % [
 		load_ms, int(ws["alive_countries"]), int(ws["unit_count"])
 	])
 
@@ -153,8 +153,8 @@ func _initialize() -> void:
 	var border_rus := Vector2i(-1, -1)
 	var border_ene := Vector2i(-1, -1)
 	var enemy_cid := 0
-	for y in range(400, 650):
-		for x in range(2150, 2380):
+	for y in range(600, 975):
+		for x in range(3225, 3570):
 			var c_here: int = sim.call("get_country_at_cell", x, y)
 			var c_left: int = sim.call("get_country_at_cell", x - 1, y)
 			if c_here == 1 and c_left > 1 and c_left != 1:
@@ -279,7 +279,7 @@ func _initialize() -> void:
 		return
 	print("[OK] Radmin VPN Room Discovery by Name verified: found «Тест-Комната Pixel-War» (%d server(s))" % discovered_list.size())
 
-	# 7. Verify 3840x1920 .pwsave v3 roundtrip (with construction queue, relations & battles)
+	# 7. Verify 5760x2880 .pwsave v3 roundtrip (with construction queue, relations & battles)
 	sim.call("cmd_build_in_region", 1, cap_rid, "bunker", 1)
 	var rel_pre_save := float(sim.call("get_relations", 1, small_cid))
 	var hash_pre_save := int(sim.call("compute_state_hash"))
@@ -304,7 +304,7 @@ func _initialize() -> void:
 	if hash_pre_save != hash_post_save:
 		_fail("State hash mismatch across .pwsave v3 reload: pre=%d post=%d" % [hash_pre_save, hash_post_save])
 		return
-	print("[OK] 3840x1920 .pwsave v3 roundtrip verified (%d KB compressed, queues + relations + state_hash intact)" % (sb.size() / 1024))
+	print("[OK] 5760x2880 .pwsave v3 roundtrip verified (%d KB compressed, queues + relations + state_hash intact)" % (sb.size() / 1024))
 
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(sp))
 	sim2.free()

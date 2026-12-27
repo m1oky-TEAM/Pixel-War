@@ -787,6 +787,10 @@ Dictionary PixelWarSim::cmd_respond_aid_request(int32_t responder_id, int32_t re
         fulfilled_parts++;
     }
     if (join_war && aggressor_id > 0 && aggressor_id != responder_id && !are_at_war(responder_id, aggressor_id)) {
+        if (are_allies(responder_id, aggressor_id)) {
+            out["message"] = String::utf8("Нельзя вступить в войну против союзника по военному блоку — сначала выйдите или исключите его из союза.");
+            return out;
+        }
         declare_war_internal(responder_id, aggressor_id, false, "conquest", "Вмешательство по запросу о помощи", "Оборона");
         fulfilled_parts++;
     }
@@ -854,7 +858,7 @@ int32_t PixelWarSim::count_expeditionary_units(int32_t owner_id, int32_t host_id
     return cnt;
 }
 
-Dictionary PixelWarSim::cmd_join_ally_war(int32_t actor_id, int32_t ally_id) {
+Dictionary PixelWarSim::cmd_join_ally_war(int32_t actor_id, int32_t ally_id, int32_t enemy_id) {
     Dictionary out;
     out["ok"] = false;
     out["joined_enemies"] = 0;
@@ -897,6 +901,7 @@ Dictionary PixelWarSim::cmd_join_ally_war(int32_t actor_id, int32_t ally_id) {
     std::string enemy_names;
     std::vector<int32_t> ally_enemies = cb->wars_with;
     for (int32_t eid : ally_enemies) {
+        if (enemy_id > 0 && eid != enemy_id) continue;
         if (eid <= 0 || eid == actor_id || are_at_war(actor_id, eid) || are_allies(actor_id, eid)) continue;
         const CountryData *ce = get_country_ptr(eid);
         if (!ce || !ce->alive) continue;
@@ -933,6 +938,15 @@ Dictionary PixelWarSim::cmd_join_ally_war(int32_t actor_id, int32_t ally_id) {
         return out;
     }
 
+    // Auto-close matching OPEN call-to-arms AidRequests from this ally
+    for (auto &ar : aid_requests) {
+        if (ar.status == AidStatus::OPEN && ar.requester_id == ally_id && ar.recipient_id == actor_id) {
+            if (enemy_id <= 0 || ar.aggressor_id == enemy_id) {
+                ar.status = AidStatus::ACCEPTED_FULL;
+            }
+        }
+    }
+
     record_diplomatic_action(actor_id, ally_id, DiploActionType::AID_ACCEPTED_FULL, 150, DCTX_DEFENSIVE);
     adjust_relations_internal(actor_id, ally_id, 18.0);
     push_event("war",
@@ -946,6 +960,203 @@ Dictionary PixelWarSim::cmd_join_ally_war(int32_t actor_id, int32_t ally_id) {
     out["ok"] = true;
     out["joined_enemies"] = joined;
     out["message"] = String::utf8(("Вы вступили в войну на стороне союзника (" + enemy_names + ").").c_str());
+    return out;
+}
+
+Dictionary PixelWarSim::cmd_kick_alliance_member(int32_t actor_id, int32_t alliance_id, int32_t target_cid) {
+    Dictionary out;
+    out["ok"] = false;
+    if (actor_id <= 0 || target_cid <= 0 || actor_id == target_cid) {
+        out["message"] = String::utf8("Некорректная цель исключения из блока.");
+        return out;
+    }
+    CountryData *ca = get_country_ptr(actor_id);
+    CountryData *ct = get_country_ptr(target_cid);
+    if (!ca || !ct || !ca->alive || !ct->alive) {
+        out["message"] = String::utf8("Государство не найдено.");
+        return out;
+    }
+    int32_t aid = (alliance_id > 0) ? alliance_id : ca->alliance_id;
+    auto ait = alliances.find(aid);
+    if (ait == alliances.end()) {
+        out["message"] = String::utf8("Военный блок не найден.");
+        return out;
+    }
+    AllianceData &al = ait->second;
+    if (al.leader_id != actor_id) {
+        out["message"] = String::utf8("Исключать участников может только лидер военного блока.");
+        return out;
+    }
+    if (ct->alliance_id != aid || std::find(al.members.begin(), al.members.end(), target_cid) == al.members.end()) {
+        out["message"] = String::utf8("Выбранное государство не состоит в этом военном блоке.");
+        return out;
+    }
+
+    al.members.erase(std::remove(al.members.begin(), al.members.end(), target_cid), al.members.end());
+    ct->alliance_id = 0;
+    ct->alliance_joined_tick = 0;
+    // Revoke alliance-only mutual military access with former bloc members so armies cannot linger illegally
+    for (int32_t m : al.members) {
+        if (CountryData *cm = get_country_ptr(m)) {
+            auto &mm = cm->mil_access_with;
+            mm.erase(std::remove(mm.begin(), mm.end(), target_cid), mm.end());
+            auto &tm = ct->mil_access_with;
+            tm.erase(std::remove(tm.begin(), tm.end(), m), tm.end());
+            // Short 30-day post-kick stabilization truce to prevent instant zero-warning exploits
+            truce_until_tick[pack_country_pair(m, target_cid)] = std::max(truce_until_tick[pack_country_pair(m, target_cid)], sim_tick + 360ULL);
+        }
+    }
+    // Recall any expeditionary forces between kicked member and bloc
+    cmd_recall_expeditionary(target_cid, 0);
+    for (int32_t m : al.members) cmd_recall_expeditionary(m, target_cid);
+
+    adjust_relations_internal(actor_id, target_cid, -45.0);
+    record_diplomatic_action(actor_id, target_cid, DiploActionType::PACT_BROKEN, 140, DCTX_PACT_VIOLATION);
+    rebuild_diplo_matrix();
+    invalidate_nav_diplomacy();
+    palette_dirty = true;
+    geo_net_version++;
+    geo_net_dirty = true;
+
+    std::string msg = ca->name + " исключила " + ct->name + " из военного блока «" + al.name + "» (перемирие 30 дн.).";
+    push_event("diplo_alliance", msg, ct->cap_x, ct->cap_y, actor_id, target_cid);
+    out["ok"] = true;
+    out["message"] = String::utf8(msg.c_str());
+    return out;
+}
+
+Dictionary PixelWarSim::cmd_leave_alliance(int32_t actor_id, int32_t alliance_id) {
+    Dictionary out;
+    out["ok"] = false;
+    CountryData *ca = get_country_ptr(actor_id);
+    if (!ca || !ca->alive) {
+        out["message"] = String::utf8("Государство не найдено.");
+        return out;
+    }
+    int32_t aid = (alliance_id > 0) ? alliance_id : ca->alliance_id;
+    auto ait = alliances.find(aid);
+    if (aid <= 0 || ait == alliances.end() || ca->alliance_id != aid) {
+        out["message"] = String::utf8("Вы не состоите в этом военном блоке.");
+        return out;
+    }
+    AllianceData &al = ait->second;
+    std::string al_name = al.name;
+    al.members.erase(std::remove(al.members.begin(), al.members.end(), actor_id), al.members.end());
+    ca->alliance_id = 0;
+    ca->alliance_joined_tick = 0;
+
+    for (int32_t m : al.members) {
+        if (CountryData *cm = get_country_ptr(m)) {
+            auto &mm = cm->mil_access_with;
+            mm.erase(std::remove(mm.begin(), mm.end(), actor_id), mm.end());
+            auto &am = ca->mil_access_with;
+            am.erase(std::remove(am.begin(), am.end(), m), am.end());
+            adjust_relations_internal(actor_id, m, -18.0);
+            truce_until_tick[pack_country_pair(actor_id, m)] = std::max(truce_until_tick[pack_country_pair(actor_id, m)], sim_tick + 360ULL);
+        }
+    }
+    if (al.members.empty()) {
+        alliances.erase(ait);
+    } else if (al.leader_id == actor_id) {
+        // Hand leadership to the strongest remaining alive member
+        int32_t new_leader = al.members[0];
+        double best_gdp = -1.0;
+        for (int32_t m : al.members) {
+            if (const CountryData *cm = get_country_ptr(m)) {
+                if (cm->alive && cm->gdp_billions > best_gdp) {
+                    best_gdp = cm->gdp_billions;
+                    new_leader = m;
+                }
+            }
+        }
+        al.leader_id = new_leader;
+    }
+
+    rebuild_diplo_matrix();
+    invalidate_nav_diplomacy();
+    palette_dirty = true;
+    geo_net_version++;
+    geo_net_dirty = true;
+
+    std::string msg = ca->name + " вышла из военного блока «" + al_name + "» (перемирие 30 дн.).";
+    push_event("diplo_alliance", msg, ca->cap_x, ca->cap_y, actor_id, 0);
+    out["ok"] = true;
+    out["message"] = String::utf8(msg.c_str());
+    return out;
+}
+
+Dictionary PixelWarSim::cmd_respond_diplo_proposal(int32_t responder_id, int32_t prop_id, bool accept) {
+    Dictionary out;
+    out["ok"] = false;
+    out["message"] = String::utf8("Дипломатическое предложение не найдено или устарело.");
+
+    for (auto &pr : pending_diplo_proposals) {
+        if (pr.id != prop_id || pr.status != 0) continue;
+        if (pr.target_id != responder_id) {
+            out["message"] = String::utf8("Вы не являетесь адресатом этого предложения.");
+            return out;
+        }
+        CountryData *ca = get_country_ptr(pr.actor_id);
+        CountryData *ct = get_country_ptr(pr.target_id);
+        if (!ca || !ct || !ca->alive || !ct->alive) {
+            pr.status = 3;
+            geo_net_version++;
+            geo_net_dirty = true;
+            return out;
+        }
+        if (!accept) {
+            pr.status = 2;
+            std::string msg = ct->name + " отклонила предложение (" + pr.summary_ru + ") от " + ca->name + ".";
+            push_event("diplo_rejected", msg, ct->cap_x, ct->cap_y, pr.actor_id, pr.target_id);
+            geo_net_version++;
+            geo_net_dirty = true;
+            out["ok"] = true;
+            out["accepted"] = false;
+            out["message"] = String::utf8(msg.c_str());
+            return out;
+        }
+        pr.status = 1;
+        bool exec_ok = false;
+        if (pr.action_type == "white_peace") {
+            Dictionary pres = cmd_sign_peace_treaty(pr.actor_id, pr.target_id, String::utf8("white_peace"));
+            exec_ok = static_cast<bool>(pres.get("ok", false));
+        } else {
+            exec_ok = execute_diplomacy_action_authorized(pr.actor_id, pr.target_id, pr.action_type, pr.extra, true);
+        }
+        geo_net_version++;
+        geo_net_dirty = true;
+        out["ok"] = exec_ok;
+        out["accepted"] = exec_ok;
+        out["message"] = exec_ok
+            ? String::utf8(("Предложение принято: " + pr.summary_ru + ".").c_str())
+            : (!last_diplo_error_msg.is_empty() ? last_diplo_error_msg : String::utf8("Условия предложения более не выполнимы."));
+        return out;
+    }
+    return out;
+}
+
+Dictionary PixelWarSim::get_pending_diplo_proposals(int32_t country_id) const {
+    Dictionary out;
+    Array inc, outg;
+    for (const auto &pr : pending_diplo_proposals) {
+        if (pr.status != 0) continue;
+        if (pr.target_id != country_id && pr.actor_id != country_id) continue;
+        Dictionary d;
+        d["id"] = pr.id;
+        d["actor_id"] = pr.actor_id;
+        d["target_id"] = pr.target_id;
+        const CountryData *ca = get_country_ptr(pr.actor_id);
+        const CountryData *ct = get_country_ptr(pr.target_id);
+        d["actor_name"] = to_gd_utf8(ca ? ca->name : "?");
+        d["target_name"] = to_gd_utf8(ct ? ct->name : "?");
+        d["action_type"] = to_gd_utf8(pr.action_type);
+        d["summary_ru"] = to_gd_utf8(pr.summary_ru);
+        d["days_left"] = std::max(0, pr.expires_day - total_sim_days);
+        if (pr.target_id == country_id) inc.append(d);
+        else outg.append(d);
+    }
+    out["incoming"] = inc;
+    out["outgoing"] = outg;
     return out;
 }
 
@@ -1339,6 +1550,13 @@ void PixelWarSim::step_diplomacy_and_aid_daily() {
         }
     }
 
+    // 3b. Expire unanswered PendingDiploProposals cleanly
+    for (auto &pr : pending_diplo_proposals) {
+        if (pr.status == 0 && total_sim_days >= pr.expires_day) {
+            pr.status = 3;
+        }
+    }
+
     // 4. Expire ignored UltimatumOffers -> automatic refusal & war declaration!
     for (auto &u : active_ultimatums) {
         if (u.status == UltimatumStatus::OPEN && total_sim_days >= u.expires_day) {
@@ -1720,11 +1938,13 @@ Dictionary PixelWarSim::evaluate_ultimatum(int32_t actor_id, int32_t target_id, 
         res["verdict_ru"] = String::utf8("Нельзя предъявить ультиматум военному союзнику.");
         return res;
     }
-    auto cdit = ultimatum_cooldown_until_day.find(make_pair_key(actor_id, target_id));
-    if (cdit != ultimatum_cooldown_until_day.end() && cdit->second > total_sim_days) {
-        int32_t left = cdit->second - total_sim_days;
-        res["verdict_ru"] = String::utf8(("Повторный ультиматум возможен через " + std::to_string(left) + " дн.").c_str());
-        return res;
+    if (!(sandbox.enabled && sandbox.disable_diplo_cooldowns)) {
+        auto cdit = ultimatum_cooldown_until_day.find(make_pair_key(actor_id, target_id));
+        if (cdit != ultimatum_cooldown_until_day.end() && cdit->second > total_sim_days) {
+            int32_t left = cdit->second - total_sim_days;
+            res["verdict_ru"] = String::utf8(("Повторный ультиматум возможен через " + std::to_string(left) + " дн.").c_str());
+            return res;
+        }
     }
 
     // Check if an open ultimatum already exists between these two countries
@@ -1818,7 +2038,7 @@ Dictionary PixelWarSim::evaluate_ultimatum(int32_t actor_id, int32_t target_id, 
     bool will_accept = (margin >= 0);
 
     std::string verdict;
-    if (!ct->is_ai) {
+    if (is_human_controlled(target_id)) {
         verdict = "Цель управляется игроком: ультиматум будет отправлен на рассмотрение (10 дн., при отказе или истечении срока — война).";
     } else if (margin >= 15) {
         verdict = ct->name + " в панике перед вашей мощью и почти наверняка выполнит требования.";
@@ -1895,7 +2115,7 @@ Dictionary PixelWarSim::execute_ultimatum_terms(UltimatumOffer &u) {
                     reg_set.count(static_cast<int32_t>(cell_region[idx]))) {
                     cell_owner[idx] = static_cast<uint16_t>(u.actor_id);
                     clear_cell_capture(static_cast<uint32_t>(idx));
-                    mark_cell_dirty(static_cast<uint32_t>(idx), false);
+                    mark_cell_dirty(static_cast<uint32_t>(idx), true);
                 }
             }
             // Relocate target units standing on ceded land back to target capital so none get stranded
@@ -2068,8 +2288,8 @@ Dictionary PixelWarSim::cmd_issue_ultimatum(int32_t actor_id, int32_t target_id,
         u.summary_ru += parts[i];
     }
 
-    // Case 1: Target is controlled by a HUMAN player (multiplayer) -> queue pending ultimatum for response
-    if (!ct->is_ai) {
+    // Case 1: Target is controlled by a HUMAN player (SP/MP/co-op) -> NEVER auto-accept! Queue pending ultimatum
+    if (is_human_controlled(target_id)) {
         active_ultimatums.push_back(u);
         geo_net_version++;
         geo_net_dirty = true;
@@ -2419,6 +2639,51 @@ void PixelWarSim::serialize_geo_economy_v10(std::vector<uint8_t> &out_buf) const
         w.pod(st.war_cells_anchor);
         w.pod(st.war_cells_anchor_day);
     }
+
+    // Optional backward-compatible tail: Pending Diplomatic Proposals ("DPR1")
+    constexpr uint32_t kDpr1Magic = 0x44505231u;
+    w.pod(kDpr1Magic);
+    w.pod(next_diplo_prop_id);
+    w.pod(static_cast<uint32_t>(pending_diplo_proposals.size()));
+    for (const auto &pr : pending_diplo_proposals) {
+        w.pod(pr.id);
+        w.pod(pr.actor_id);
+        w.pod(pr.target_id);
+        w.str(pr.action_type);
+        w.str(pr.extra);
+        w.str(pr.summary_ru);
+        w.pod(pr.created_day);
+        w.pod(pr.expires_day);
+        w.pod(pr.status);
+    }
+
+    // Optional backward-compatible tail: Sandbox+ Settings ("SBX1")
+    constexpr uint32_t kSbx1Magic = 0x53425831u;
+    w.pod(kSbx1Magic);
+    w.pod(sandbox.enabled);
+    w.pod(sandbox.mp_permission);
+    w.pod(sandbox.forbid_tools_in_combat);
+    w.pod(sandbox.infinite_treasury);
+    w.pod(sandbox.start_economy_mult);
+    w.pod(sandbox.infinite_resources);
+    w.pod(sandbox.disable_famine);
+    w.pod(sandbox.disable_inflation_defaults);
+    w.pod(sandbox.instant_build);
+    w.pod(sandbox.instant_train);
+    w.pod(sandbox.unlimited_supply_cap);
+    w.pod(sandbox.infinite_manpower);
+    w.pod(sandbox.free_army_upkeep);
+    w.pod(sandbox.research_speed_mult);
+    w.pod(sandbox.unlock_all_techs);
+    w.pod(sandbox.infinite_nukes);
+    w.pod(sandbox.bypass_nuke_reqs);
+    w.pod(sandbox.disable_abm_intercept);
+    w.pod(sandbox.fallout_mode);
+    w.pod(sandbox.passive_ai);
+    w.pod(sandbox.disable_infamy_sanctions);
+    w.pod(sandbox.disable_diplo_cooldowns);
+    w.pod(sandbox.allow_country_switch);
+    w.pod(sandbox_start_mult_applied);
 }
 
 bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, size_t &pos) {
@@ -2803,6 +3068,62 @@ bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, 
                     st.war_cells_anchor_day = r.pod<int32_t>();
                 }
             }
+        }
+    }
+    pending_diplo_proposals.clear();
+    next_diplo_prop_id = 1;
+    if (r.ok && r.pos + sizeof(uint32_t) <= size) {
+        uint32_t magic4 = r.pod<uint32_t>();
+        if (r.ok && magic4 == 0x44505231u) {
+            next_diplo_prop_id = r.pod<int32_t>();
+            uint32_t dpn = r.pod<uint32_t>();
+            if (r.ok && dpn < 4096u) {
+                pending_diplo_proposals.reserve(dpn);
+                for (uint32_t i = 0; i < dpn && r.ok; ++i) {
+                    PendingDiploProposal pr;
+                    pr.id = r.pod<int32_t>();
+                    pr.actor_id = r.pod<int32_t>();
+                    pr.target_id = r.pod<int32_t>();
+                    pr.action_type = r.str();
+                    pr.extra = r.str();
+                    pr.summary_ru = r.str();
+                    pr.created_day = r.pod<int32_t>();
+                    pr.expires_day = r.pod<int32_t>();
+                    pr.status = r.pod<uint8_t>();
+                    pending_diplo_proposals.push_back(std::move(pr));
+                }
+            }
+        }
+    }
+    sandbox = SandboxSettings{};
+    sandbox_start_mult_applied = false;
+    if (r.ok && r.pos + sizeof(uint32_t) <= size) {
+        uint32_t magic5 = r.pod<uint32_t>();
+        if (r.ok && magic5 == 0x53425831u) {
+            sandbox.enabled = r.pod<bool>();
+            sandbox.mp_permission = r.pod<uint8_t>();
+            sandbox.forbid_tools_in_combat = r.pod<bool>();
+            sandbox.infinite_treasury = r.pod<bool>();
+            sandbox.start_economy_mult = r.pod<float>();
+            sandbox.infinite_resources = r.pod<bool>();
+            sandbox.disable_famine = r.pod<bool>();
+            sandbox.disable_inflation_defaults = r.pod<bool>();
+            sandbox.instant_build = r.pod<bool>();
+            sandbox.instant_train = r.pod<bool>();
+            sandbox.unlimited_supply_cap = r.pod<bool>();
+            sandbox.infinite_manpower = r.pod<bool>();
+            sandbox.free_army_upkeep = r.pod<bool>();
+            sandbox.research_speed_mult = r.pod<float>();
+            sandbox.unlock_all_techs = r.pod<bool>();
+            sandbox.infinite_nukes = r.pod<bool>();
+            sandbox.bypass_nuke_reqs = r.pod<bool>();
+            sandbox.disable_abm_intercept = r.pod<bool>();
+            sandbox.fallout_mode = r.pod<uint8_t>();
+            sandbox.passive_ai = r.pod<bool>();
+            sandbox.disable_infamy_sanctions = r.pod<bool>();
+            sandbox.disable_diplo_cooldowns = r.pod<bool>();
+            sandbox.allow_country_switch = r.pod<bool>();
+            sandbox_start_mult_applied = r.pod<bool>();
         }
     }
     sync_all_legacy_from_eco();

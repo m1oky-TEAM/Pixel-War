@@ -28,6 +28,8 @@ static constexpr uint8_t USUB_UNIT_SLICE = 10;
 static constexpr uint8_t USUB_UNIT_SLICE_V2 = 11;
 static constexpr uint8_t RSUB_CHUNKED = 12;
 static constexpr uint8_t RSUB_WARS_AND_ALLIANCES = 13;
+static constexpr uint8_t RSUB_NUKE_EVENTS = 14;
+static constexpr uint8_t RSUB_SANDBOX = 15;
 
 inline uint64_t sync_now_msec() {
     using namespace std::chrono;
@@ -438,6 +440,7 @@ Dictionary PixelWarSim::compute_subsystem_hashes() const {
         eco_h = fnv_mix(eco_h, static_cast<uint64_t>(tf.id));
         eco_h = fnv_mix(eco_h, static_cast<uint64_t>(tf.status));
     }
+    eco_h = fnv_mix(eco_h, compute_sandbox_hash());
 
     // 4. DIPLOMACY HASH (order-independent countries wars/alliances + action ledger + aid)
     uint64_t d_sum = 0, d_xor = 0;
@@ -473,6 +476,11 @@ Dictionary PixelWarSim::compute_subsystem_hashes() const {
     for (const auto &ur : un_resolutions) {
         diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(ur.id));
         diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(ur.days_remaining));
+    }
+    diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(pending_diplo_proposals.size()));
+    for (const auto &pr : pending_diplo_proposals) {
+        diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(pr.id));
+        diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(pr.status));
     }
 
     // 5. RNG / CLOCK HASH
@@ -717,6 +725,18 @@ void PixelWarSim::reset_network_delta_trackers() {
         th = fnv_mix(th, static_cast<uint64_t>(u.status));
     }
     th = fnv_mix(th, static_cast<uint64_t>(fear_memory_bonus.size()));
+    th = fnv_mix(th, static_cast<uint64_t>(transfer_offers.size()));
+    for (const auto &tf : transfer_offers) {
+        th = fnv_mix(th, static_cast<uint64_t>(tf.id));
+        th = fnv_mix(th, static_cast<uint64_t>(tf.status));
+        th = fnv_mix(th, static_cast<uint64_t>(tf.commodity_qty));
+        th = fnv_mix(th, static_cast<uint64_t>(tf.money_cents));
+    }
+    th = fnv_mix(th, static_cast<uint64_t>(pending_diplo_proposals.size()));
+    for (const auto &pr : pending_diplo_proposals) {
+        th = fnv_mix(th, static_cast<uint64_t>(pr.id));
+        th = fnv_mix(th, static_cast<uint64_t>(pr.status));
+    }
     net_last_geo_tables_hash = th;
     net_last_diplo_ledger_seq = diplo_action_ledger.empty() ? 0ULL : diplo_action_ledger.back().seq_id;
 
@@ -786,6 +806,7 @@ void PixelWarSim::reset_network_delta_trackers() {
     wah = fnv_mix(wah, ma_sum);
     wah = fnv_mix(wah, ma_xor);
     net_last_wars_alliances_hash = wah;
+    net_last_sandbox_hash = compute_sandbox_hash();
 }
 
 void PixelWarSim::set_peer_viewport(int32_t peer_id, float min_x, float min_y, float max_x, float max_y, float zoom) {
@@ -809,7 +830,6 @@ void PixelWarSim::clear_peer_sync_state(int32_t peer_id) {
 void PixelWarSim::clear_net_ephemeral_events() {
     net_fire_events.clear();
     net_destroy_events.clear();
-    net_nuke_detonations.clear();
 }
 
 Array PixelWarSim::pop_reliable_sync_packets(bool force_geo_if_dirty) {
@@ -1683,6 +1703,11 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
             th = fnv_mix(th, static_cast<uint64_t>(tf.commodity_qty));
             th = fnv_mix(th, static_cast<uint64_t>(tf.money_cents));
         }
+        th = fnv_mix(th, static_cast<uint64_t>(pending_diplo_proposals.size()));
+        for (const auto &pr : pending_diplo_proposals) {
+            th = fnv_mix(th, static_cast<uint64_t>(pr.id));
+            th = fnv_mix(th, static_cast<uint64_t>(pr.status));
+        }
 
         if (th != net_last_geo_tables_hash) {
             net_last_geo_tables_hash = th;
@@ -1773,8 +1798,67 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
                 w.pod(tf.barter_commodity_id); w.pod(tf.barter_qty); w.pod(tf.barter_money_cents);
                 w.pod(tf.created_day); w.pod(tf.expires_day); w.pod(tf.status); w.str(tf.note_ru);
             }
+            w.pod(static_cast<uint32_t>(pending_diplo_proposals.size()));
+            for (const auto &pr : pending_diplo_proposals) {
+                w.pod(pr.id); w.pod(pr.actor_id); w.pod(pr.target_id);
+                w.str(pr.action_type); w.str(pr.extra); w.str(pr.summary_ru);
+                w.pod(pr.created_day); w.pod(pr.expires_day); w.pod(pr.status);
+            }
             push_mtu_safe(w.buf.data(), w.buf.size());
         }
+    }
+
+    // 6. RSUB_NUKE_EVENTS: Reliable nuclear detonation VFX & fallout zone plumes for MP clients!
+    if (!net_nuke_detonations.empty()) {
+        MpBinW w;
+        w.pod(RSUB_NUKE_EVENTS);
+        w.pod(sim_tick);
+        const uint16_t dcnt = static_cast<uint16_t>(std::min<size_t>(net_nuke_detonations.size(), 32));
+        w.pod(dcnt);
+        for (uint16_t i = 0; i < dcnt; ++i) {
+            w.pod(net_nuke_detonations[i]);
+        }
+        const uint16_t fcnt = static_cast<uint16_t>(std::min<size_t>(fallout_zones.size(), 64));
+        w.pod(fcnt);
+        for (uint16_t i = 0; i < fcnt; ++i) {
+            w.pod(fallout_zones[i]);
+        }
+        net_nuke_detonations.clear();
+        push_mtu_safe(w.buf.data(), w.buf.size());
+    }
+
+    // 7. RSUB_SANDBOX: Reliable authoritative Sandbox+ config sync when changed
+    const uint64_t sbx_h = compute_sandbox_hash();
+    if (sbx_h != net_last_sandbox_hash) {
+        net_last_sandbox_hash = sbx_h;
+        MpBinW w;
+        w.pod(RSUB_SANDBOX);
+        w.pod(sim_tick);
+        w.pod(sandbox.enabled);
+        w.pod(sandbox.mp_permission);
+        w.pod(sandbox.forbid_tools_in_combat);
+        w.pod(sandbox.infinite_treasury);
+        w.pod(sandbox.start_economy_mult);
+        w.pod(sandbox.infinite_resources);
+        w.pod(sandbox.disable_famine);
+        w.pod(sandbox.disable_inflation_defaults);
+        w.pod(sandbox.instant_build);
+        w.pod(sandbox.instant_train);
+        w.pod(sandbox.unlimited_supply_cap);
+        w.pod(sandbox.infinite_manpower);
+        w.pod(sandbox.free_army_upkeep);
+        w.pod(sandbox.research_speed_mult);
+        w.pod(sandbox.unlock_all_techs);
+        w.pod(sandbox.infinite_nukes);
+        w.pod(sandbox.bypass_nuke_reqs);
+        w.pod(sandbox.disable_abm_intercept);
+        w.pod(sandbox.fallout_mode);
+        w.pod(sandbox.passive_ai);
+        w.pod(sandbox.disable_infamy_sanctions);
+        w.pod(sandbox.disable_diplo_cooldowns);
+        w.pod(sandbox.allow_country_switch);
+        w.pod(sandbox_start_mult_applied);
+        push_mtu_safe(w.buf.data(), w.buf.size());
     }
 
     return packets;
@@ -1852,7 +1936,7 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
                     active_captures.erase(idx);
                     if (idx < cell_capture_prog.size()) cell_capture_prog[idx] = 0u;
                 }
-                mark_cell_dirty(idx);
+                mark_cell_dirty(idx, false);
             }
         }
         return r.ok;
@@ -2448,6 +2532,74 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
                 transfer_offers.push_back(std::move(tf));
             }
         }
+        pending_diplo_proposals.clear();
+        if (r.ok && r.pos + sizeof(uint32_t) <= r.size) {
+            uint32_t dpn = r.pod<uint32_t>();
+            if (r.ok && dpn < 4096u) {
+                pending_diplo_proposals.reserve(dpn);
+                for (uint32_t i = 0; i < dpn && r.ok; ++i) {
+                    PendingDiploProposal pr;
+                    pr.id = r.pod<int32_t>(); pr.actor_id = r.pod<int32_t>(); pr.target_id = r.pod<int32_t>();
+                    pr.action_type = r.str(); pr.extra = r.str(); pr.summary_ru = r.str();
+                    pr.created_day = r.pod<int32_t>(); pr.expires_day = r.pod<int32_t>(); pr.status = r.pod<uint8_t>();
+                    pending_diplo_proposals.push_back(std::move(pr));
+                }
+            }
+        }
+        return r.ok;
+    }
+
+    if (sub == RSUB_NUKE_EVENTS) {
+        uint16_t dcnt = r.pod<uint16_t>();
+        for (uint16_t i = 0; i < dcnt && r.ok; ++i) {
+            NukeDetonationEvent nev = r.pod<NukeDetonationEvent>();
+            if (r.ok && pending_nuke_detonations.size() < 48) {
+                pending_nuke_detonations.push_back(nev);
+            }
+        }
+        uint16_t fcnt = r.pod<uint16_t>();
+        if (r.ok && fcnt <= 64) {
+            fallout_zones.clear();
+            fallout_zones.reserve(fcnt);
+            for (uint16_t i = 0; i < fcnt && r.ok; ++i) {
+                FalloutZone fz = r.pod<FalloutZone>();
+                if (r.ok) fallout_zones.push_back(fz);
+            }
+        }
+        return r.ok;
+    }
+
+    if (sub == RSUB_SANDBOX) {
+        SandboxSettings ns;
+        ns.enabled = r.pod<bool>();
+        ns.mp_permission = r.pod<uint8_t>();
+        ns.forbid_tools_in_combat = r.pod<bool>();
+        ns.infinite_treasury = r.pod<bool>();
+        ns.start_economy_mult = r.pod<float>();
+        ns.infinite_resources = r.pod<bool>();
+        ns.disable_famine = r.pod<bool>();
+        ns.disable_inflation_defaults = r.pod<bool>();
+        ns.instant_build = r.pod<bool>();
+        ns.instant_train = r.pod<bool>();
+        ns.unlimited_supply_cap = r.pod<bool>();
+        ns.infinite_manpower = r.pod<bool>();
+        ns.free_army_upkeep = r.pod<bool>();
+        ns.research_speed_mult = r.pod<float>();
+        ns.unlock_all_techs = r.pod<bool>();
+        ns.infinite_nukes = r.pod<bool>();
+        ns.bypass_nuke_reqs = r.pod<bool>();
+        ns.disable_abm_intercept = r.pod<bool>();
+        ns.fallout_mode = r.pod<uint8_t>();
+        ns.passive_ai = r.pod<bool>();
+        ns.disable_infamy_sanctions = r.pod<bool>();
+        ns.disable_diplo_cooldowns = r.pod<bool>();
+        ns.allow_country_switch = r.pod<bool>();
+        bool sm_app = r.pod<bool>();
+        if (r.ok) {
+            sandbox = ns;
+            sandbox_start_mult_applied = sm_app;
+            net_last_sandbox_hash = compute_sandbox_hash();
+        }
         return r.ok;
     }
 
@@ -2646,16 +2798,24 @@ Array PixelWarSim::build_unreliable_unit_slices_for_peer(int32_t peer_id, int32_
         const UnitData &u = dense[i];
         if (u.hp <= 0.0f || u.garrison_base_id > 0 || u.embarked_ship_id > 0) continue;
 
-        const bool in_screen = (!has_aoi) || (u.x >= aoi_in_x0 && u.x <= aoi_in_x1 && u.y >= aoi_in_y0 && u.y <= aoi_in_y1);
-        const bool in_apron = (!in_screen && has_aoi) && (u.x >= aoi_out_x0 && u.x <= aoi_out_x1 && u.y >= aoi_out_y0 && u.y <= aoi_out_y1);
+        const float ux_c = wrap_x(u.x);
+        const float gw_f = static_cast<float>(std::max(1, grid_w));
+        auto in_wrap_rect = [&](float x0, float y0, float x1, float y1) -> bool {
+            if (u.y < y0 || u.y > y1) return false;
+            return (ux_c >= x0 && ux_c <= x1) ||
+                   (ux_c - gw_f >= x0 && ux_c - gw_f <= x1) ||
+                   (ux_c + gw_f >= x0 && ux_c + gw_f <= x1);
+        };
+        const bool in_screen = (!has_aoi) || in_wrap_rect(aoi_in_x0, aoi_in_y0, aoi_in_x1, aoi_in_y1);
+        const bool in_apron = (!in_screen && has_aoi) && in_wrap_rect(aoi_out_x0, aoi_out_y0, aoi_out_x1, aoi_out_y1);
         const bool is_cmd_prio = (u.net_priority_until_tick >= sim_tick);
 
         NetUnitKinematics k;
-        k.x_q = quant_coord(u.x, grid_w);
+        k.x_q = quant_coord(ux_c, grid_w);
         k.y_q = quant_coord(u.y, grid_h);
         k.vx_q = quant_vel(u.vel_x * eff_tps);
         k.vy_q = quant_vel(u.vel_y * eff_tps);
-        k.tx_q = quant_coord(u.target_x, grid_w);
+        k.tx_q = quant_coord(wrap_x(u.target_x), grid_w);
         k.ty_q = quant_coord(u.target_y, grid_h);
         k.hp_q = quant_hp(u.hp);
         k.supply_org = static_cast<uint8_t>((std::clamp(static_cast<int>(u.supply * 15.0f), 0, 15) << 4) |
@@ -2871,7 +3031,6 @@ Array PixelWarSim::build_unreliable_unit_slices_for_peer(int32_t peer_id, int32_
             if (peer_id == 0) {
                 net_fire_events.clear();
                 net_destroy_events.clear();
-                net_nuke_detonations.clear();
             }
         }
 

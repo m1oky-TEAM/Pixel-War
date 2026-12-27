@@ -1288,6 +1288,7 @@ func _send_diplomatic_proposal(dtype: String, extra: String) -> void:
 	var cname := str(tc.get("name", "Государство"))
 	var ev: Dictionary = GameBridge.sim.call("evaluate_diplomacy_proposal", GameBridge.player_country_id, _target_cid, dtype)
 	var accepted := bool(ev.get("accepted", false))
+	var req_human := bool(ev.get("requires_human_consent", false))
 	var summary := str(ev.get("summary", ""))
 	GameBridge.submit_command({
 		"action": "diplomacy",
@@ -1295,14 +1296,18 @@ func _send_diplomatic_proposal(dtype: String, extra: String) -> void:
 		"diplo_type": dtype,
 		"extra": extra,
 	})
-	_show_diplomatic_reply(cname, accepted, summary)
-	if accepted:
-		if dtype == "invite_alliance" or dtype == "join_alliance" or dtype == "unify_country" or dtype == "make_colony":
-			AudioSynth.play_alliance()
-		else:
-			AudioSynth.play_confirm()
+	if req_human:
+		_show_diplomatic_reply(cname, true, summary if summary != "" else "Предложение направлено игроку — ожидание его решения")
+		AudioSynth.play_confirm()
 	else:
-		AudioSynth.play_diplo_reject()
+		_show_diplomatic_reply(cname, accepted, summary)
+		if accepted:
+			if dtype == "invite_alliance" or dtype == "join_alliance" or dtype == "unify_country" or dtype == "make_colony":
+				AudioSynth.play_alliance()
+			else:
+				AudioSynth.play_confirm()
+		else:
+			AudioSynth.play_diplo_reject()
 	refresh_content()
 	action_completed.emit()
 
@@ -1338,10 +1343,19 @@ func _on_nuke_pressed() -> void:
 	var me: Dictionary = GameBridge.sim.call("get_country_info", GameBridge.player_country_id)
 	var tc: Dictionary = GameBridge.sim.call("get_country_info", _target_cid)
 	var use_strat := int(me.get("nukes_strategic", 0)) > 0 and bool(me.get("can_nuke_strategic", false))
+	var tx := float(tc.get("cap_x", 0.0))
+	var ty := float(tc.get("cap_y", 0.0))
+	if GameBridge.sim.has_method("get_nuke_launch_preview"):
+		var nprev: Dictionary = GameBridge.sim.call("get_nuke_launch_preview", GameBridge.player_country_id, tx, ty, use_strat)
+		if not bool(nprev.get("can_launch", false)):
+			var nreason := str(nprev.get("reason", "Ядерный удар недоступен."))
+			_show_diplomatic_reply(str(tc.get("name", "Цель")), false, nreason)
+			AudioSynth.play_diplo_reject()
+			return
 	GameBridge.submit_command({
 		"action": "nuke_strike",
-		"x": float(tc.get("cap_x", 0.0)),
-		"y": float(tc.get("cap_y", 0.0)),
+		"x": tx,
+		"y": ty,
 		"strategic": use_strat,
 		"target_country": _target_cid,
 	})

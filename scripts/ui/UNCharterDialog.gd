@@ -540,13 +540,21 @@ func refresh(force: bool = false) -> void:
 	# 4. Military Blocs with Structured Member Rows (dirty-gated!)
 	var blocs: Array = info.get("blocs", [])
 	var bsig := "%s|%d" % [_bloc_filter, blocs.size()]
-	for bd in blocs:
+	var ordered_blocs := blocs.duplicate()
+	ordered_blocs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var ma := 1 if bool(a.get("is_member", false)) else 0
+		var mb := 1 if bool(b.get("is_member", false)) else 0
+		if ma != mb:
+			return ma > mb
+		return int(a.get("member_count", 0)) > int(b.get("member_count", 0))
+	)
+	for bd in ordered_blocs:
 		bsig += "|%s:%d:%d:%d" % [str(bd.get("name", "")), int(bd.get("member_count", 0)), int(bd.get("council_cooldown_days", 0)), int(bd.get("exercises_cooldown_days", 0))]
 		for mb in bd.get("members", []):
 			bsig += ",%d:%d:%d:%d" % [int(mb.get("id", 0)), 1 if bool(mb.get("at_war", false)) else 0, 1 if bool(mb.get("can_join_war", false)) else 0, int(mb.get("army_count", 0))]
 	if force or bsig != _last_blocs_sig:
 		_last_blocs_sig = bsig
-		_rebuild_blocs_section(blocs, my_cid)
+		_rebuild_blocs_section(ordered_blocs, my_cid)
 
 
 func _rebuild_blocs_section(blocs: Array, my_cid: int) -> void:
@@ -588,6 +596,7 @@ func _rebuild_blocs_section(blocs: Array, my_cid: int) -> void:
 		DesignTokens.apply_ui(ll, 10, "regular", DesignTokens.PAPER_INK)
 		cvb.add_child(ll)
 
+		var al_id := int(bd.get("id", 0))
 		if is_mem:
 			var abox := HFlowContainer.new()
 			abox.add_theme_constant_override("h_separation", 8)
@@ -611,6 +620,22 @@ func _rebuild_blocs_section(blocs: Array, my_cid: int) -> void:
 			DesignTokens.apply_ui(b_ex, 10, "semibold", DesignTokens.PAPER_BG)
 			b_ex.pressed.connect(func(): _run_charter_action("joint_exercises"))
 			abox.add_child(b_ex)
+
+			if bool(bd.get("can_leave", true)):
+				var b_lv := Button.new()
+				b_lv.text = "Выйти из блока"
+				DesignTokens.style_button(b_lv, "danger", 10, 5)
+				DesignTokens.apply_ui(b_lv, 10, "semibold", DesignTokens.TEXT_BRIGHT)
+				var lv_al_id := al_id
+				var lv_al_name := str(bd.get("name", ""))
+				b_lv.pressed.connect(func():
+					_confirm_bloc_action("Выход из блока", "Вы действительно хотите выйти из блока «%s»? Право прохода по уставу будет отозвано, а союзники получат штраф к отношениям." % lv_al_name, func():
+						GameBridge.submit_command({"action": "leave_alliance", "alliance_id": lv_al_id})
+						_last_blocs_sig = ""
+						AudioSynth.play_click()
+					)
+				)
+				abox.add_child(b_lv)
 
 		# Structured Member Rows (replaces unreadable comma paragraphs!)
 		var members: Array = bd.get("members", [])
@@ -701,6 +726,24 @@ func _rebuild_blocs_section(blocs: Array, my_cid: int) -> void:
 				)
 				rhb.add_child(b_dos)
 
+				if bool(mb.get("can_kick", false)):
+					var b_kick := Button.new()
+					b_kick.text = "Исключить"
+					DesignTokens.style_button(b_kick, "danger", 7, 2)
+					DesignTokens.apply_ui(b_kick, 10, "semibold", DesignTokens.TEXT_BRIGHT)
+					var k_cid := mcid
+					var k_name := str(mb.get("name", ""))
+					var k_al := al_id
+					var k_al_name := str(bd.get("name", ""))
+					b_kick.pressed.connect(func():
+						_confirm_bloc_action("Исключение из блока", "Исключить «%s» из блока «%s»? Право прохода будет снято, установится 30-дневное перемирие и штраф к отношениям." % [k_name, k_al_name], func():
+							GameBridge.submit_command({"action": "kick_alliance_member", "alliance_id": k_al, "target_cid": k_cid})
+							_last_blocs_sig = ""
+							AudioSynth.play_click()
+						)
+					)
+					rhb.add_child(b_kick)
+
 		if shown_m == 0:
 			var empty_m := Label.new()
 			empty_m.text = "Нет участников, подходящих под выбранный фильтр."
@@ -708,3 +751,68 @@ func _rebuild_blocs_section(blocs: Array, my_cid: int) -> void:
 			cvb.add_child(empty_m)
 
 		_blocs_box.add_child(card)
+
+
+func _confirm_bloc_action(title_ru: String, body_ru: String, on_yes: Callable) -> void:
+	var prev := find_child("BlocConfirmOverlay", true, false)
+	if prev != null:
+		prev.queue_free()
+	var ov := ColorRect.new()
+	ov.name = "BlocConfirmOverlay"
+	ov.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	ov.color = Color(0.03, 0.04, 0.06, 0.65)
+	add_child(ov)
+
+	var pc := PanelContainer.new()
+	pc.anchor_left = 0.5
+	pc.anchor_right = 0.5
+	pc.anchor_top = 0.5
+	pc.anchor_bottom = 0.5
+	pc.offset_left = -220
+	pc.offset_right = 220
+	pc.offset_top = -90
+	pc.offset_bottom = 90
+	pc.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_BASE, DesignTokens.ACCENT_RED, 2, 1, 14, 12))
+	ov.add_child(pc)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 10)
+	pc.add_child(vb)
+
+	var tl := Label.new()
+	tl.text = title_ru.to_upper()
+	DesignTokens.apply_display(tl, 12, true, DesignTokens.ACCENT_RED)
+	vb.add_child(tl)
+
+	var bl := Label.new()
+	bl.text = body_ru
+	bl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	bl.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	DesignTokens.apply_ui(bl, 11, "regular", DesignTokens.TEXT_PRIMARY)
+	vb.add_child(bl)
+
+	var brow := HBoxContainer.new()
+	brow.add_theme_constant_override("separation", 8)
+	vb.add_child(brow)
+
+	var b_yes := Button.new()
+	b_yes.text = "Подтвердить"
+	b_yes.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_yes.custom_minimum_size = Vector2(0, 32)
+	DesignTokens.style_button(b_yes, "danger", 10, 4)
+	b_yes.pressed.connect(func():
+		ov.queue_free()
+		on_yes.call()
+	)
+	brow.add_child(b_yes)
+
+	var b_no := Button.new()
+	b_no.text = "Отмена"
+	b_no.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_no.custom_minimum_size = Vector2(0, 32)
+	DesignTokens.style_button(b_no, "normal", 10, 4)
+	b_no.pressed.connect(func():
+		ov.queue_free()
+		AudioSynth.play_click()
+	)
+	brow.add_child(b_no)

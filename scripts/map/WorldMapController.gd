@@ -19,6 +19,7 @@ signal battle_clicked(attacker_id: int, defender_id: int)
 signal deal_region_toggled(region_id: int, is_give: bool)
 signal deal_polygon_added(poly: PackedVector2Array, is_give: bool)
 signal deal_lasso_completed(poly: PackedVector2Array, preview: Dictionary, mode: String)
+signal sandbox_map_clicked(tool: String, cell: Vector2)
 
 const UNIT_VISUAL_RANK := {
 	"carrier": 17, "cruiser": 16, "destroyer": 15, "submarine": 14,
@@ -28,18 +29,19 @@ const UNIT_VISUAL_RANK := {
 	"light_tank": 5, "transport_heli": 4, "motorized": 3, "infantry": 2, "uav": 1,
 }
 
-const MIN_ZOOM := 0.34
-const MAX_ZOOM := 12.0
+const MIN_ZOOM := 0.24
+const MAX_ZOOM := 18.0
 
-var map_scale: float = 1.0 # 1.0 for 3840x1920 high-res world; 1.5 for smaller procedural worlds
+var map_scale: float = 1.0 # 1.0 for 5760x2880 high-res world; 1.5 for smaller procedural worlds
 var camera: Camera2D
 var map_chunks_root: Node2D
+var _chunk_copy_roots: Array[Node2D] = []
 var tactical_units_canvas: Node2D
 var tactical_overlay: Node2D
 var city_overlay: CityOverlay = null
 
-var grid_size := Vector2i(3840, 1920)
-var chunk_grid := Vector2i(16, 8)
+var grid_size := Vector2i(5760, 2880)
+var chunk_grid := Vector2i(24, 12)
 var _chunk_sprites: Array[Sprite2D] = []
 var _chunk_mats: Array[ShaderMaterial] = []
 var _chunk_own_imgs: Array[Image] = []
@@ -93,7 +95,7 @@ var editor_terrain_override: int = -1
 
 # Exact Zoom-to-Cursor & smooth pan camera state
 var _target_zoom: float = 0.85
-var _target_cam_pos := Vector2(1920.0, 960.0)
+var _target_cam_pos := Vector2(2880.0, 1440.0)
 var _zoom_anchor_world := Vector2.ZERO
 var _zoom_anchor_screen := Vector2.ZERO
 var _has_zoom_anchor: bool = false
@@ -179,7 +181,7 @@ func _ready() -> void:
 	_map_shader = load("res://shaders/world_map.gdshader") as Shader
 	_battle_font = IconLibrary.get_mono_font(true)
 	_load_sprites()
-	AudioSynth.bind_camera(camera, map_scale)
+	AudioSynth.bind_camera(camera, map_scale, float(grid_size.x) * map_scale)
 
 	GameBridge.state_updated.connect(_on_sim_state_updated)
 	GameBridge.nuke_launched.connect(_on_nuke_launched)
@@ -281,10 +283,47 @@ func _load_sprites() -> void:
 	_sprite_atlas_tex = ImageTexture.create_from_image(atlas_img)
 
 
+func _world_w() -> float:
+	return maxf(1.0, float(grid_size.x) * map_scale)
+
+
+func _world_h() -> float:
+	return maxf(1.0, float(grid_size.y) * map_scale)
+
+
+func _wrap_world_x(x: float) -> float:
+	var ww := _world_w()
+	var r := fposmod(x, ww)
+	return 0.0 if r >= ww else r
+
+
+func _wrap_world_dx(from_x: float, to_x: float) -> float:
+	var ww := _world_w()
+	var dx := to_x - from_x
+	if dx > ww * 0.5:
+		dx -= ww
+	elif dx < -ww * 0.5:
+		dx += ww
+	return dx
+
+
+func _visible_world_copy_range(cam_rect: Rect2) -> Vector2i:
+	var ww := _world_w()
+	var k_min := clampi(int(floor(cam_rect.position.x / ww)), -2, 2)
+	var k_max := clampi(int(floor((cam_rect.position.x + cam_rect.size.x) / ww)), -2, 2)
+	return Vector2i(k_min, k_max)
+
+
 func _clear_chunks() -> void:
+	for root_n: Node2D in _chunk_copy_roots:
+		if is_instance_valid(root_n):
+			map_chunks_root.remove_child(root_n)
+			root_n.queue_free()
+	_chunk_copy_roots.clear()
 	for sp: Sprite2D in _chunk_sprites:
 		if is_instance_valid(sp):
-			map_chunks_root.remove_child(sp)
+			if sp.get_parent() != null:
+				sp.get_parent().remove_child(sp)
 			sp.queue_free()
 	_chunk_sprites.clear()
 	_chunk_mats.clear()
@@ -303,9 +342,9 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 	grid_size = GameBridge.sim.call("get_grid_size")
 	chunk_grid = GameBridge.sim.call("get_chunk_grid")
 	map_scale = 1.0 if grid_size.x >= 2048 else 1.5
-	AudioSynth.bind_camera(camera, map_scale)
 	var w := grid_size.x
 	var h := grid_size.y
+	AudioSynth.bind_camera(camera, map_scale, float(w) * map_scale)
 
 	var pal_bytes: PackedByteArray = GameBridge.sim.call("get_country_palette_rgba8")
 	palette_img = Image.create_from_data(256, 2, false, Image.FORMAT_RGBA8, pal_bytes)
@@ -335,7 +374,16 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 				ti.set_pixel(x, y, col)
 		terrain_tex = ImageTexture.create_from_image(ti)
 
-	# Build 8x4 = 32 seamless chunk tiles (each with 1px neighbor apron for zero-seam border rendering)
+	# Build seamless cylindrical repeating world: 5 horizontal copy containers (-2..+2)
+	# sharing the EXACT SAME GPU ImageTextures & ShaderMaterials -> 0 extra VRAM, 0 seam at 180°!
+	var world_px_w := float(w) * map_scale
+	for k_copy in [-2, -1, 0, 1, 2]:
+		var copy_root := Node2D.new()
+		copy_root.name = "WorldCopy_%d" % k_copy
+		copy_root.position = Vector2(float(k_copy) * world_px_w, 0.0)
+		map_chunks_root.add_child(copy_root)
+		_chunk_copy_roots.append(copy_root)
+
 	for cy in range(chunk_grid.y):
 		for cx in range(chunk_grid.x):
 			var rect: Rect2i = GameBridge.sim.call("get_chunk_rect", cx, cy)
@@ -361,16 +409,18 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 			mat.set_shader_parameter("full_map_size", Vector2(float(w), float(h)))
 			mat.set_shader_parameter("map_mode", map_view_mode)
 
-			var sp := Sprite2D.new()
-			sp.centered = false
-			sp.texture = otex
-			sp.region_enabled = true
-			sp.region_rect = Rect2(1.0, 1.0, float(rect.size.x), float(rect.size.y))
-			sp.position = Vector2(float(rect.position.x) * map_scale, float(rect.position.y) * map_scale)
-			sp.scale = Vector2(map_scale, map_scale)
-			sp.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-			sp.material = mat
-			map_chunks_root.add_child(sp)
+			for copy_root: Node2D in _chunk_copy_roots:
+				var sp := Sprite2D.new()
+				sp.centered = false
+				sp.texture = otex
+				sp.region_enabled = true
+				sp.region_rect = Rect2(1.0, 1.0, float(rect.size.x), float(rect.size.y))
+				sp.position = Vector2(float(rect.position.x) * map_scale, float(rect.position.y) * map_scale)
+				sp.scale = Vector2(map_scale, map_scale)
+				sp.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+				sp.material = mat
+				copy_root.add_child(sp)
+				_chunk_sprites.append(sp)
 
 			_chunk_rects.append(rect)
 			_chunk_own_imgs.append(oimg)
@@ -378,7 +428,6 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 			_chunk_reg_imgs.append(rimg)
 			_chunk_reg_texs.append(rtex)
 			_chunk_mats.append(mat)
-			_chunk_sprites.append(sp)
 
 	# Clear initial dirty masks & reset shader uniform cache
 	var s := GameBridge.sim
@@ -910,7 +959,11 @@ func _process(delta: float) -> void:
 	var vp_half := get_viewport_rect().size * 0.5
 	if _has_zoom_anchor:
 		var anchored_pos := _zoom_anchor_world - (_zoom_anchor_screen - vp_half) / maxf(0.1, new_z)
-		camera.position = _clamped_pos(anchored_pos)
+		var wrapped_anc := _clamped_pos(anchored_pos)
+		var wrap_shift_x := wrapped_anc.x - anchored_pos.x
+		if absf(wrap_shift_x) > 1.0:
+			_zoom_anchor_world.x += wrap_shift_x
+		camera.position = wrapped_anc
 		_target_cam_pos = camera.position
 		if absf(new_z - _target_zoom) < 0.001:
 			_has_zoom_anchor = false
@@ -927,7 +980,7 @@ func _process(delta: float) -> void:
 			if KeybindManager.is_action_held("cam_right") or Input.is_key_pressed(KEY_RIGHT): move.x += 1.0
 			if move != Vector2.ZERO:
 				var fast_mult := 1.9 if KeybindManager.is_action_held("cam_fast") else 1.0
-				var pan_spd := 640.0 * fast_mult * GameBridge.cam_pan_sensitivity / maxf(0.32, new_z)
+				var pan_spd := 640.0 * fast_mult * GameBridge.cam_pan_sensitivity / maxf(0.24, new_z)
 				_target_cam_pos = _clamped_pos(_target_cam_pos + move.normalized() * pan_spd * delta)
 			if KeybindManager.is_action_held("cam_zoom_in"):
 				zoom_step_centered(1.0 + 1.4 * delta * clampf(GameBridge.cam_zoom_speed, 0.5, 2.0))
@@ -935,7 +988,10 @@ func _process(delta: float) -> void:
 				zoom_step_centered(1.0 / (1.0 + 1.4 * delta * clampf(GameBridge.cam_zoom_speed, 0.5, 2.0)))
 
 		var p_blend := 1.0 - exp(-18.0 * delta)
-		camera.position = _clamped_pos(camera.position.lerp(_target_cam_pos, p_blend))
+		var shortest_dx := _wrap_world_dx(camera.position.x, _target_cam_pos.x)
+		var next_x := _wrap_world_x(camera.position.x + shortest_dx * p_blend)
+		var next_y := clampf(lerpf(camera.position.y, _target_cam_pos.y, p_blend), 0.0, _world_h())
+		camera.position = Vector2(next_x, next_y)
 
 	# Redraw CityOverlay & user tool overlay ONLY when camera moved or zoomed
 	var cam_moved := camera.position.distance_squared_to(_last_cam_pos) > 0.04 or absf(new_z - _last_cam_zoom) > 0.0008
@@ -976,8 +1032,10 @@ func _process(delta: float) -> void:
 			var ay := aud_triplets[ai + 2]
 			if skind == -2:
 				AudioSynth.play_nuke_explosion(ax, ay)
-				var d_w := camera.position.distance_to(Vector2(ax * map_scale, ay * map_scale))
-				var att := clampf(1.0 - d_w / maxf(480.0, 960.0 / maxf(0.35, new_z)), 0.0, 1.0)
+				var dx_w := _wrap_world_dx(camera.position.x, ax * map_scale)
+				var dy_w := ay * map_scale - camera.position.y
+				var d_w := sqrt(dx_w * dx_w + dy_w * dy_w)
+				var att := clampf(1.0 - d_w / maxf(480.0, 960.0 / maxf(0.24, new_z)), 0.0, 1.0)
 				if att > 0.08:
 					_shake_amp = maxf(_shake_amp, 8.5 * att)
 			elif skind == -3:
@@ -988,14 +1046,15 @@ func _process(delta: float) -> void:
 				AudioSynth.play_weapon_fire(skind, ax, ay)
 			ai += 3
 
-	if _drawing_lasso or _draft_lasso_active or _box_dragging or tool_mode == "build_base" or tool_mode == "deploy_base_target" or tool_mode == "nuke_tac" or tool_mode == "nuke_strat" or tool_mode == "disembark_target" or tool_mode == "trade_port_target" or tool_mode == "naval_escort_target" or tool_mode == "naval_blockade_target" or tool_mode == "air_mission_target" or not _deal_give_polygons.is_empty() or not _deal_take_polygons.is_empty() or not _deal_give_coords.is_empty() or not _deal_take_coords.is_empty():
+	if _drawing_lasso or _draft_lasso_active or _box_dragging or tool_mode == "build_base" or tool_mode == "deploy_base_target" or tool_mode == "nuke_tac" or tool_mode == "nuke_strat" or tool_mode == "disembark_target" or tool_mode == "trade_port_target" or tool_mode == "naval_escort_target" or tool_mode == "naval_blockade_target" or tool_mode == "air_mission_target" or tool_mode.begins_with("sandbox_") or not _deal_give_polygons.is_empty() or not _deal_take_polygons.is_empty() or not _deal_give_coords.is_empty() or not _deal_take_coords.is_empty():
 		tactical_overlay.queue_redraw()
 
 
 func _clamped_pos(pos: Vector2) -> Vector2:
+	# Google-Maps-style horizontal world wrap + vertical polar clamp
 	return Vector2(
-		clampf(pos.x, 0.0, float(grid_size.x) * map_scale),
-		clampf(pos.y, 0.0, float(grid_size.y) * map_scale)
+		_wrap_world_x(pos.x),
+		clampf(pos.y, 0.0, _world_h())
 	)
 
 
@@ -1006,8 +1065,12 @@ func _viewport_to_world(vp_pos: Vector2) -> Vector2:
 
 func _screen_to_cell(world_pos: Vector2) -> Vector2:
 	var inv_ms := 1.0 / maxf(0.001, map_scale)
+	var gw := float(maxi(1, grid_size.x))
+	var cx := fposmod(world_pos.x * inv_ms, gw)
+	if cx >= gw:
+		cx = 0.0
 	return Vector2(
-		clampf(world_pos.x * inv_ms, 0.0, float(grid_size.x - 1)),
+		cx,
 		clampf(world_pos.y * inv_ms, 0.0, float(grid_size.y - 1))
 	)
 
@@ -1041,6 +1104,7 @@ func select_all_visible_own_units() -> int:
 	var cmax := (cam_rect.position + cam_rect.size) * inv_ms
 	var pid := GameBridge.player_country_id
 	var all_u: Array = GameBridge.sim.call("get_units_snapshot")
+	var gw_f := float(grid_size.x)
 	var picked: Array[int] = []
 	for u in all_u:
 		if int(u.get("country_id", 0)) != pid:
@@ -1049,7 +1113,9 @@ func select_all_visible_own_units() -> int:
 			continue
 		var ux := float(u.get("x", 0.0))
 		var uy := float(u.get("y", 0.0))
-		if ux >= cmin.x and ux <= cmax.x and uy >= cmin.y and uy <= cmax.y:
+		if uy < cmin.y or uy > cmax.y:
+			continue
+		if (ux >= cmin.x and ux <= cmax.x) or (ux - gw_f >= cmin.x and ux - gw_f <= cmax.x) or (ux + gw_f >= cmin.x and ux + gw_f <= cmax.x):
 			picked.append(int(u.get("id", 0)))
 	if not picked.is_empty():
 		select_unit_group(picked)
@@ -1207,6 +1273,11 @@ func _handle_left_click(pressed: bool, vp_pos: Vector2 = Vector2(-1.0, -1.0)) ->
 		elif tool_mode == "editor_city" and pressed:
 			editor_city_clicked.emit(cell)
 			return
+
+	if tool_mode.begins_with("sandbox_") and pressed:
+		sandbox_map_clicked.emit(tool_mode, cell)
+		tactical_overlay.queue_redraw()
+		return
 
 	if tool_mode == "deal_region" and pressed:
 		var cid_d: int = GameBridge.sim.call("get_country_at_cell", int(cell.x), int(cell.y))
@@ -1499,128 +1570,203 @@ func trigger_spawn_ping(map_x: float, map_y: float) -> void:
 
 
 func _draw_tactical_overlay() -> void:
-	var z := maxf(0.32, camera.zoom.x)
+	var z := maxf(0.24, camera.zoom.x)
 	var inv_z := 1.0 / z
 	var cam_rect := city_overlay.get_expanded_frustum() if city_overlay != null else Rect2(Vector2.ZERO, Vector2(grid_size) * map_scale)
+	var world_w := _world_w()
+	var k_rng := _visible_world_copy_range(cam_rect)
 
-	# 1. Active Lasso Orders — PLAYER ONLY (bbox frustum cull so zooming inside a lasso never hides it!)
-	for order in _active_lassos:
-		if int(order.get("country_id", 0)) != GameBridge.player_country_id:
-			continue
-		var pts: PackedVector2Array = order.get("points", PackedVector2Array())
-		if pts.size() < 2:
-			continue
-		var scaled := PackedVector2Array()
-		var pmin := Vector2(1e9, 1e9)
-		var pmax := Vector2(-1e9, -1e9)
-		for p in pts:
-			var wp := p * map_scale
-			pmin.x = minf(pmin.x, wp.x); pmin.y = minf(pmin.y, wp.y)
-			pmax.x = maxf(pmax.x, wp.x); pmax.y = maxf(pmax.y, wp.y)
-			scaled.append(wp)
-		var poly_bbox := Rect2(pmin, (pmax - pmin).max(Vector2(1.0, 1.0)))
-		if not cam_rect.intersects(poly_bbox):
-			continue
-		var col := Color(0.96, 0.28, 0.24, 0.90)
-		var is_arrow := bool(order.get("arrow_mode", false))
-		if not is_arrow and scaled.size() >= 3:
-			tactical_overlay.draw_colored_polygon(scaled, Color(col.r, col.g, col.b, 0.16))
-			scaled.append(scaled[0])
-		tactical_overlay.draw_polyline(scaled, col, 2.2 * inv_z, false)
-		if is_arrow and scaled.size() >= 2:
-			var tip := scaled[scaled.size() - 1]
-			var prev := scaled[scaled.size() - 2]
-			var dir := (tip - prev).normalized()
-			var perp := Vector2(-dir.y, dir.x)
-			var head := PackedVector2Array([tip, tip - dir * 13.0 * inv_z + perp * 6.5 * inv_z, tip - dir * 13.0 * inv_z - perp * 6.5 * inv_z])
-			tactical_overlay.draw_colored_polygon(head, col)
-		elif not is_arrow:
-			# Subtle front-to-rear advance direction indicator inside active lasso
-			var ox := float(order.get("origin_x", 0.0)) * map_scale
-			var oy := float(order.get("origin_y", 0.0)) * map_scale
-			var tcx := float(order.get("target_cx", 0.0)) * map_scale
-			var tcy := float(order.get("target_cy", 0.0)) * map_scale
-			var orig_v := Vector2(ox, oy)
-			var tgt_v := Vector2(tcx, tcy)
-			var adv_v := tgt_v - orig_v
-			if adv_v.length() > 6.0 * inv_z and (tcx > 0.5 or tcy > 0.5):
-				var adv_dir := adv_v.normalized()
-				var adv_perp := Vector2(-adv_dir.y, adv_dir.x)
-				var start_v := tgt_v - adv_dir * minf(adv_v.length() * 0.72, 42.0 * map_scale)
-				var arrow_col := Color(1.0, 0.78, 0.26, 0.78)
-				tactical_overlay.draw_line(start_v, tgt_v, arrow_col, 1.8 * inv_z)
-				var ah := PackedVector2Array([
-					tgt_v,
-					tgt_v - adv_dir * 9.0 * inv_z + adv_perp * 4.5 * inv_z,
-					tgt_v - adv_dir * 9.0 * inv_z - adv_perp * 4.5 * inv_z
-				])
-				tactical_overlay.draw_colored_polygon(ah, arrow_col)
+	for k_copy in range(k_rng.x, k_rng.y + 1):
+		var shift_x := float(k_copy) * world_w
+		tactical_overlay.draw_set_transform(Vector2(shift_x, 0.0), 0.0, Vector2.ONE)
+		var local_cam_rect := Rect2(cam_rect.position - Vector2(shift_x, 0.0), cam_rect.size)
 
-	# 2. Currently drawn Lasso preview (or pending draft awaiting force-count confirmation!)
-	if _drawing_lasso and _lasso_points.size() >= 2:
-		var preview := PackedVector2Array()
-		for p in _lasso_points:
-			preview.append(p * map_scale)
-		var pcol := Color(0.24, 0.92, 0.56, 0.95) if editor_active else (
-			Color(0.18, 0.88, 0.78, 0.96) if (tool_mode == "deal_lasso_give" or tool_mode == "deal_lasso") else (
-			Color(0.98, 0.74, 0.22, 0.96) if tool_mode == "deal_lasso_take" else Color(0.98, 0.84, 0.24, 0.95))
-		)
-		if tool_mode != "lasso_arrow" and preview.size() >= 3:
-			tactical_overlay.draw_colored_polygon(preview, Color(pcol.r, pcol.g, pcol.b, 0.20))
-			preview.append(preview[0])
-		tactical_overlay.draw_polyline(preview, pcol, 2.5 * inv_z, false)
-	elif _draft_lasso_active and _draft_lasso_points.size() >= 2:
-		var dprev := PackedVector2Array()
-		for p in _draft_lasso_points:
-			dprev.append(p * map_scale)
-		var pulse_d := 0.72 + 0.28 * sin(_time_sec * 5.0)
-		var dcol := Color(0.98, 0.76, 0.22, pulse_d)
-		if not _draft_lasso_arrow and dprev.size() >= 3:
-			tactical_overlay.draw_colored_polygon(dprev, Color(0.98, 0.62, 0.18, 0.18))
-			dprev.append(dprev[0])
-		tactical_overlay.draw_polyline(dprev, dcol, 2.6 * inv_z, false)
-		if _draft_lasso_arrow and dprev.size() >= 2:
-			var tip_d := dprev[dprev.size() - 1]
-			var prv_d := dprev[dprev.size() - 2]
-			var dir_d := (tip_d - prv_d).normalized()
-			var prp_d := Vector2(-dir_d.y, dir_d.x)
-			var hd_d := PackedVector2Array([tip_d, tip_d - dir_d * 14.0 * inv_z + prp_d * 7.0 * inv_z, tip_d - dir_d * 14.0 * inv_z - prp_d * 7.0 * inv_z])
-			tactical_overlay.draw_colored_polygon(hd_d, dcol)
+		# 1. Active Lasso Orders — PLAYER ONLY (bbox frustum cull per repeating copy!)
+		for order in _active_lassos:
+			if int(order.get("country_id", 0)) != GameBridge.player_country_id:
+				continue
+			var pts: PackedVector2Array = order.get("points", PackedVector2Array())
+			if pts.size() < 2:
+				continue
+			var scaled := PackedVector2Array()
+			var pmin := Vector2(1e9, 1e9)
+			var pmax := Vector2(-1e9, -1e9)
+			var prev_x := float(pts[0].x) * map_scale
+			for idx_p in range(pts.size()):
+				var p := pts[idx_p]
+				var wx_p := float(p.x) * map_scale
+				if idx_p > 0:
+					wx_p = prev_x + _wrap_world_dx(prev_x, wx_p)
+				prev_x = wx_p
+				var wp := Vector2(wx_p, float(p.y) * map_scale)
+				pmin.x = minf(pmin.x, wp.x); pmin.y = minf(pmin.y, wp.y)
+				pmax.x = maxf(pmax.x, wp.x); pmax.y = maxf(pmax.y, wp.y)
+				scaled.append(wp)
+			var poly_bbox := Rect2(pmin, (pmax - pmin).max(Vector2(1.0, 1.0)))
+			if not local_cam_rect.intersects(poly_bbox):
+				continue
+			var col := Color(0.96, 0.28, 0.24, 0.90)
+			var is_arrow := bool(order.get("arrow_mode", false))
+			if not is_arrow and scaled.size() >= 3:
+				tactical_overlay.draw_colored_polygon(scaled, Color(col.r, col.g, col.b, 0.16))
+				scaled.append(scaled[0])
+			tactical_overlay.draw_polyline(scaled, col, 2.2 * inv_z, false)
+			if is_arrow and scaled.size() >= 2:
+				var tip := scaled[scaled.size() - 1]
+				var prev := scaled[scaled.size() - 2]
+				var dir := (tip - prev).normalized()
+				var perp := Vector2(-dir.y, dir.x)
+				var head := PackedVector2Array([tip, tip - dir * 13.0 * inv_z + perp * 6.5 * inv_z, tip - dir * 13.0 * inv_z - perp * 6.5 * inv_z])
+				tactical_overlay.draw_colored_polygon(head, col)
+			elif not is_arrow:
+				var ox := float(order.get("origin_x", 0.0)) * map_scale
+				var oy := float(order.get("origin_y", 0.0)) * map_scale
+				var tcx := ox + _wrap_world_dx(ox, float(order.get("target_cx", 0.0)) * map_scale)
+				var tcy := float(order.get("target_cy", 0.0)) * map_scale
+				var orig_v := Vector2(ox, oy)
+				var tgt_v := Vector2(tcx, tcy)
+				var adv_v := tgt_v - orig_v
+				if adv_v.length() > 6.0 * inv_z and (absf(tcx) > 0.5 or tcy > 0.5):
+					var adv_dir := adv_v.normalized()
+					var adv_perp := Vector2(-adv_dir.y, adv_dir.x)
+					var start_v := tgt_v - adv_dir * minf(adv_v.length() * 0.72, 42.0 * map_scale)
+					var arrow_col := Color(1.0, 0.78, 0.26, 0.78)
+					tactical_overlay.draw_line(start_v, tgt_v, arrow_col, 1.8 * inv_z)
+					var ah := PackedVector2Array([
+						tgt_v,
+						tgt_v - adv_dir * 9.0 * inv_z + adv_perp * 4.5 * inv_z,
+						tgt_v - adv_dir * 9.0 * inv_z - adv_perp * 4.5 * inv_z
+					])
+					tactical_overlay.draw_colored_polygon(ah, arrow_col)
 
-	# 2b. Territory Deal 2-Color Map Highlights (Cyan/Emerald = GIVE, Gold/Orange = TAKE)
-	if not _deal_give_polygons.is_empty() or not _deal_take_polygons.is_empty() or not _deal_give_coords.is_empty() or not _deal_take_coords.is_empty():
-		var pulse_td := 0.78 + 0.22 * sin(_time_sec * 4.5)
-		var give_col := Color(0.18, 0.88, 0.78, pulse_td)
-		var take_col := Color(0.98, 0.74, 0.22, pulse_td)
-		for gp in _deal_give_polygons:
-			var sc_gp := PackedVector2Array()
-			for pt in gp:
-				sc_gp.append(_decode_poly_point(pt) * map_scale)
-			if sc_gp.size() >= 3:
-				tactical_overlay.draw_colored_polygon(sc_gp, Color(0.16, 0.82, 0.74, 0.26))
-				sc_gp.append(sc_gp[0])
-				tactical_overlay.draw_polyline(sc_gp, give_col, 2.8 * inv_z, false)
-		for tp in _deal_take_polygons:
-			var sc_tp := PackedVector2Array()
-			for pt in tp:
-				sc_tp.append(_decode_poly_point(pt) * map_scale)
-			if sc_tp.size() >= 3:
-				tactical_overlay.draw_colored_polygon(sc_tp, Color(0.98, 0.70, 0.18, 0.26))
-				sc_tp.append(sc_tp[0])
-				tactical_overlay.draw_polyline(sc_tp, take_col, 2.8 * inv_z, false)
-		var rad_h := 20.0 * inv_z
-		for gc in _deal_give_coords:
-			var rpos_g := gc * map_scale
-			tactical_overlay.draw_circle(rpos_g, rad_h, Color(give_col.r, give_col.g, give_col.b, 0.28))
-			tactical_overlay.draw_arc(rpos_g, rad_h, 0.0, TAU, 28, give_col, 2.6 * inv_z)
-			tactical_overlay.draw_arc(rpos_g, rad_h * 0.55, 0.0, TAU, 20, Color(1.0, 1.0, 1.0, 0.78), 1.4 * inv_z)
-		for tc in _deal_take_coords:
-			var rpos_t := tc * map_scale
-			tactical_overlay.draw_circle(rpos_t, rad_h, Color(take_col.r, take_col.g, take_col.b, 0.28))
-			tactical_overlay.draw_arc(rpos_t, rad_h, 0.0, TAU, 28, take_col, 2.6 * inv_z)
-			tactical_overlay.draw_arc(rpos_t, rad_h * 0.55, 0.0, TAU, 20, Color(1.0, 1.0, 1.0, 0.78), 1.4 * inv_z)
+		# 2. Currently drawn Lasso preview (unwrapped seamlessly across 180° meridian!)
+		if _drawing_lasso and _lasso_points.size() >= 2:
+			var preview := PackedVector2Array()
+			var px_l := float(_lasso_points[0].x) * map_scale
+			for i_lp in range(_lasso_points.size()):
+				var lp := _lasso_points[i_lp]
+				var wx_l := float(lp.x) * map_scale
+				if i_lp > 0:
+					wx_l = px_l + _wrap_world_dx(px_l, wx_l)
+				px_l = wx_l
+				preview.append(Vector2(wx_l, float(lp.y) * map_scale))
+			var pcol := Color(0.24, 0.92, 0.56, 0.95) if editor_active else (
+				Color(0.18, 0.88, 0.78, 0.96) if (tool_mode == "deal_lasso_give" or tool_mode == "deal_lasso") else (
+				Color(0.98, 0.74, 0.22, 0.96) if tool_mode == "deal_lasso_take" else Color(0.98, 0.84, 0.24, 0.95))
+			)
+			if tool_mode != "lasso_arrow" and preview.size() >= 3:
+				tactical_overlay.draw_colored_polygon(preview, Color(pcol.r, pcol.g, pcol.b, 0.20))
+				preview.append(preview[0])
+			tactical_overlay.draw_polyline(preview, pcol, 2.5 * inv_z, false)
+		elif _draft_lasso_active and _draft_lasso_points.size() >= 2:
+			var dprev := PackedVector2Array()
+			var px_d := float(_draft_lasso_points[0].x) * map_scale
+			for i_dp in range(_draft_lasso_points.size()):
+				var dp := _draft_lasso_points[i_dp]
+				var wx_d := float(dp.x) * map_scale
+				if i_dp > 0:
+					wx_d = px_d + _wrap_world_dx(px_d, wx_d)
+				px_d = wx_d
+				dprev.append(Vector2(wx_d, float(dp.y) * map_scale))
+			var pulse_d := 0.72 + 0.28 * sin(_time_sec * 5.0)
+			var dcol := Color(0.98, 0.76, 0.22, pulse_d)
+			if not _draft_lasso_arrow and dprev.size() >= 3:
+				tactical_overlay.draw_colored_polygon(dprev, Color(0.98, 0.62, 0.18, 0.18))
+				dprev.append(dprev[0])
+			tactical_overlay.draw_polyline(dprev, dcol, 2.6 * inv_z, false)
+			if _draft_lasso_arrow and dprev.size() >= 2:
+				var tip_d := dprev[dprev.size() - 1]
+				var prv_d := dprev[dprev.size() - 2]
+				var dir_d := (tip_d - prv_d).normalized()
+				var prp_d := Vector2(-dir_d.y, dir_d.x)
+				var hd_d := PackedVector2Array([tip_d, tip_d - dir_d * 14.0 * inv_z + prp_d * 7.0 * inv_z, tip_d - dir_d * 14.0 * inv_z - prp_d * 7.0 * inv_z])
+				tactical_overlay.draw_colored_polygon(hd_d, dcol)
 
-	# 3. Nuclear / Military Base / Fleet / Air targeting reticles (Digital HQ restrained palette)
+		# 2b. Territory Deal 2-Color Map Highlights
+		if not _deal_give_polygons.is_empty() or not _deal_take_polygons.is_empty() or not _deal_give_coords.is_empty() or not _deal_take_coords.is_empty():
+			var pulse_td := 0.78 + 0.22 * sin(_time_sec * 4.5)
+			var give_col := Color(0.18, 0.88, 0.78, pulse_td)
+			var take_col := Color(0.98, 0.74, 0.22, pulse_td)
+			for gp in _deal_give_polygons:
+				var sc_gp := PackedVector2Array()
+				for pt in gp:
+					sc_gp.append(_decode_poly_point(pt) * map_scale)
+				if sc_gp.size() >= 3:
+					tactical_overlay.draw_colored_polygon(sc_gp, Color(0.16, 0.82, 0.74, 0.26))
+					sc_gp.append(sc_gp[0])
+					tactical_overlay.draw_polyline(sc_gp, give_col, 2.8 * inv_z, false)
+			for tp in _deal_take_polygons:
+				var sc_tp := PackedVector2Array()
+				for pt in tp:
+					sc_tp.append(_decode_poly_point(pt) * map_scale)
+				if sc_tp.size() >= 3:
+					tactical_overlay.draw_colored_polygon(sc_tp, Color(0.98, 0.70, 0.18, 0.26))
+					sc_tp.append(sc_tp[0])
+					tactical_overlay.draw_polyline(sc_tp, take_col, 2.8 * inv_z, false)
+			var rad_h := 20.0 * inv_z
+			for gc in _deal_give_coords:
+				var rpos_g := gc * map_scale
+				if local_cam_rect.has_point(rpos_g):
+					tactical_overlay.draw_circle(rpos_g, rad_h, Color(give_col.r, give_col.g, give_col.b, 0.28))
+					tactical_overlay.draw_arc(rpos_g, rad_h, 0.0, TAU, 28, give_col, 2.6 * inv_z)
+					tactical_overlay.draw_arc(rpos_g, rad_h * 0.55, 0.0, TAU, 20, Color(1.0, 1.0, 1.0, 0.78), 1.4 * inv_z)
+			for tc in _deal_take_coords:
+				var rpos_t := tc * map_scale
+				if local_cam_rect.has_point(rpos_t):
+					tactical_overlay.draw_circle(rpos_t, rad_h, Color(take_col.r, take_col.g, take_col.b, 0.28))
+					tactical_overlay.draw_arc(rpos_t, rad_h, 0.0, TAU, 28, take_col, 2.6 * inv_z)
+					tactical_overlay.draw_arc(rpos_t, rad_h * 0.55, 0.0, TAU, 20, Color(1.0, 1.0, 1.0, 0.78), 1.4 * inv_z)
+
+		# 4b. Instant local RMB/lasso move & spawn confirmation ripples
+		if not _local_move_ripples.is_empty():
+			for rp in _local_move_ripples:
+				var rpos: Vector2 = rp["pos"]
+				if not local_cam_rect.has_point(rpos):
+					continue
+				var frac := clampf(float(rp["t"]) / maxf(0.05, float(rp["dur"])), 0.0, 1.0)
+				var inv_f := 1.0 - frac
+				var rad := (4.0 + frac * 16.0) * inv_z
+				var rc: Color = rp.get("color", Color(0.32, 0.90, 0.56, 0.92))
+				tactical_overlay.draw_arc(rpos, rad, 0.0, TAU, 24, Color(rc.r, rc.g, rc.b, inv_f * rc.a), 1.6 * inv_z)
+				tactical_overlay.draw_circle(rpos, 2.4 * inv_z, Color(rc.r, rc.g, rc.b, inv_f * 0.85))
+
+		# 5. Live Co-op Teammate Cursors & Selection Boxes (same country)
+		if GameBridge.is_multiplayer and not GameBridge.coop_cursors.is_empty():
+			if _battle_font == null:
+				_battle_font = IconLibrary.get_mono_font(true)
+			var ally_col := Color(0.24, 0.90, 1.0, 0.96)
+			for cpid_k in GameBridge.coop_cursors.keys():
+				var cd: Dictionary = GameBridge.coop_cursors[cpid_k]
+				if int(cd.get("country_id", 0)) != GameBridge.player_country_id:
+					continue
+				var cpos := Vector2(float(cd.get("x", 0.0)), float(cd.get("y", 0.0))) * map_scale
+				var cnick := str(cd.get("nickname", "Союзник"))
+				if bool(cd.get("box_active", false)):
+					var p_a := Vector2(float(cd.get("bx0", 0.0)), float(cd.get("by0", 0.0))) * map_scale
+					var p_b := Vector2(float(cd.get("bx1", 0.0)), float(cd.get("by1", 0.0))) * map_scale
+					var cmin := Vector2(minf(p_a.x, p_b.x), minf(p_a.y, p_b.y))
+					var cmax := Vector2(maxf(p_a.x, p_b.x), maxf(p_a.y, p_b.y))
+					var crect := Rect2(cmin, cmax - cmin)
+					tactical_overlay.draw_rect(crect, Color(0.22, 0.86, 1.0, 0.14), true)
+					tactical_overlay.draw_rect(crect, ally_col, false, 1.6 * inv_z)
+				if local_cam_rect.has_point(cpos):
+					var cr := 7.0 * inv_z
+					tactical_overlay.draw_line(cpos + Vector2(-cr, 0), cpos + Vector2(cr, 0), ally_col, 1.8 * inv_z)
+					tactical_overlay.draw_line(cpos + Vector2(0, -cr), cpos + Vector2(0, cr), ally_col, 1.8 * inv_z)
+					tactical_overlay.draw_arc(cpos, cr * 0.72, 0.0, TAU, 16, ally_col, 1.4 * inv_z)
+					var pw := (14.0 + float(cnick.length()) * 6.8) * inv_z
+					var ph := 16.0 * inv_z
+					var pp := cpos + Vector2(10.0 * inv_z, -14.0 * inv_z)
+					tactical_overlay.draw_rect(Rect2(pp, Vector2(pw, ph)), Color(0.05, 0.10, 0.17, 0.92), true)
+					tactical_overlay.draw_rect(Rect2(pp, Vector2(pw, ph)), ally_col, false, 1.1 * inv_z)
+					tactical_overlay.draw_set_transform(Vector2(shift_x, 0.0) + pp + Vector2(5.0 * inv_z, 12.0 * inv_z), 0.0, Vector2(inv_z, inv_z))
+					tactical_overlay.draw_string(_battle_font, Vector2.ZERO, cnick, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.86, 0.97, 1.0))
+					tactical_overlay.draw_set_transform(Vector2(shift_x, 0.0), 0.0, Vector2.ONE)
+
+	# Reset transform to world space for cursor-attached reticles & local LMB drag box
+	tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	# 3. Nuclear / Sandbox / Military Base / Fleet / Air targeting reticles (Digital HQ restrained palette)
 	if tool_mode == "nuke_tac" or tool_mode == "nuke_strat":
 		var mp := get_global_mouse_position()
 		var mc := _screen_to_cell(mp)
@@ -1629,7 +1775,9 @@ func _draw_tactical_overlay() -> void:
 		var valid_n := bool(prev_n.get("valid", false))
 		var blast_r := float(prev_n.get("blast_radius", 16.0 if is_strat else 9.0)) * map_scale
 		var fall_r := float(prev_n.get("fallout_radius", 28.0 if is_strat else 14.0)) * map_scale
-		var orig_w := Vector2(float(prev_n.get("origin_x", mc.x)), float(prev_n.get("origin_y", mc.y))) * map_scale
+		var raw_ox := float(prev_n.get("origin_x", mc.x)) * map_scale
+		var raw_oy := float(prev_n.get("origin_y", mc.y)) * map_scale
+		var orig_w := Vector2(mp.x - _wrap_world_dx(raw_ox, mp.x), raw_oy)
 		var max_r := float(prev_n.get("max_range", 0.0)) * map_scale
 		var ring_c := Color(0.85, 0.61, 0.15, 0.92) if valid_n else Color(0.78, 0.28, 0.24, 0.92)
 		var fill_c := Color(0.85, 0.45, 0.15, 0.16) if valid_n else Color(0.78, 0.24, 0.20, 0.18)
@@ -1647,6 +1795,39 @@ func _draw_tactical_overlay() -> void:
 			tactical_overlay.draw_rect(Rect2(tip_p, Vector2(tip_w, 16.0 * inv_z)), ring_c, false, 1.0 * inv_z)
 			tactical_overlay.draw_set_transform(tip_p + Vector2(5.0 * inv_z, 12.0 * inv_z), 0.0, Vector2(inv_z, inv_z))
 			tactical_overlay.draw_string(_battle_font, Vector2.ZERO, status_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.92, 0.93, 0.90))
+			tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	elif tool_mode.begins_with("sandbox_"):
+		var mp := get_global_mouse_position()
+		var scol := Color(0.96, 0.62, 0.05, 0.94)
+		var srad := 16.0 * inv_z
+		var slbl := "ПЕСОЧНИЦА"
+		if tool_mode == "sandbox_spawn":
+			slbl = "ЛКМ: Спавн войск (Песочница)"
+		elif tool_mode == "sandbox_paint_region":
+			slbl = "ЛКМ: Перекрасить регион"
+		elif tool_mode == "sandbox_paint_brush":
+			slbl = "ЛКМ: Кисть перекраски"
+			srad = 24.0 * map_scale
+		elif tool_mode == "sandbox_nuke_tac":
+			scol = Color(0.92, 0.34, 0.22, 0.95)
+			slbl = "ЛКМ: Тестовый такт. ЯО"
+			srad = 14.0 * map_scale
+		elif tool_mode == "sandbox_nuke_strat":
+			scol = Color(0.92, 0.24, 0.20, 0.95)
+			slbl = "ЛКМ: Тестовая МБР"
+			srad = 24.0 * map_scale
+		tactical_overlay.draw_circle(mp, srad, Color(scol.r, scol.g, scol.b, 0.16))
+		tactical_overlay.draw_arc(mp, srad, 0.0, TAU, 32, scol, 1.8 * inv_z)
+		var scr := 7.0 * inv_z
+		tactical_overlay.draw_line(mp + Vector2(-scr, 0), mp + Vector2(scr, 0), scol, 1.4 * inv_z)
+		tactical_overlay.draw_line(mp + Vector2(0, -scr), mp + Vector2(0, scr), scol, 1.4 * inv_z)
+		if _battle_font != null:
+			var stw := (14.0 + float(slbl.length()) * 6.0) * inv_z
+			var stp := mp + Vector2(12.0 * inv_z, -24.0 * inv_z)
+			tactical_overlay.draw_rect(Rect2(stp, Vector2(stw, 16.0 * inv_z)), Color(0.055, 0.067, 0.09, 0.94), true)
+			tactical_overlay.draw_rect(Rect2(stp, Vector2(stw, 16.0 * inv_z)), scol, false, 1.0 * inv_z)
+			tactical_overlay.draw_set_transform(stp + Vector2(5.0 * inv_z, 12.0 * inv_z), 0.0, Vector2(inv_z, inv_z))
+			tactical_overlay.draw_string(_battle_font, Vector2.ZERO, slbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.96, 0.94, 0.88))
 			tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 	elif tool_mode == "disembark_target" or tool_mode == "trade_port_target" or tool_mode == "naval_escort_target" or tool_mode == "naval_blockade_target" or tool_mode == "air_mission_target":
 		var mp := get_global_mouse_position()
@@ -1682,22 +1863,6 @@ func _draw_tactical_overlay() -> void:
 		tactical_overlay.draw_circle(mp, 13.0 * inv_z, Color(0.98, 0.78, 0.24, 0.22))
 		tactical_overlay.draw_arc(mp, 13.0 * inv_z, 0.0, TAU, 24, Color(0.98, 0.82, 0.28, 0.96), 2.0 * inv_z)
 
-	# (Megacities, Military Bases, Wrecks, Airbases, 2.5D Units, Flags, Bars, VFX & Spawn Badges
-	#  are rendered directly from C++20 into tactical_units_canvas via batched RenderingServer triangle arrays!)
-
-	# 4b. Instant local RMB/lasso move & spawn confirmation ripples
-	if not _local_move_ripples.is_empty():
-		for rp in _local_move_ripples:
-			var rpos: Vector2 = rp["pos"]
-			if not cam_rect.has_point(rpos):
-				continue
-			var frac := clampf(float(rp["t"]) / maxf(0.05, float(rp["dur"])), 0.0, 1.0)
-			var inv_f := 1.0 - frac
-			var rad := (4.0 + frac * 16.0) * inv_z
-			var rc: Color = rp.get("color", Color(0.32, 0.90, 0.56, 0.92))
-			tactical_overlay.draw_arc(rpos, rad, 0.0, TAU, 24, Color(rc.r, rc.g, rc.b, inv_f * rc.a), 1.6 * inv_z)
-			tactical_overlay.draw_circle(rpos, 2.4 * inv_z, Color(rc.r, rc.g, rc.b, inv_f * 0.85))
-
 	# 4c. LMB Drag Unit Box Selection Frame
 	if _box_dragging:
 		var bmin := Vector2(minf(_box_start_world.x, _box_end_world.x), minf(_box_start_world.y, _box_end_world.y))
@@ -1705,37 +1870,4 @@ func _draw_tactical_overlay() -> void:
 		var srect := Rect2(bmin, bmax - bmin)
 		tactical_overlay.draw_rect(srect, Color(0.24, 0.90, 0.56, 0.16), true)
 		tactical_overlay.draw_rect(srect, Color(0.32, 0.96, 0.62, 0.92), false, 1.6 * inv_z)
-
-	# 5. Live Co-op Teammate Cursors & Selection Boxes (same country)
-	if GameBridge.is_multiplayer and not GameBridge.coop_cursors.is_empty():
-		if _battle_font == null:
-			_battle_font = IconLibrary.get_mono_font(true)
-		var ally_col := Color(0.24, 0.90, 1.0, 0.96)
-		for cpid_k in GameBridge.coop_cursors.keys():
-			var cd: Dictionary = GameBridge.coop_cursors[cpid_k]
-			if int(cd.get("country_id", 0)) != GameBridge.player_country_id:
-				continue
-			var cpos := Vector2(float(cd.get("x", 0.0)), float(cd.get("y", 0.0))) * map_scale
-			var cnick := str(cd.get("nickname", "Союзник"))
-			if bool(cd.get("box_active", false)):
-				var p_a := Vector2(float(cd.get("bx0", 0.0)), float(cd.get("by0", 0.0))) * map_scale
-				var p_b := Vector2(float(cd.get("bx1", 0.0)), float(cd.get("by1", 0.0))) * map_scale
-				var cmin := Vector2(minf(p_a.x, p_b.x), minf(p_a.y, p_b.y))
-				var cmax := Vector2(maxf(p_a.x, p_b.x), maxf(p_a.y, p_b.y))
-				var crect := Rect2(cmin, cmax - cmin)
-				tactical_overlay.draw_rect(crect, Color(0.22, 0.86, 1.0, 0.14), true)
-				tactical_overlay.draw_rect(crect, ally_col, false, 1.6 * inv_z)
-			if cam_rect.has_point(cpos):
-				var cr := 7.0 * inv_z
-				tactical_overlay.draw_line(cpos + Vector2(-cr, 0), cpos + Vector2(cr, 0), ally_col, 1.8 * inv_z)
-				tactical_overlay.draw_line(cpos + Vector2(0, -cr), cpos + Vector2(0, cr), ally_col, 1.8 * inv_z)
-				tactical_overlay.draw_arc(cpos, cr * 0.72, 0.0, TAU, 16, ally_col, 1.4 * inv_z)
-				var pw := (14.0 + float(cnick.length()) * 6.8) * inv_z
-				var ph := 16.0 * inv_z
-				var pp := cpos + Vector2(10.0 * inv_z, -14.0 * inv_z)
-				tactical_overlay.draw_rect(Rect2(pp, Vector2(pw, ph)), Color(0.05, 0.10, 0.17, 0.92), true)
-				tactical_overlay.draw_rect(Rect2(pp, Vector2(pw, ph)), ally_col, false, 1.1 * inv_z)
-				tactical_overlay.draw_set_transform(pp + Vector2(5.0 * inv_z, 12.0 * inv_z), 0.0, Vector2(inv_z, inv_z))
-				tactical_overlay.draw_string(_battle_font, Vector2.ZERO, cnick, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.86, 0.97, 1.0))
-				tactical_overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 	# (Authoritative Ballistic Missiles & Multi-Phase Nuclear Mushroom Clouds are rendered directly from C++20 in tactical_units_canvas!)

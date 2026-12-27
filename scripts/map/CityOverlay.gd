@@ -177,7 +177,7 @@ func get_expanded_frustum() -> Rect2:
 	if camera_ref == null:
 		return Rect2(Vector2.ZERO, world_size)
 	var vp_size := get_viewport_rect().size
-	var z := maxf(0.25, camera_ref.zoom.x)
+	var z := maxf(0.20, camera_ref.zoom.x)
 	var half_ext := (vp_size * 0.5 / z) * 1.12
 	return Rect2(camera_ref.position - half_ext, half_ext * 2.0)
 
@@ -212,10 +212,13 @@ func _draw() -> void:
 		return
 
 	var cam_pos := camera_ref.position
-	var z := maxf(0.25, camera_ref.zoom.x)
+	var z := maxf(0.20, camera_ref.zoom.x)
 	var vp_half := vp_size * 0.5
 	var screen_bounds := Rect2(Vector2(8.0, 56.0), vp_size - Vector2(16.0, 114.0))
 	var cam_rect := get_expanded_frustum()
+	var world_w := maxf(1.0, world_size.x)
+	var k_min := maxi(-2, int(floor(cam_rect.position.x / world_w)))
+	var k_max := mini(2, int(floor((cam_rect.position.x + cam_rect.size.x) / world_w)))
 
 	if _font_reg == null:
 		_font_reg = IconLibrary.get_mono_font(false)
@@ -226,17 +229,11 @@ func _draw() -> void:
 	var fast_grid: Dictionary = {} # Coarse 40x22 screen-cell pre-filter (O(1) instant reject!)
 
 	# =====================================================================
-	# PRIORITY 1: COUNTRY NAMES (Pole of Inaccessibility, 4 cached bold sizes)
+	# PRIORITY 1: COUNTRY NAMES (Pole of Inaccessibility, 4 cached bold sizes, repeating copies)
 	# =====================================================================
 	var c_count := _country_names.size()
 	for i in range(c_count):
-		var wpos := _country_pos[i]
-		if not cam_rect.has_point(wpos):
-			continue
-		var spos := (wpos - cam_pos) * z + vp_half
-		if not screen_bounds.has_point(spos):
-			continue
-
+		var base_pos := _country_pos[i]
 		var area := _country_area[i]
 		var screen_span := _country_span[i] * z
 		var is_micro := (area < 90.0)
@@ -246,124 +243,130 @@ func _draw() -> void:
 		else:
 			if screen_span < 34.0 and z < 1.35:
 				continue
-
 		var alpha := 0.94
 		if not is_micro and z > 4.2:
 			alpha = clampf(1.0 - (z - 4.2) / 2.2, 0.24, 0.94)
-
 		var nm := _country_names[i]
 		var fs := _quantize_country_fs(screen_span, is_micro)
-		# Instant O(1) monospace size estimate (JetBrains Mono char width ~0.62 * fs)
 		var tw := float(nm.length()) * float(fs) * 0.62
 		var th := float(fs) * 1.15
-		var rect := Rect2(spos.x - tw * 0.5, spos.y - th * 0.5, tw, th)
-		if not _try_reserve_rect(rect, placed_rects, 6.0):
-			continue
-
-		var baseline := Vector2(rect.position.x, spos.y + th * 0.30)
 		var out_col := Color(0.03, 0.05, 0.08, alpha * 0.95)
 		var fill_col := Color(0.98, 0.96, 0.88, alpha) if is_micro else Color(0.95, 0.98, 1.0, alpha)
-		draw_string_outline(_font_bold, baseline, nm, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 4, out_col)
-		draw_string(_font_bold, baseline, nm, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, fill_col)
+
+		for k_copy in range(k_min, k_max + 1):
+			var wpos := Vector2(base_pos.x + float(k_copy) * world_w, base_pos.y)
+			if not cam_rect.has_point(wpos):
+				continue
+			var spos := (wpos - cam_pos) * z + vp_half
+			if not screen_bounds.has_point(spos):
+				continue
+			var rect := Rect2(spos.x - tw * 0.5, spos.y - th * 0.5, tw, th)
+			if not _try_reserve_rect(rect, placed_rects, 6.0):
+				continue
+			var baseline := Vector2(rect.position.x, spos.y + th * 0.30)
+			draw_string_outline(_font_bold, baseline, nm, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 4, out_col)
+			draw_string(_font_bold, baseline, nm, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, fill_col)
 
 	if _city_count == 0:
 		return
 
 	var drawn_cities := 0
-	var max_cities := 75
+	var max_cities := 90
 
-	var draw_city_item := func(idx: int, fs: int, alpha: float, is_cap: bool, is_adm1: bool) -> bool:
-		var wpos := _city_pos[idx]
-		if not cam_rect.has_point(wpos):
-			return false
-		var spos := (wpos - cam_pos) * z + vp_half
-		if not screen_bounds.has_point(spos):
-			return false
+	var draw_city_item := func(idx: int, fs: int, alpha: float, is_cap: bool, is_adm1: bool) -> int:
+		var base_pos := _city_pos[idx]
+		var drawn_here := 0
+		for k_copy in range(k_min, k_max + 1):
+			var wpos := Vector2(base_pos.x + float(k_copy) * world_w, base_pos.y)
+			if not cam_rect.has_point(wpos):
+				continue
+			var spos := (wpos - cam_pos) * z + vp_half
+			if not screen_bounds.has_point(spos):
+				continue
 
-		# O(1) coarse screen-cell quick reject
-		var gkey := (int(spos.y / 22.0) << 12) | int(spos.x / 48.0)
-		if fast_grid.has(gkey):
-			return false
+			# O(1) coarse screen-cell quick reject
+			var gkey := (int(spos.y / 22.0) << 12) | int(spos.x / 48.0)
+			if fast_grid.has(gkey):
+				continue
 
-		var lbl := _city_names[idx]
-		var dot_r := 5.5 if is_cap else (3.8 if is_adm1 else 3.0)
-		var tw := float(lbl.length()) * float(fs) * 0.62
-		var th := float(fs) * 1.15
-		var has_city_art := (is_cap and z >= 2.60) or (_city_pop[idx] >= 1500000 and z >= 2.60)
-		var text_x: float
-		var text_y: float
-		var full_rect: Rect2
-		if has_city_art:
-			var y_off := (11.0 if is_cap else 9.0) + clampf((z - 2.60) * 1.8, 0.0, 7.0)
-			text_x = spos.x - tw * 0.5
-			text_y = spos.y + y_off
-			full_rect = Rect2(text_x, text_y, tw, th)
-		else:
-			text_x = spos.x + dot_r + 5.0
-			text_y = spos.y - th * 0.5
-			full_rect = Rect2(spos.x - dot_r, minf(spos.y - dot_r, text_y), dot_r * 2.0 + 5.0 + tw, maxf(dot_r * 2.0, th))
-
-		if not _try_reserve_rect(full_rect, placed_rects, 4.0):
-			return false
-		fast_grid[gkey] = true
-
-		if not has_city_art:
-			if is_cap and _icon_capital != null:
-				draw_texture_rect(_icon_capital, Rect2(spos - Vector2(7.0, 7.0), Vector2(14.0, 14.0)), false, Color(1, 1, 1, alpha))
+			var lbl := _city_names[idx]
+			var dot_r := 5.5 if is_cap else (3.8 if is_adm1 else 3.0)
+			var tw := float(lbl.length()) * float(fs) * 0.62
+			var th := float(fs) * 1.15
+			var has_city_art := (is_cap and z >= 2.60) or (_city_pop[idx] >= 1500000 and z >= 2.60)
+			var text_x: float
+			var text_y: float
+			var full_rect: Rect2
+			if has_city_art:
+				var y_off := (11.0 if is_cap else 9.0) + clampf((z - 2.60) * 1.8, 0.0, 7.0)
+				text_x = spos.x - tw * 0.5
+				text_y = spos.y + y_off
+				full_rect = Rect2(text_x, text_y, tw, th)
 			else:
-				var dcol := Color(0.98, 0.86, 0.34, alpha) if (is_cap or is_adm1) else Color(0.88, 0.94, 1.0, alpha)
-				draw_circle(spos, dot_r + 1.2, Color(0.04, 0.06, 0.10, alpha * 0.95))
-				draw_circle(spos, dot_r * 0.72, dcol)
+				text_x = spos.x + dot_r + 5.0
+				text_y = spos.y - th * 0.5
+				full_rect = Rect2(spos.x - dot_r, minf(spos.y - dot_r, text_y), dot_r * 2.0 + 5.0 + tw, maxf(dot_r * 2.0, th))
 
-		var font_use := _font_bold if is_cap else _font_reg
-		var baseline := Vector2(text_x, text_y + th * 0.80)
-		var out_col := Color(0.03, 0.05, 0.09, alpha * 0.95)
-		var txt_col := Color(1.0, 0.96, 0.76, alpha) if is_cap else (Color(0.95, 0.97, 1.0, alpha) if is_adm1 else Color(0.86, 0.92, 0.98, alpha))
-		draw_string_outline(font_use, baseline, lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 3, out_col)
-		draw_string(font_use, baseline, lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, txt_col)
-		return true
+			if not _try_reserve_rect(full_rect, placed_rects, 4.0):
+				continue
+			fast_grid[gkey] = true
+
+			if not has_city_art:
+				if is_cap and _icon_capital != null:
+					draw_texture_rect(_icon_capital, Rect2(spos - Vector2(7.0, 7.0), Vector2(14.0, 14.0)), false, Color(1, 1, 1, alpha))
+				else:
+					var dcol := Color(0.98, 0.86, 0.34, alpha) if (is_cap or is_adm1) else Color(0.88, 0.94, 1.0, alpha)
+					draw_circle(spos, dot_r + 1.2, Color(0.04, 0.06, 0.10, alpha * 0.95))
+					draw_circle(spos, dot_r * 0.72, dcol)
+
+			var font_use := _font_bold if is_cap else _font_reg
+			var baseline := Vector2(text_x, text_y + th * 0.80)
+			var out_col := Color(0.03, 0.05, 0.09, alpha * 0.95)
+			var txt_col := Color(1.0, 0.96, 0.76, alpha) if is_cap else (Color(0.95, 0.97, 1.0, alpha) if is_adm1 else Color(0.86, 0.92, 0.98, alpha))
+			draw_string_outline(font_use, baseline, lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 3, out_col)
+			draw_string(font_use, baseline, lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, txt_col)
+			drawn_here += 1
+		return drawn_here
 
 	# PRIORITY 2: CAPITALS (fixed 16px)
 	for i in range(_tier0_ids.size()):
 		if drawn_cities >= max_cities:
 			return
-		if draw_city_item.call(_tier0_ids[i], 16, 0.98, true, true):
-			drawn_cities += 1
+		drawn_cities += draw_city_item.call(_tier0_ids[i], 16, 0.98, true, true)
 
 	if z >= 0.85:
 		for i in range(_tier1_ids.size()):
 			if drawn_cities >= max_cities:
 				return
-			if draw_city_item.call(_tier1_ids[i], 16, 0.96, true, true):
-				drawn_cities += 1
+			drawn_cities += draw_city_item.call(_tier1_ids[i], 16, 0.96, true, true)
 
 	# PRIORITY 3: MILLION-PLUS CITIES (fixed 14px)
 	if z >= 1.05:
 		for i in range(_tier2_ids.size()):
 			if drawn_cities >= max_cities:
 				return
-			if draw_city_item.call(_tier2_ids[i], 14, 0.92, false, true):
-				drawn_cities += 1
+			drawn_cities += draw_city_item.call(_tier2_ids[i], 14, 0.92, false, true)
 
 	if z < 1.90 or _buckets_t3.is_empty():
 		return
 
-	var bx0 := clampi(int(floor(cam_rect.position.x / maxf(1.0, world_size.x) * float(GRID_COLS))), 0, GRID_COLS - 1)
-	var bx1 := clampi(int(floor((cam_rect.position.x + cam_rect.size.x) / maxf(1.0, world_size.x) * float(GRID_COLS))), 0, GRID_COLS - 1)
+	var bx_start := int(floor(cam_rect.position.x / world_w * float(GRID_COLS)))
+	var bx_end := int(floor((cam_rect.position.x + cam_rect.size.x) / world_w * float(GRID_COLS)))
+	var bx_span := mini(GRID_COLS - 1, maxi(0, bx_end - bx_start))
 	var by0 := clampi(int(floor(cam_rect.position.y / maxf(1.0, world_size.y) * float(GRID_ROWS))), 0, GRID_ROWS - 1)
 	var by1 := clampi(int(floor((cam_rect.position.y + cam_rect.size.y) / maxf(1.0, world_size.y) * float(GRID_ROWS))), 0, GRID_ROWS - 1)
 
-	# PRIORITY 4: ADMIN-1 REGIONAL CENTERS & >250K CITIES (capped candidate scans -> guaranteed < 0.8ms!)
+	# PRIORITY 4: ADMIN-1 REGIONAL CENTERS & >250K CITIES (wrapped bucket scan -> guaranteed < 0.8ms!)
 	var evals := 0
 	for by in range(by0, by1 + 1):
-		for bx in range(bx0, bx1 + 1):
+		for dbx in range(bx_span + 1):
+			var bx := posmod(bx_start + dbx, GRID_COLS)
 			var bucket: PackedInt32Array = _buckets_t3[by * GRID_COLS + bx]
 			for k in range(bucket.size()):
 				if drawn_cities >= max_cities or evals >= 260:
 					break
 				evals += 1
-				if draw_city_item.call(bucket[k], 14, 0.88, false, true):
-					drawn_cities += 1
+				drawn_cities += draw_city_item.call(bucket[k], 14, 0.88, false, true)
 			if drawn_cities >= max_cities or evals >= 260:
 				break
 
@@ -372,11 +375,11 @@ func _draw() -> void:
 		var t4_alpha := clampf((z - 3.40) / 1.20, 0.25, 0.88)
 		var evals4 := 0
 		for by in range(by0, by1 + 1):
-			for bx in range(bx0, bx1 + 1):
+			for dbx in range(bx_span + 1):
+				var bx := posmod(bx_start + dbx, GRID_COLS)
 				var bucket4: PackedInt32Array = _buckets_t4[by * GRID_COLS + bx]
 				for k in range(bucket4.size()):
 					if drawn_cities >= max_cities or evals4 >= 260:
 						return
 					evals4 += 1
-					if draw_city_item.call(bucket4[k], 14, t4_alpha, false, false):
-						drawn_cities += 1
+					drawn_cities += draw_city_item.call(bucket4[k], 14, t4_alpha, false, false)

@@ -305,6 +305,8 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 			GameBridge.game_mode = "custom_map" if GameBridge.mp_is_custom_map else "modern_world"
 		if GameBridge.sim.has_method("is_dynamic_world_mode"):
 			GameBridge.dynamic_world_mode = bool(GameBridge.sim.call("is_dynamic_world_mode"))
+		if GameBridge.sim.has_method("get_sandbox_settings"):
+			GameBridge.sandbox_config = GameBridge.sim.call("get_sandbox_settings")
 	else:
 		GameBridge.mp_from_save = false
 		GameBridge.mp_save_name = ""
@@ -325,6 +327,9 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 			difficulty))
 		if loaded and GameBridge.sim.has_method("get_random_seed"):
 			GameBridge.mp_random_seed = int(GameBridge.sim.call("get_random_seed"))
+		if loaded and GameBridge.sim.has_method("cmd_sandbox_set_config"):
+			GameBridge.sim.call("cmd_sandbox_set_config", true, GameBridge.sandbox_config)
+			GameBridge.sandbox_config = GameBridge.sim.call("get_sandbox_settings")
 
 	if not loaded:
 		return
@@ -433,7 +438,7 @@ func _on_mp_state_changed(new_state: int, status_ru: String) -> void:
 		_sync_title_lbl.text = "ОЖИДАНИЕ ИГРОКОВ"
 		_sync_detail_lbl.text = status_ru if status_ru != "" else "Ожидание подтверждения готовности..."
 		_sync_overlay.visible = true
-	elif (new_state == GameBridge.NetState.LOADING_SNAPSHOT or new_state == GameBridge.NetState.RECONNECTING) and not GameBridge.is_host and not menu_lobby.visible:
+	elif (new_state == GameBridge.NetState.LOADING_SNAPSHOT or new_state == GameBridge.NetState.RECONNECTING) and not GameBridge.is_host and not menu_lobby.visible and not GameBridge.mp_quiet_desync_mode:
 		_sync_title_lbl.text = "СИНХРОНИЗАЦИЯ СОХРАНЕНИЯ" if GameBridge.mp_from_save else "СИНХРОНИЗАЦИЯ ПАРТИИ"
 		_sync_detail_lbl.text = status_ru if status_ru != "" else "Загрузка мира с хоста..."
 		_sync_overlay.visible = true
@@ -483,6 +488,9 @@ func _on_launch_custom_game(country_id: int) -> void:
 	if GameBridge.sim:
 		if GameBridge.sim.has_method("set_is_custom_map"):
 			GameBridge.sim.call("set_is_custom_map", true)
+		if GameBridge.sim.has_method("cmd_sandbox_set_config"):
+			GameBridge.sim.call("cmd_sandbox_set_config", true, GameBridge.sandbox_config)
+			GameBridge.sandbox_config = GameBridge.sim.call("get_sandbox_settings")
 		GameBridge.sim.call("set_human_country", country_id)
 	map_ctrl.focus_on_country(country_id, true)
 	hud.visible = true

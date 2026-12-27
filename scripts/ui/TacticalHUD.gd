@@ -32,6 +32,9 @@ var _res_strip: PanelContainer
 var _res_strip_hbox: HBoxContainer
 var _res_strip_slots: Dictionary = {} # comm_id -> {"btn": Button, "val": Label, "ic": TextureRect}
 var _fuel_warn_banner: Button
+var _famine_warn_banner: Button
+var _btn_nuke_tac: Button
+var _btn_nuke_strat: Button
 var _help_top_btn: Button
 var _settings_top_btn: Button
 var _bot_aid_btn: Button
@@ -85,6 +88,19 @@ var _date_lbl: Label
 var _ping_box: Control
 var _ping_lbl: Label
 var _coop_btn: Button
+var _sandbox_badge_btn: Button
+var _sandbox_panel: PanelContainer
+var _sbx_country_opt: OptionButton
+var _sbx_country_ids: Array[int] = []
+var _sbx_country_b_opt: OptionButton
+var _sbx_unit_type_opt: OptionButton
+var _sbx_unit_count_spin: SpinBox
+var _sbx_alliance_opt: OptionButton
+var _sbx_alliance_ids: Array[int] = []
+var _sbx_rules_lbl: Label
+var _sbx_switch_btn: Button
+var _sbx_map_tool_btns: Dictionary = {}
+var _sbx_countries_sig: String = ""
 var _coop_panel: PanelContainer
 var _coop_members_box: VBoxContainer
 var _inmatch_coop_modal: PanelContainer
@@ -290,6 +306,7 @@ func _ready() -> void:
 	offset_bottom = 0.0
 	_build_ui()
 	_build_coop_management_ui()
+	_build_sandbox_tools_ui()
 	_build_net_diagnostics_ui()
 	GameBridge.state_updated.connect(refresh_hud)
 	GameBridge.country_context_changed.connect(_on_country_context_changed)
@@ -373,6 +390,8 @@ func bind_controllers(ctrl: WorldMapController, pdlg: CountryPassportDialog, adl
 		map_ctrl.military_base_clicked.connect(_on_military_base_clicked)
 	if not map_ctrl.battle_clicked.is_connected(_on_battle_clicked):
 		map_ctrl.battle_clicked.connect(_on_battle_clicked)
+	if map_ctrl.has_signal("sandbox_map_clicked") and not map_ctrl.sandbox_map_clicked.is_connected(_on_sandbox_map_clicked):
+		map_ctrl.sandbox_map_clicked.connect(_on_sandbox_map_clicked)
 
 
 func bind_extended_dialogs(tdlg: Control, rtdlg: Control, sdlg: Control, hdlg: Control) -> void:
@@ -543,6 +562,21 @@ func _build_ui() -> void:
 		AudioSynth.play_click()
 	)
 	tb.add_child(_coop_btn)
+
+	_sandbox_badge_btn = Button.new()
+	_sandbox_badge_btn.name = "SandboxBadgeButton"
+	_sandbox_badge_btn.text = "ПЕСОЧНИЦА"
+	_sandbox_badge_btn.icon = IconLibrary.get_icon("settings")
+	_sandbox_badge_btn.tooltip_text = "Открыть панель инструментов Песочницы [F12]"
+	_sandbox_badge_btn.visible = false
+	_sandbox_badge_btn.custom_minimum_size = Vector2(0, 26)
+	DesignTokens.style_button(_sandbox_badge_btn, "amber", 7, 2)
+	DesignTokens.apply_mono(_sandbox_badge_btn, 10, true, Color("#FFF7E0"))
+	_sandbox_badge_btn.pressed.connect(func():
+		toggle_sandbox_tools()
+		AudioSynth.play_click()
+	)
+	tb.add_child(_sandbox_badge_btn)
 
 	tb.add_child(VSeparator.new())
 
@@ -788,6 +822,29 @@ func _build_ui() -> void:
 		AudioSynth.play_click()
 	)
 	add_child(_fuel_warn_banner)
+
+	# Explicit FOOD == 0 famine alert banner (hidden immediately once food balance & stock recover!)
+	_famine_warn_banner = Button.new()
+	_famine_warn_banner.name = "FamineDeficitBanner"
+	_famine_warn_banner.visible = false
+	_famine_warn_banner.anchor_left = 0.5
+	_famine_warn_banner.anchor_right = 0.5
+	_famine_warn_banner.anchor_top = 0.0
+	_famine_warn_banner.anchor_bottom = 0.0
+	_famine_warn_banner.offset_left = -290
+	_famine_warn_banner.offset_right = 290
+	_famine_warn_banner.offset_top = 72
+	_famine_warn_banner.offset_bottom = 98
+	_famine_warn_banner.icon = IconLibrary.get_icon("food")
+	_famine_warn_banner.text = "Голод: нехватка продовольствия (стройте агрокомплексы или закупите еду)"
+	_famine_warn_banner.tooltip_text = "Нажмите, чтобы открыть рынок продовольствия или построить агрокомплексы"
+	DesignTokens.style_button(_famine_warn_banner, "danger", 10, 3)
+	DesignTokens.apply_ui(_famine_warn_banner, 11, "semibold", DesignTokens.TEXT_BRIGHT)
+	_famine_warn_banner.pressed.connect(func():
+		_open_economy_on_commodity(123)
+		AudioSynth.play_click()
+	)
+	add_child(_famine_warn_banner)
 
 	# ==================== LEFT TACTICAL RAIL (LABELED BUTTONS + LIVE KEYBIND BADGES) ====================
 	_left_rail = PanelContainer.new()
@@ -1149,6 +1206,10 @@ func _build_ui() -> void:
 			AudioSynth.play_click()
 		)
 		_ctx_army_row.add_child(ab)
+		if acode == "nuke_tac":
+			_btn_nuke_tac = ab
+		elif acode == "nuke_strat":
+			_btn_nuke_strat = ab
 
 	_ctx_sel_hint_lbl = Label.new()
 	_ctx_sel_hint_lbl.text = ""
@@ -1988,11 +2049,11 @@ func _build_construction_tab() -> void:
 		cat_row.add_child(cb)
 		_build_cat_btns[ckey] = cb
 
-	# Scrollable Buildings List (top half)
+	# Scrollable Buildings List (top half) — never clips Верфь / Ядерная шахта, 0 '...' truncation!
 	var b_scroll := ScrollContainer.new()
 	b_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	b_scroll.size_flags_stretch_ratio = 1.65
+	b_scroll.size_flags_stretch_ratio = 2.05
 	b_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	root.add_child(b_scroll)
 
@@ -2006,34 +2067,72 @@ func _build_construction_tab() -> void:
 	_build_card_entries.clear()
 	var buildings := [
 		# [Name, key, icon, cat, cost_line, effect_line, tooltip]
-		["Жилые дома", "housing", "housing", "econ", "90 к., 10 ст. | 4 дн.", "+420 тыс. жилья, +стаб.", "Цена: 90 казны, 10 стали | Стройка: 4 дн.\n+420 000 вместимости, +1.5% счастья, +0.8% стабильности"],
-		["Гражд. завод", "civ_factory", "factory", "econ", "220 к., 30 ст. | 10 дн.", "+доход казны, +ВВП", "Цена: 220 казны, 30 стали | Стройка: 10 дн.\nУвеличивает налоговый доход казны и выпуск товаров"],
-		["Электростанция", "power_plant", "power", "econ", "180 к., 20 ст. | 8 дн.", "+6.5 энергии/д", "Цена: 180 казны, 20 стали | Стройка: 8 дн.\n+6.5 энергии для заводов и урановых центрифуг"],
-		["Инфраструктура", "infrastructure", "economy", "econ", "140 к., 20 ст. | 6 дн.", "+снабж., +скор. логистики", "Цена: 140 казны, 20 стали | Стройка: 6 дн.\nПовышает лимит снабжения армии и пропускную способность"],
-		["Нефтяная вышка", "oil_well", "oil", "extract", "160 к., 18 ст. | 6 дн.", "+12 топлива/д", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча: +12.0 топлива/нефти в день для техники, флота и авиации"],
-		["Стальной рудник", "steel_mine", "steel", "extract", "160 к., 18 ст. | 6 дн.", "+10 стали/д", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча: +10.0 стали в день для строек, заводов и бронетехники"],
-		["Вольфрамовый рудник", "tungsten_mine", "steel", "extract", "160 к., 18 ст. | 6 дн.", "+6 вольфрама/д", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча: +6.0 вольфрама в день для ПВО/ПРО и тяжёлой техники"],
-		["Урановая шахта", "uranium_mine", "uranium", "extract", "160 к., 18 ст. | 6 дн.", "+4 урана/д", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча: +4.0 урана в день для реакторов и ядерной программы"],
-		["Агрокомплекс", "farm", "food", "extract", "160 к., 18 ст. | 6 дн.", "+16 еды/д", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nПроизводство: +16.0 продовольствия в день для населения и армии"],
-		["Военный завод", "mil_factory", "military", "vpk", "240 к., 35 ст. | 11 дн.", "+ВПК, +слоты сборки", "Цена: 240 казны, 35 стали | Стройка: 11 дн.\nВыпуск вооружений ВПК и расширение линий сборки техники"],
-		["Верфь", "dockyard", "anchor", "vpk", "260 к., 40 ст. | 12 дн.", "+флот (только порт)", "Цена: 260 казны, 40 стали | Стройка: 12 дн.\nТолько в прибрежных регионах; строительство боевых и транспортных судов"],
-		["Ядерная шахта", "nuclear_silo", "nuke", "vpk", "850 к., 120 ст. | 18 дн.", "пуск МБР (нужна техн.)", "Цена: 850 казны, 120 стали | Стройка: 18 дн.\nТребует изучения ветки ядерного оружия; запускает стратегические МБР"],
-		["Бункер / ДОТ", "bunker", "bunker", "def", "170 к., 35 ст. | 8 дн.", "+оборона региона", "Цена: 170 казны, 35 стали | Стройка: 8 дн.\nСильно замедляет захват региона врагом и снижает потери защитников"],
-		["ПВО / ПРО", "aa_battery", "radar", "def", "340 к., 40 ст., 14 W | 10 дн.", "+перехват авиа/ракет", "Цена: 340 казны, 40 стали, 14 вольфрама | Стройка: 10 дн.\nПерехватывает вражескую авиацию и ядерные ракеты"],
-		["Убежище ГО", "shelter", "shelter", "def", "150 к., 20 ст. | 6 дн.", "-потери гражданских", "Цена: 150 казны, 20 стали | Стройка: 6 дн.\nЗащищает мирное население при бомбардировках и ядерных ударах"],
+		["Жилые дома", "housing", "housing", "econ", "90 к. · 10 ст. · 4 дн.", "+420к жилья, +доход, +стаб.", "Цена: 90 казны, 10 стали | Стройка: 4 дн.\n+420 000 жилья, +налоговый доход, +1.5% счастья, +0.8% стабильности"],
+		["Гражд. завод", "civ_factory", "factory", "econ", "220 к. · 30 ст. · 10 дн.", "+доход казны, +ВВП, товары", "Цена: 220 казны, 30 стали | Стройка: 10 дн.\nЗаметно увеличивает ежедневный доход казны, ВВП и выпуск товаров"],
+		["Электростанция", "power_plant", "power", "econ", "180 к. · 20 ст. · 8 дн.", "+6.5 эн./д, +доход", "Цена: 180 казны, 20 стали | Стройка: 8 дн.\n+6.5 энергии/д для заводов и центрифуг, +тарифный доход в бюджет"],
+		["Инфраструктура", "infrastructure", "economy", "econ", "140 к. · 20 ст. · 6 дн.", "+снабж., +доход, логистика", "Цена: 140 казны, 20 стали | Стройка: 6 дн.\nПовышает лимит снабжения армии, логистику и налоговую базу"],
+		["Нефтяная вышка", "oil_well", "oil", "extract", "160 к. · 18 ст. · 6 дн.", "+10 нефти/д, +доход", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча: +10.0 нефти/топлива в день и экспортный доход казны"],
+		["Стальной рудник", "steel_mine", "steel", "extract", "160 к. · 18 ст. · 6 дн.", "+8 стали/д, +руда, +доход", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча железной руды, угля и +8.0 стали/д для заводов и техники"],
+		["Вольфрам. рудник", "tungsten_mine", "steel", "extract", "160 к. · 18 ст. · 6 дн.", "+5 вольфр./д, +доход", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча: +5.0 вольфрама в день для ПВО/ПРО, ракет и тяжёлой техники"],
+		["Урановая шахта", "uranium_mine", "uranium", "extract", "160 к. · 18 ст. · 6 дн.", "+3.5 урана/д, +доход", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nДобыча: +3.5 урана в день для реакторов и обогащения боеголовок"],
+		["Агрокомплекс", "farm", "food", "extract", "160 к. · 18 ст. · 6 дн.", "+12 еды/д, +доход", "Цена: 160 казны, 18 стали | Стройка: 6 дн.\nПроизводство: +12.0 продовольствия/д (быстро снимает голод) и доход"],
+		["Военный завод", "mil_factory", "military", "vpk", "240 к. · 35 ст. · 11 дн.", "+ВПК, +слот, +лимит армии", "Цена: 240 казны, 35 стали | Стройка: 11 дн.\nВыпуск вооружений ВПК, дополнительные слоты сборки и лимит снабжения"],
+		["Верфь", "dockyard", "anchor", "vpk", "260 к. · 40 ст. · 12 дн.", "+флот (прибрежн. регион)", "Цена: 260 казны, 40 стали | Стройка: 12 дн.\nТолько в прибрежных регионах; строительство боевых и транспортных судов"],
+		["Ядерная шахта", "nuclear_silo", "nuke", "vpk", "850 к. · 120 ст. · 18 дн.", "пуск МБР, +обогащение", "Цена: 850 казны, 120 стали | Стройка: 18 дн.\nТребует изучения ядерной ветки; ускоряет обогащение и запускает МБР"],
+		["Бункер / ДОТ", "bunker", "bunker", "def", "170 к. · 35 ст. · 8 дн.", "+оборона, -потери в бою", "Цена: 170 казны, 35 стали | Стройка: 8 дн.\nСильно замедляет захват региона врагом и снижает потери защитников"],
+		["ПВО / ПРО", "aa_battery", "radar", "def", "340 к. · 40 ст. · 14 W", "+перехват авиа и ракет", "Цена: 340 казны, 40 стали, 14 вольфрама | Стройка: 10 дн.\nПерехватывает вражескую авиацию и ядерные ракеты в секторе"],
+		["Убежище ГО", "shelter", "shelter", "def", "150 к. · 20 ст. · 6 дн.", "-потери мирн. населения", "Цена: 150 казны, 20 стали | Стройка: 6 дн.\nЗащищает мирное население при бомбардировках и ядерных ударах"],
 	]
 	for bdef in buildings:
 		var btn := Button.new()
-		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		btn.custom_minimum_size = Vector2(0, 50)
+		btn.custom_minimum_size = Vector2(0, 62)
 		btn.tooltip_text = str(bdef[6])
-		btn.icon = IconLibrary.get_icon(str(bdef[2]))
-		btn.text = "%s\n%s | %s" % [str(bdef[0]), str(bdef[4]), str(bdef[5])]
-		btn.clip_text = true
-		btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		DesignTokens.style_button(btn, "recessed", 7, 4)
-		DesignTokens.apply_ui(btn, 10, "medium", DesignTokens.TEXT_PRIMARY)
+		DesignTokens.style_button(btn, "recessed", 7, 5)
+
+		var cvb := VBoxContainer.new()
+		cvb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		cvb.offset_left = 7
+		cvb.offset_right = -7
+		cvb.offset_top = 4
+		cvb.offset_bottom = -4
+		cvb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cvb.add_theme_constant_override("separation", 2)
+		btn.add_child(cvb)
+
+		var top_r := HBoxContainer.new()
+		top_r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		top_r.add_theme_constant_override("separation", 5)
+		cvb.add_child(top_r)
+
+		var ic := TextureRect.new()
+		ic.texture = IconLibrary.get_icon(str(bdef[2]))
+		ic.custom_minimum_size = Vector2(15, 15)
+		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		top_r.add_child(ic)
+
+		var nm_l := Label.new()
+		nm_l.text = str(bdef[0])
+		nm_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		nm_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		DesignTokens.apply_ui(nm_l, 10, "semibold", DesignTokens.TEXT_BRIGHT)
+		top_r.add_child(nm_l)
+
+		var cost_l := Label.new()
+		cost_l.text = str(bdef[4])
+		cost_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		DesignTokens.apply_mono(cost_l, 9, false, DesignTokens.TEXT_SECONDARY)
+		cvb.add_child(cost_l)
+
+		var eff_l := Label.new()
+		eff_l.text = str(bdef[5])
+		eff_l.autowrap_mode = TextServer.AUTOWRAP_WORD
+		eff_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		DesignTokens.apply_ui(eff_l, 9, "medium", DesignTokens.ACCENT_GREEN)
+		cvb.add_child(eff_l)
+
 		var bkey: String = str(bdef[1])
 		btn.pressed.connect(func():
 			var rid := _get_selected_eco_region_id()
@@ -2056,8 +2155,8 @@ func _build_construction_tab() -> void:
 	var q_scroll := ScrollContainer.new()
 	q_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	q_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	q_scroll.size_flags_stretch_ratio = 0.75
-	q_scroll.custom_minimum_size = Vector2(0, 96)
+	q_scroll.size_flags_stretch_ratio = 0.65
+	q_scroll.custom_minimum_size = Vector2(0, 88)
 	q_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	root.add_child(q_scroll)
 
@@ -3753,7 +3852,13 @@ func _on_tool_changed(t: String) -> void:
 		"naval_escort_target": _tool_lbl.text = "Эскорт судна"
 		"naval_blockade_target": _tool_lbl.text = "Морская блокада"
 		"air_mission_target": _tool_lbl.text = "Зона авиации"
+		"sandbox_spawn": _tool_lbl.text = "Песочница: Спавн"
+		"sandbox_paint_region": _tool_lbl.text = "Песочница: Регион"
+		"sandbox_paint_brush": _tool_lbl.text = "Песочница: Кисть"
+		"sandbox_nuke_tac": _tool_lbl.text = "Песочница: Такт. ЯО"
+		"sandbox_nuke_strat": _tool_lbl.text = "Песочница: МБР"
 	_update_bottom_mode_styles()
+	_update_sandbox_tool_btn_styles(t)
 	if _mil_pick_btn != null:
 		DesignTokens.style_button(_mil_pick_btn, "amber" if t == "pick_spawn" else "normal", 7, 3)
 
@@ -3912,6 +4017,16 @@ func refresh_hud() -> void:
 			else:
 				_coop_btn.text = "Страна (%d)" % mcnt
 
+	var sbx_on := GameBridge.is_sandbox_enabled()
+	if _sandbox_badge_btn != null:
+		_sandbox_badge_btn.visible = sbx_on
+		_sandbox_badge_btn.text = "ПЕС." if _layout_tier >= 2 else "ПЕСОЧНИЦА"
+	if _sandbox_panel != null:
+		if not sbx_on and _sandbox_panel.visible:
+			_sandbox_panel.visible = false
+		elif sbx_on and _sandbox_panel.visible:
+			_refresh_sandbox_tools_panel()
+
 	# 1. Казна (+доход/д) + detailed resource tooltip
 	var inc := float(c.get("daily_income", 0.0))
 	_treasury_lbl.text = IconLibrary.format_int(int(c.get("treasury", 0.0)))
@@ -4011,6 +4126,21 @@ func refresh_hud() -> void:
 		_ping_lbl.text = "%d мс" % int(GameBridge.net.call("get_ping_ms"))
 	_refresh_net_diag()
 	_refresh_resource_strip(cid)
+	if _btn_nuke_tac != null and GameBridge.sim != null and GameBridge.sim.has_method("get_nuke_launch_preview"):
+		var ptac: Dictionary = GameBridge.sim.call("get_nuke_launch_preview", cid, float(c.get("cap_x", 0.0)), float(c.get("cap_y", 0.0)), false)
+		var tac_r := str(ptac.get("reason", ""))
+		_btn_nuke_tac.text = "Такт. ЯО (%d)" % nt
+		_btn_nuke_tac.tooltip_text = "Тактический ядерный удар [Z]\nБоеголовки: %d\nСтатус: %s" % [
+			nt, ("готов к запуску — кликните по цели на карте" if bool(ptac.get("can_launch", false)) else tac_r)
+		]
+	if _btn_nuke_strat != null and GameBridge.sim != null and GameBridge.sim.has_method("get_nuke_launch_preview"):
+		var pstr: Dictionary = GameBridge.sim.call("get_nuke_launch_preview", cid, float(c.get("cap_x", 0.0)), float(c.get("cap_y", 0.0)), true)
+		var str_r := str(pstr.get("reason", ""))
+		_btn_nuke_strat.text = "Страт. МБР (%d)" % ns
+		_btn_nuke_strat.tooltip_text = "Стратегическая МБР [Shift+Z]\nБоеголовки: %d | Шахт: %d | Обогащение: %.0f%%\nСтатус: %s" % [
+			ns, int(pstr.get("silos_count", 0)), float(pstr.get("enriched_uranium", 0.0)),
+			("готов к запуску — кликните по цели на карте" if bool(pstr.get("can_launch", false)) else str_r)
+		]
 
 	if _drawer_open:
 		var tab_idx := _drawer_tabs.current_tab
@@ -4080,17 +4210,31 @@ func _refresh_resource_strip(cid: int) -> void:
 		DesignTokens.style_button(btn, "danger" if is_crit else ("amber" if is_low else "recessed"), 5, 1)
 
 		var days_ru := ("хватит на %d дн." % days_left) if days_left >= 0 else "запас стабилен"
-		btn.tooltip_text = "%s (клик — открыть рынок)\nДобыча: +%.1f/д\nКонтракты: %+.1f/д\nСоюзная помощь: %+.1f/д\nРасход армии: -%.1f/д\nРасход заводов: -%.1f/д\nИтого: %+.1f/д\nСклад: %.1f / %.0f\nПрогноз: %s" % [
-			str(it.get("name_ru", "")), prod_f, tr_f, aid_f, army_f, ind_f, net_f, st_f, cap_f, days_ru
-		]
+		if k == 123:
+			var farms_n := int(strip.get("farms_total", 0))
+			btn.tooltip_text = "%s (клик — открыть рынок)\nДобыча (вкл. %d агрокомпл.): +%.1f/д\nИмпорт / контракты: %+.1f/д\nСоюзная помощь: %+.1f/д\nПотребление (население + армия): -%.1f/д\nПереработка в товары (излишек): -%.1f/д\nСальдо/день: %+.1f/д\nЗапас: %.1f / %.0f (%s)" % [
+				str(it.get("name_ru", "Продовольствие")), farms_n, prod_f, tr_f, aid_f, army_f, ind_f, net_f, st_f, cap_f, days_ru
+			]
+		else:
+			btn.tooltip_text = "%s (клик — открыть рынок)\nДобыча: +%.1f/д\nКонтракты: %+.1f/д\nСоюзная помощь: %+.1f/д\nРасход армии: -%.1f/д\nРасход заводов: -%.1f/д\nИтого: %+.1f/д\nСклад: %.1f / %.0f\nПрогноз: %s" % [
+				str(it.get("name_ru", "")), prod_f, tr_f, aid_f, army_f, ind_f, net_f, st_f, cap_f, days_ru
+			]
 
+	var fdef := bool(strip.get("fuel_deficit_active", false))
 	if _fuel_warn_banner != null:
-		var fdef := bool(strip.get("fuel_deficit_active", false))
 		_fuel_warn_banner.visible = fdef
 		if fdef:
 			_fuel_warn_banner.text = "Дефицит топлива: техника -%d%% скорости, -%d%% боя, авиация ограничена" % [
 				int(strip.get("fuel_speed_pen_pct", 55)), int(strip.get("fuel_combat_pen_pct", 40))
 			]
+	if _famine_warn_banner != null:
+		var fam := bool(strip.get("food_deficit_active", false))
+		_famine_warn_banner.visible = fam
+		if fam:
+			var y0 := 102.0 if fdef else 72.0
+			_famine_warn_banner.offset_top = y0
+			_famine_warn_banner.offset_bottom = y0 + 26.0
+			_famine_warn_banner.text = "Голод: дефицит продовольствия (-стаб., -рост) — стройте агрокомплексы или купите еду"
 
 
 func _position_right_cards() -> void:
@@ -5044,6 +5188,8 @@ func _refresh_keybind_badges() -> void:
 		_net_diag_hdr_lbl.text = "СЕТЬ И СИНХРОНИЗАЦИЯ [%s]" % KeybindManager.get_badge("sys_net_telemetry")
 	if _net_diag_pill != null:
 		_net_diag_pill.tooltip_text = "Диагностика сети и синхронизации [%s]" % KeybindManager.get_badge("sys_net_telemetry")
+	if _sandbox_badge_btn != null:
+		_sandbox_badge_btn.tooltip_text = "Инструменты Песочницы [%s]" % KeybindManager.get_badge("ui_sandbox")
 
 
 func _apply_map_layer_hotkey(layer_idx: int) -> void:
@@ -5126,6 +5272,11 @@ func _handle_escape_lifo() -> bool:
 		return true
 	if _coop_panel != null and _coop_panel.visible:
 		_coop_panel.visible = false
+		return true
+	if _sandbox_panel != null and _sandbox_panel.visible:
+		_sandbox_panel.visible = false
+		if map_ctrl != null and map_ctrl.tool_mode.begins_with("sandbox_"):
+			map_ctrl.set_tool_mode("select")
 		return true
 	if _net_diag_panel != null and _net_diag_panel.visible:
 		_toggle_net_diag()
@@ -5267,6 +5418,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	elif KeybindManager.matches_event("sys_net_telemetry", k):
 		if GameBridge.is_multiplayer:
 			_toggle_net_diag()
+	elif KeybindManager.matches_event("ui_sandbox", k):
+		if GameBridge.is_sandbox_enabled():
+			toggle_sandbox_tools()
 	elif KeybindManager.matches_event("sys_fullscreen", k):
 		var cur_m := DisplayServer.window_get_mode()
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if cur_m == DisplayServer.WINDOW_MODE_FULLSCREEN else DisplayServer.WINDOW_MODE_FULLSCREEN)
@@ -5640,6 +5794,14 @@ func _apply_responsive_layout() -> void:
 		_stack_panel.offset_bottom = -162.0 if vp_w < 1380.0 else -92.0
 		_stack_panel.offset_top = _stack_panel.offset_bottom - 246.0
 
+	if _sandbox_panel != null:
+		var sbx_w := clampf(386.0, 320.0, vp_w - _rail_width - 24.0)
+		var sbx_h := clampf(560.0, 340.0, vp_h - 132.0)
+		_sandbox_panel.offset_left = _rail_width + 6.0
+		_sandbox_panel.offset_right = _rail_width + 6.0 + sbx_w
+		_sandbox_panel.offset_top = 74.0
+		_sandbox_panel.offset_bottom = 74.0 + sbx_h
+
 	_position_right_cards()
 
 	if visible and GameBridge.is_multiplayer:
@@ -5669,7 +5831,12 @@ func _refresh_aid_requests_cards() -> void:
 		var tsnap: Dictionary = GameBridge.sim.call("get_transfer_offers_snapshot", cid)
 		trf_inc = tsnap.get("incoming", [])
 
-	var sig_parts: Array[String] = [str(inc.size()), str(outg.size()), str(exp_cnt), str(ult_inc.size()), str(ult_out.size()), str(trf_inc.size())]
+	var dip_inc: Array = []
+	if GameBridge.sim.has_method("get_pending_diplo_proposals"):
+		var dsnap: Dictionary = GameBridge.sim.call("get_pending_diplo_proposals", cid)
+		dip_inc = dsnap.get("incoming", [])
+
+	var sig_parts: Array[String] = [str(inc.size()), str(outg.size()), str(exp_cnt), str(ult_inc.size()), str(ult_out.size()), str(trf_inc.size()), str(dip_inc.size())]
 	for r in inc:
 		sig_parts.append("%d:%d:%d" % [int(r.get("id", 0)), int(r.get("status", 0)), int(r.get("days_left", 0))])
 	for r in outg:
@@ -5680,6 +5847,8 @@ func _refresh_aid_requests_cards() -> void:
 		sig_parts.append("uo%d:%d" % [int(u.get("id", 0)), int(u.get("days_left", 0))])
 	for trf in trf_inc:
 		sig_parts.append("tf%d:%d" % [int(trf.get("id", 0)), int(trf.get("expires_in", 0))])
+	for dp in dip_inc:
+		sig_parts.append("dp%d:%d" % [int(dp.get("id", 0)), int(dp.get("days_left", 0))])
 	var sig := "|".join(sig_parts)
 	if sig == _aid_sig:
 		return
@@ -5688,25 +5857,29 @@ func _refresh_aid_requests_cards() -> void:
 	if _ev_aid_box != null:
 		for ch in _ev_aid_box.get_children():
 			ch.queue_free()
-		_ev_aid_box.visible = (not inc.is_empty()) or (not ult_inc.is_empty()) or (not trf_inc.is_empty())
+		_ev_aid_box.visible = (not inc.is_empty()) or (not ult_inc.is_empty()) or (not trf_inc.is_empty()) or (not dip_inc.is_empty())
+		for dp in dip_inc:
+			_ev_aid_box.add_child(_build_diplo_proposal_card(dp))
 		for u in ult_inc:
 			_ev_aid_box.add_child(_build_ultimatum_card(u, true))
 		for trf in trf_inc:
 			_ev_aid_box.add_child(_build_incoming_transfer_card(trf))
 		for r in inc:
 			_ev_aid_box.add_child(_build_aid_request_card(r, true))
-		if (not ult_inc.is_empty() or not trf_inc.is_empty()) and _ev_panel != null and not _ev_panel.visible:
+		if (not ult_inc.is_empty() or not trf_inc.is_empty() or not dip_inc.is_empty() or not inc.is_empty()) and _ev_panel != null and not _ev_panel.visible:
 			_set_event_feed_collapsed(false)
 
 	if _aid_requests_box != null:
 		for ch in _aid_requests_box.get_children():
 			ch.queue_free()
-		if inc.is_empty() and outg.is_empty() and exp_cnt <= 0 and ult_inc.is_empty() and ult_out.is_empty() and trf_inc.is_empty():
+		if inc.is_empty() and outg.is_empty() and exp_cnt <= 0 and ult_inc.is_empty() and ult_out.is_empty() and trf_inc.is_empty() and dip_inc.is_empty():
 			var nl := Label.new()
-			nl.text = "Входящих и исходящих запросов о помощи и ультиматумов сейчас нет."
+			nl.text = "Входящих и исходящих запросов о помощи, предложений и ультиматумов сейчас нет."
 			DesignTokens.apply_ui(nl, 10, "regular", DesignTokens.TEXT_SECONDARY)
 			_aid_requests_box.add_child(nl)
 		else:
+			for dp in dip_inc:
+				_aid_requests_box.add_child(_build_diplo_proposal_card(dp))
 			for u in ult_inc:
 				_aid_requests_box.add_child(_build_ultimatum_card(u, true))
 			for u in ult_out:
@@ -5728,6 +5901,57 @@ func _refresh_aid_requests_cards() -> void:
 					AudioSynth.play_click()
 				)
 				_aid_requests_box.add_child(rec_b)
+
+
+func _build_diplo_proposal_card(dp: Dictionary) -> PanelContainer:
+	var pc := PanelContainer.new()
+	pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pc.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_RECESSED, DesignTokens.ACCENT_AMBER, 3, 1, 1, 1, 1, 8, 6))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 4)
+	pc.add_child(vb)
+
+	var pid := int(dp.get("id", 0))
+	var hdr := Label.new()
+	hdr.autowrap_mode = TextServer.AUTOWRAP_WORD
+	hdr.text = "ДИПЛОМАТИЧЕСКОЕ ПРЕДЛОЖЕНИЕ (%d дн.) от %s" % [int(dp.get("days_left", 0)), str(dp.get("actor_name", ""))]
+	DesignTokens.apply_display(hdr, 10, true, DesignTokens.ACCENT_AMBER)
+	vb.add_child(hdr)
+
+	var body := Label.new()
+	body.autowrap_mode = TextServer.AUTOWRAP_WORD
+	body.text = "%s предлагает: %s. Требуется ваше личное согласие." % [str(dp.get("actor_name", "")), str(dp.get("summary_ru", ""))]
+	DesignTokens.apply_ui(body, 10, "regular", DesignTokens.TEXT_PRIMARY)
+	vb.add_child(body)
+
+	var brow := HBoxContainer.new()
+	brow.add_theme_constant_override("separation", 6)
+	vb.add_child(brow)
+
+	var acc_b := Button.new()
+	acc_b.text = "Принять"
+	acc_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	acc_b.custom_minimum_size = Vector2(0, 26)
+	DesignTokens.style_button(acc_b, "sage", 6, 3)
+	acc_b.pressed.connect(func():
+		GameBridge.submit_command({"action": "respond_diplo_proposal", "proposal_id": pid, "accept": true})
+		_aid_sig = ""
+		AudioSynth.play_confirm()
+	)
+	brow.add_child(acc_b)
+
+	var rej_b := Button.new()
+	rej_b.text = "Отклонить"
+	rej_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rej_b.custom_minimum_size = Vector2(0, 26)
+	DesignTokens.style_button(rej_b, "danger", 6, 3)
+	rej_b.pressed.connect(func():
+		GameBridge.submit_command({"action": "respond_diplo_proposal", "proposal_id": pid, "accept": false})
+		_aid_sig = ""
+		AudioSynth.play_click()
+	)
+	brow.add_child(rej_b)
+	return pc
 
 
 func _build_ultimatum_card(ult: Dictionary, is_incoming: bool) -> PanelContainer:
@@ -5826,10 +6050,22 @@ func _build_aid_request_card(req: Dictionary, is_incoming: bool) -> PanelContain
 			btns.add_child(b)
 
 		var req_cid := int(req.get("requester_id", 0))
+		var agg_cid := int(req.get("aggressor_id", 0))
 		var want_div := maxi(1, int(req.get("wanted_divisions", 1)))
 		var want_comm := int(req.get("wanted_commodity_id", 120))
 		var want_qty := maxi(0, int(req.get("wanted_commodity_qty", 0)))
 		var want_m := maxi(0, int(req.get("wanted_money_cents", 0)))
+		if agg_cid > 0:
+			var b_jw := Button.new()
+			b_jw.text = "Вступить в войну за союзника"
+			DesignTokens.style_button(b_jw, "danger", 7, 2)
+			DesignTokens.apply_ui(b_jw, 10, "semibold", DesignTokens.TEXT_BRIGHT)
+			b_jw.pressed.connect(func():
+				GameBridge.submit_command({"action": "respond_aid_request", "req_id": rid, "response": {"accept": true, "join_war": true}})
+				_aid_sig = ""
+				AudioSynth.play_war_horn()
+			)
+			btns.add_child(b_jw)
 		add_act.call("Войска (ручн.)", "amber", {"accept": true, "divisions": want_div, "control_mode": 1})
 		add_act.call("Войска (союзн.)", "sage", {"accept": true, "divisions": want_div, "control_mode": 2})
 
@@ -6066,3 +6302,499 @@ func _refresh_net_diag() -> void:
 	_net_diag_sync_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN if sync_ok else (DesignTokens.ACCENT_AMBER if GameBridge.mp_sync_status.begins_with("Синх") else DesignTokens.ACCENT_RED))
 	var prog := float(st.get("snapshot_progress_pct", 100.0))
 	_net_diag_prog_bar.value = clampf(prog, 0.0, 100.0)
+
+
+# =========================================================================
+# SANDBOX+ IN-GAME TOOLS PANEL (STRICTLY HIDDEN IN STANDARD MODE!)
+# =========================================================================
+const SANDBOX_UNIT_TYPES := [
+	["infantry", "Пехотная дивизия"],
+	["motorized", "Мотострелковая дивизия"],
+	["ifv", "Механизированная БМП"],
+	["light_tank", "Лёгкий танковый полк"],
+	["medium_tank", "Средний танковый полк"],
+	["mbt", "Тяжёлый ОБТ"],
+	["artillery", "Артиллерийская бригада"],
+	["mlrs", "Дивизион РСЗО"],
+	["fighter", "Истребительное крыло"],
+	["bomber", "Бомбардировщики"],
+	["attack_heli", "Ударные вертолёты"],
+	["uav", "Ударные БПЛА"],
+	["destroyer", "Эсминец (флот)"],
+	["cruiser", "Крейсер (флот)"],
+	["submarine", "Подводная лодка"],
+	["carrier", "Авианосец"],
+]
+
+
+func _build_sandbox_tools_ui() -> void:
+	_sandbox_panel = PanelContainer.new()
+	_sandbox_panel.name = "SandboxToolsPanel"
+	_sandbox_panel.visible = false
+	_sandbox_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_sandbox_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	_sandbox_panel.offset_left = _rail_width + 6.0
+	_sandbox_panel.offset_right = _rail_width + 392.0
+	_sandbox_panel.offset_top = 74.0
+	_sandbox_panel.offset_bottom = 634.0
+	_sandbox_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat(Color("#0E1117"), Color("#F59E0B"), 1, 1, 12, 10))
+	DesignTokens.attach_corner_ticks(_sandbox_panel, Color("#F59E0B"), 9.0, 1.5)
+	add_child(_sandbox_panel)
+
+	var root_vb := VBoxContainer.new()
+	root_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	root_vb.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	root_vb.add_theme_constant_override("separation", 7)
+	_sandbox_panel.add_child(root_vb)
+
+	# Header
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 8)
+	root_vb.add_child(hdr)
+	var hic := TextureRect.new()
+	hic.texture = IconLibrary.get_icon("settings")
+	hic.custom_minimum_size = Vector2(16, 16)
+	hic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	hic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	hic.modulate = Color("#F59E0B")
+	hdr.add_child(hic)
+	var htitle := Label.new()
+	htitle.text = "ИНСТРУМЕНТЫ ПЕСОЧНИЦЫ"
+	htitle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.apply_display(htitle, 13, true, Color("#F59E0B"))
+	hdr.add_child(htitle)
+	var hclose := Button.new()
+	hclose.icon = IconLibrary.get_icon("close")
+	hclose.custom_minimum_size = Vector2(24, 24)
+	DesignTokens.style_button(hclose, "ghost", 2, 2)
+	hclose.pressed.connect(func():
+		_sandbox_panel.visible = false
+		if map_ctrl != null and map_ctrl.tool_mode.begins_with("sandbox_"):
+			map_ctrl.set_tool_mode("select")
+		AudioSynth.play_click()
+	)
+	hdr.add_child(hclose)
+
+	_sbx_rules_lbl = Label.new()
+	_sbx_rules_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	DesignTokens.apply_mono(_sbx_rules_lbl, 10, false, DesignTokens.TEXT_SECONDARY)
+	root_vb.add_child(_sbx_rules_lbl)
+
+	var sc := ScrollContainer.new()
+	sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	root_vb.add_child(sc)
+
+	var body := VBoxContainer.new()
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 8)
+	sc.add_child(body)
+
+	var make_box := func(title_txt: String) -> VBoxContainer:
+		var pc := PanelContainer.new()
+		pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pc.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(9, 7, DesignTokens.BORDER_GRID))
+		body.add_child(pc)
+		var vb := VBoxContainer.new()
+		vb.add_theme_constant_override("separation", 5)
+		pc.add_child(vb)
+		var tl := Label.new()
+		tl.text = title_txt
+		DesignTokens.apply_display(tl, 10, true, Color("#F59E0B"))
+		vb.add_child(tl)
+		return vb
+
+	# Target country selector (shared for spawn / economy / paint / country A)
+	var sec_c: VBoxContainer = make_box.call("ЦЕЛЕВАЯ СТРАНА")
+	var cr1 := HBoxContainer.new()
+	cr1.add_theme_constant_override("separation", 6)
+	sec_c.add_child(cr1)
+	_sbx_country_opt = OptionButton.new()
+	_sbx_country_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sbx_country_opt.clip_text = true
+	cr1.add_child(_sbx_country_opt)
+	var my_c_btn := Button.new()
+	my_c_btn.text = "Моя"
+	my_c_btn.custom_minimum_size = Vector2(46, 26)
+	DesignTokens.style_button(my_c_btn, "steel", 6, 2)
+	my_c_btn.pressed.connect(func():
+		_select_sbx_country_in_opt(_sbx_country_opt, GameBridge.player_country_id)
+		AudioSynth.play_click()
+	)
+	cr1.add_child(my_c_btn)
+	_sbx_switch_btn = Button.new()
+	_sbx_switch_btn.text = "Пересесть за выбранную страну"
+	_sbx_switch_btn.icon = IconLibrary.get_icon("users")
+	_sbx_switch_btn.custom_minimum_size = Vector2(0, 26)
+	DesignTokens.style_button(_sbx_switch_btn, "steel", 8, 2)
+	_sbx_switch_btn.pressed.connect(func():
+		var tcid := _get_sbx_country_a()
+		if tcid > 0:
+			GameBridge.submit_command({"action": "sandbox_switch_country", "target_cid": tcid})
+			AudioSynth.play_confirm()
+	)
+	sec_c.add_child(_sbx_switch_btn)
+
+	# Section 1: Unit Spawner on Map
+	var sec_sp: VBoxContainer = make_box.call("СПАВНЕР ВОЙСК (КЛИК ПО КАРТЕ)")
+	var sp_row := HBoxContainer.new()
+	sp_row.add_theme_constant_override("separation", 6)
+	sec_sp.add_child(sp_row)
+	_sbx_unit_type_opt = OptionButton.new()
+	_sbx_unit_type_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sbx_unit_type_opt.clip_text = true
+	for ud in SANDBOX_UNIT_TYPES:
+		_sbx_unit_type_opt.add_item(str(ud[1]))
+	sp_row.add_child(_sbx_unit_type_opt)
+	_sbx_unit_count_spin = SpinBox.new()
+	_sbx_unit_count_spin.min_value = 1
+	_sbx_unit_count_spin.max_value = 20
+	_sbx_unit_count_spin.value = 1
+	_sbx_unit_count_spin.prefix = "x"
+	_sbx_unit_count_spin.custom_minimum_size = Vector2(68, 26)
+	sp_row.add_child(_sbx_unit_count_spin)
+
+	var sp_btn := Button.new()
+	sp_btn.text = "Клик по карте: Развернуть войска"
+	sp_btn.icon = IconLibrary.get_icon("military")
+	sp_btn.custom_minimum_size = Vector2(0, 28)
+	DesignTokens.style_button(sp_btn, "normal", 8, 3)
+	sp_btn.pressed.connect(func():
+		_toggle_sandbox_map_tool("sandbox_spawn")
+		AudioSynth.play_click()
+	)
+	sec_sp.add_child(sp_btn)
+	_sbx_map_tool_btns["sandbox_spawn"] = sp_btn
+
+	# Section 2: Economy, Resources & Arsenal
+	var sec_ec: VBoxContainer = make_box.call("ЭКОНОМИКА, РЕСУРСЫ И АРСЕНАЛ")
+	var eco_grid := GridContainer.new()
+	eco_grid.columns = 2
+	eco_grid.add_theme_constant_override("h_separation", 5)
+	eco_grid.add_theme_constant_override("v_separation", 4)
+	sec_ec.add_child(eco_grid)
+	var eco_ops := [
+		["+5 000 казна", "treasury", 5000, "amber"],
+		["+Все ресурсы", "all_resources", 1000, "sage"],
+		["+500 Топливо", "fuel", 500, "normal"],
+		["+500 Сталь", "steel", 500, "normal"],
+		["+1 000 Еда", "food", 1000, "normal"],
+		["+300 Уран", "uranium", 300, "normal"],
+		["+300 Чипы", "tech", 300, "normal"],
+		["+300 Оружие", "arms", 300, "normal"],
+		["+200 Золото", "gold", 200, "normal"],
+		["+100K рекруты", "manpower", 100000, "normal"],
+		["Убрать голод", "clear_famine", 2500, "sage"],
+		["Стаб. 100%", "stability_100", 100, "sage"],
+		["+5 Такт. ЯО", "nukes_tac", 5, "danger"],
+		["+5 Страт. МБР", "nukes_strat", 5, "danger"],
+		["Все технологии", "unlock_all_techs", 1, "steel"],
+	]
+	for eo in eco_ops:
+		var eb := Button.new()
+		eb.text = str(eo[0])
+		eb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		eb.custom_minimum_size = Vector2(0, 26)
+		DesignTokens.style_button(eb, str(eo[3]), 6, 2)
+		DesignTokens.apply_ui(eb, 11, "medium", DesignTokens.TEXT_PRIMARY)
+		var op_k := str(eo[1])
+		var amt_v := int(eo[2])
+		eb.pressed.connect(func():
+			GameBridge.submit_command({
+				"action": "sandbox_grant_resources",
+				"target_cid": _get_sbx_country_a(),
+				"op": op_k,
+				"amount": amt_v,
+			})
+			AudioSynth.play_confirm()
+		)
+		eco_grid.add_child(eb)
+
+	# Section 3: Instant Diplomacy
+	var sec_dp: VBoxContainer = make_box.call("ДИПЛОМАТИЯ И ВОЕННЫЕ БЛОКИ")
+	var dp_row_b := HBoxContainer.new()
+	dp_row_b.add_theme_constant_override("separation", 6)
+	sec_dp.add_child(dp_row_b)
+	var dpl := Label.new(); dpl.text = "Страна Б:"; DesignTokens.apply_ui(dpl, 11, "medium", DesignTokens.TEXT_SECONDARY)
+	dp_row_b.add_child(dpl)
+	_sbx_country_b_opt = OptionButton.new()
+	_sbx_country_b_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sbx_country_b_opt.clip_text = true
+	dp_row_b.add_child(_sbx_country_b_opt)
+
+	var dp_row_al := HBoxContainer.new()
+	dp_row_al.add_theme_constant_override("separation", 6)
+	sec_dp.add_child(dp_row_al)
+	var dall := Label.new(); dall.text = "Блок:"; DesignTokens.apply_ui(dall, 11, "medium", DesignTokens.TEXT_SECONDARY)
+	dp_row_al.add_child(dall)
+	_sbx_alliance_opt = OptionButton.new()
+	_sbx_alliance_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sbx_alliance_opt.clip_text = true
+	dp_row_al.add_child(_sbx_alliance_opt)
+
+	var dp_grid := GridContainer.new()
+	dp_grid.columns = 2
+	dp_grid.add_theme_constant_override("h_separation", 5)
+	dp_grid.add_theme_constant_override("v_separation", 4)
+	sec_dp.add_child(dp_grid)
+	var dp_ops := [
+		["Объявить войну", "declare_war", "danger"],
+		["Белый мир", "white_peace", "sage"],
+		["Добавить в блок", "add_to_alliance", "steel"],
+		["Исключить из блока", "remove_from_alliance", "normal"],
+	]
+	for do_item in dp_ops:
+		var db := Button.new()
+		db.text = str(do_item[0])
+		db.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		db.custom_minimum_size = Vector2(0, 26)
+		DesignTokens.style_button(db, str(do_item[2]), 6, 2)
+		DesignTokens.apply_ui(db, 11, "medium", DesignTokens.TEXT_PRIMARY)
+		var dop := str(do_item[1])
+		db.pressed.connect(func():
+			var aid_sel := 0
+			if _sbx_alliance_opt != null and _sbx_alliance_opt.selected >= 0 and _sbx_alliance_opt.selected < _sbx_alliance_ids.size():
+				aid_sel = _sbx_alliance_ids[_sbx_alliance_opt.selected]
+			GameBridge.submit_command({
+				"action": "sandbox_diplomacy",
+				"cid_a": _get_sbx_country_a(),
+				"cid_b": _get_sbx_country_b(),
+				"op": dop,
+				"extra_id": aid_sel,
+			})
+			AudioSynth.play_confirm()
+		)
+		dp_grid.add_child(db)
+
+	# Section 4: Territory Paint & Test Nuclear Strikes
+	var sec_mp: VBoxContainer = make_box.call("КАРТА И ТЕСТОВЫЕ УДАРЫ (КЛИК ПО КАРТЕ)")
+	var map_grid := GridContainer.new()
+	map_grid.columns = 2
+	map_grid.add_theme_constant_override("h_separation", 5)
+	map_grid.add_theme_constant_override("v_separation", 4)
+	sec_mp.add_child(map_grid)
+	var map_tools := [
+		["Перекрасить регион", "sandbox_paint_region", "normal"],
+		["Кисть границ", "sandbox_paint_brush", "normal"],
+		["Тест: Такт. ЯО", "sandbox_nuke_tac", "danger"],
+		["Тест: Страт. МБР", "sandbox_nuke_strat", "danger"],
+	]
+	for mt in map_tools:
+		var mb := Button.new()
+		mb.text = str(mt[0])
+		mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		mb.custom_minimum_size = Vector2(0, 28)
+		DesignTokens.style_button(mb, str(mt[2]), 6, 2)
+		DesignTokens.apply_ui(mb, 11, "medium", DesignTokens.TEXT_PRIMARY)
+		var tk := str(mt[1])
+		mb.pressed.connect(func():
+			_toggle_sandbox_map_tool(tk)
+			AudioSynth.play_click()
+		)
+		map_grid.add_child(mb)
+		_sbx_map_tool_btns[tk] = mb
+
+	var reset_t_btn := Button.new()
+	reset_t_btn.text = "Отключить инструмент клика (Выбор)"
+	reset_t_btn.custom_minimum_size = Vector2(0, 26)
+	DesignTokens.style_button(reset_t_btn, "recessed", 8, 2)
+	reset_t_btn.pressed.connect(func():
+		if map_ctrl != null:
+			map_ctrl.set_tool_mode("select")
+		AudioSynth.play_click()
+	)
+	sec_mp.add_child(reset_t_btn)
+
+
+func toggle_sandbox_tools() -> void:
+	if not GameBridge.is_sandbox_enabled():
+		_show_toast("Режим «Песочница» отключён в этой партии.", true)
+		return
+	if not GameBridge.can_local_player_use_sandbox():
+		_show_toast("Инструменты Песочницы разрешены только хосту.", true)
+		return
+	if _sandbox_panel == null:
+		return
+	_sandbox_panel.visible = not _sandbox_panel.visible
+	if _sandbox_panel.visible:
+		if _drawer_open:
+			_set_drawer_open(false)
+		_refresh_sandbox_tools_panel()
+	elif map_ctrl != null and map_ctrl.tool_mode.begins_with("sandbox_"):
+		map_ctrl.set_tool_mode("select")
+
+
+func open_sandbox_tools() -> void:
+	if not GameBridge.is_sandbox_enabled() or _sandbox_panel == null:
+		return
+	if _drawer_open:
+		_set_drawer_open(false)
+	_sandbox_panel.visible = true
+	_refresh_sandbox_tools_panel()
+
+
+func _toggle_sandbox_map_tool(tmode: String) -> void:
+	if map_ctrl == null:
+		return
+	if map_ctrl.tool_mode == tmode:
+		map_ctrl.set_tool_mode("select")
+	else:
+		map_ctrl.set_tool_mode(tmode)
+
+
+func _update_sandbox_tool_btn_styles(active_tool: String) -> void:
+	for tk in _sbx_map_tool_btns.keys():
+		var b: Button = _sbx_map_tool_btns[tk]
+		if str(tk) == active_tool:
+			DesignTokens.style_button(b, "amber", 6, 2)
+		elif str(tk).contains("nuke"):
+			DesignTokens.style_button(b, "danger", 6, 2)
+		else:
+			DesignTokens.style_button(b, "normal", 6, 2)
+
+
+func _select_sbx_country_in_opt(opt: OptionButton, target_cid: int) -> void:
+	if opt == null:
+		return
+	var idx := _sbx_country_ids.find(target_cid)
+	if idx >= 0:
+		opt.selected = idx
+
+
+func _get_sbx_country_a() -> int:
+	if _sbx_country_opt != null and _sbx_country_opt.selected >= 0 and _sbx_country_opt.selected < _sbx_country_ids.size():
+		return _sbx_country_ids[_sbx_country_opt.selected]
+	return GameBridge.player_country_id
+
+
+func _get_sbx_country_b() -> int:
+	if _sbx_country_b_opt != null and _sbx_country_b_opt.selected >= 0 and _sbx_country_b_opt.selected < _sbx_country_ids.size():
+		return _sbx_country_ids[_sbx_country_b_opt.selected]
+	return 2 if GameBridge.player_country_id != 2 else 1
+
+
+func _refresh_sandbox_tools_panel() -> void:
+	if GameBridge.sim == null or not GameBridge.sim.is_initialized() or _sandbox_panel == null:
+		return
+	var cfg := GameBridge.get_live_sandbox_settings()
+	var perm_ru := "Все игроки" if int(cfg.get("mp_permission", 0)) == 1 else "Только хост"
+	var fm := int(cfg.get("fallout_mode", 0))
+	var fm_ru := "Обычн." if fm == 0 else ("Быстр. 5x" if fm == 1 else "Откл.")
+	_sbx_rules_lbl.text = "Права: %s | Наука x%.0f | Радиация: %s%s%s" % [
+		perm_ru,
+		float(cfg.get("research_speed_mult", 1.0)),
+		fm_ru,
+		" | Мгн. стройка" if bool(cfg.get("instant_build", false)) else "",
+		" | Мгн. найм" if bool(cfg.get("instant_train", false)) else "",
+	]
+	if _sbx_switch_btn != null:
+		var allow_sw := bool(cfg.get("allow_country_switch", false))
+		_sbx_switch_btn.visible = allow_sw
+		_sbx_switch_btn.disabled = not allow_sw
+
+	# Sync country and alliance dropdowns only when roster changes
+	var clist: Array = GameBridge.sim.call("get_all_countries_summary")
+	var sig := "%d|%d" % [clist.size(), GameBridge.player_country_id]
+	if sig != _sbx_countries_sig and _sbx_country_opt != null and _sbx_country_b_opt != null:
+		_sbx_countries_sig = sig
+		var prev_a := _get_sbx_country_a()
+		var prev_b := _get_sbx_country_b()
+		_sbx_country_opt.clear()
+		_sbx_country_b_opt.clear()
+		_sbx_country_ids.clear()
+		clist.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+			var ia := int(a.get("id", 0)) == GameBridge.player_country_id
+			var ib := int(b.get("id", 0)) == GameBridge.player_country_id
+			if ia != ib: return ia
+			return float(a.get("gdp", 0.0)) > float(b.get("gdp", 0.0))
+		)
+		for cm in clist:
+			if not (cm is Dictionary):
+				continue
+			var cid_c := int(cm.get("id", 0))
+			if cid_c <= 0:
+				continue
+			var nm := str(cm.get("name", ""))
+			if cid_c == GameBridge.player_country_id:
+				nm += " (Вы)"
+			_sbx_country_ids.append(cid_c)
+			_sbx_country_opt.add_item(nm)
+			_sbx_country_b_opt.add_item(nm)
+		_select_sbx_country_in_opt(_sbx_country_opt, prev_a if _sbx_country_ids.has(prev_a) else GameBridge.player_country_id)
+		var def_b := prev_b if (_sbx_country_ids.has(prev_b) and prev_b != GameBridge.player_country_id) else (_sbx_country_ids[1] if _sbx_country_ids.size() > 1 else GameBridge.player_country_id)
+		_select_sbx_country_in_opt(_sbx_country_b_opt, def_b)
+
+	if _sbx_alliance_opt != null and GameBridge.sim.has_method("get_alliances_summary"):
+		var als: Array = GameBridge.sim.call("get_alliances_summary")
+		if als.size() != _sbx_alliance_ids.size():
+			_sbx_alliance_opt.clear()
+			_sbx_alliance_ids.clear()
+			for al in als:
+				if al is Dictionary:
+					var aid_i := int(al.get("id", 0))
+					if aid_i > 0:
+						_sbx_alliance_ids.append(aid_i)
+						_sbx_alliance_opt.add_item(str(al.get("name", "Блок #%d" % aid_i)))
+
+
+func _on_sandbox_map_clicked(tool: String, cell: Vector2) -> void:
+	if not GameBridge.is_sandbox_enabled():
+		if map_ctrl != null:
+			map_ctrl.set_tool_mode("select")
+		return
+	var target_cid := _get_sbx_country_a()
+	match tool:
+		"sandbox_spawn":
+			var u_idx := clampi(_sbx_unit_type_opt.selected if _sbx_unit_type_opt != null else 0, 0, SANDBOX_UNIT_TYPES.size() - 1)
+			var utype := str(SANDBOX_UNIT_TYPES[u_idx][0])
+			var ucnt := int(_sbx_unit_count_spin.value) if _sbx_unit_count_spin != null else 1
+			GameBridge.submit_command({
+				"action": "sandbox_spawn_unit",
+				"target_cid": target_cid,
+				"unit_type": utype,
+				"x": cell.x,
+				"y": cell.y,
+				"count": ucnt,
+			})
+			if map_ctrl != null:
+				map_ctrl.trigger_spawn_ping(cell.x, cell.y)
+			AudioSynth.play_confirm()
+		"sandbox_paint_region":
+			GameBridge.submit_command({
+				"action": "sandbox_paint_region",
+				"target_cid": target_cid,
+				"x": cell.x,
+				"y": cell.y,
+				"radius_px": 24.0,
+				"whole_region": true,
+			})
+			AudioSynth.play_confirm()
+		"sandbox_paint_brush":
+			GameBridge.submit_command({
+				"action": "sandbox_paint_region",
+				"target_cid": target_cid,
+				"x": cell.x,
+				"y": cell.y,
+				"radius_px": 26.0,
+				"whole_region": false,
+			})
+			AudioSynth.play_click()
+		"sandbox_nuke_tac":
+			GameBridge.submit_command({
+				"action": "sandbox_test_nuke",
+				"attacker_cid": target_cid,
+				"x": cell.x,
+				"y": cell.y,
+				"strategic": false,
+			})
+			AudioSynth.play_confirm()
+		"sandbox_nuke_strat":
+			GameBridge.submit_command({
+				"action": "sandbox_test_nuke",
+				"attacker_cid": target_cid,
+				"x": cell.x,
+				"y": cell.y,
+				"strategic": true,
+			})
+			AudioSynth.play_confirm()

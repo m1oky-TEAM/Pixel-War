@@ -648,10 +648,13 @@ PackedInt64Array PixelWarSim::get_regions_and_bases_version() const {
 Vector2 PixelWarSim::get_closest_battle_to(const Vector2 &world_pos, float map_scale) const {
     float best_d2 = 1e30f;
     Vector2 best(0.0f, 0.0f);
+    const float ms = std::max(0.001f, map_scale);
+    const float wgx = wrap_x(world_pos.x / ms);
+    const float wgy = world_pos.y / ms;
     for (const auto &bkv : active_battles) {
         const BattleData &b = bkv.second;
-        const float dx = b.x * map_scale - world_pos.x;
-        const float dy = b.y * map_scale - world_pos.y;
+        const float dx = wrap_dx(wgx, b.x) * ms;
+        const float dy = (b.y - wgy) * ms;
         const float d2 = dx * dx + dy * dy;
         if (d2 < best_d2) {
             best_d2 = d2;
@@ -731,11 +734,18 @@ PackedInt64Array PixelWarSim::select_units_in_rect(int32_t player_cid, const Rec
     PackedInt64Array out;
     std::vector<int64_t> ids;
     ids.reserve(64);
+    const float world_w = static_cast<float>(std::max(1, grid_w)) * map_scale;
+    const int k_min = std::max(-2, static_cast<int>(std::floor(world_rect.position.x / world_w)));
+    const int k_max = std::min(2, static_cast<int>(std::floor((world_rect.position.x + world_rect.size.x) / world_w)));
     for (const UnitData &u : units.dense()) {
         if (u.country_id != player_cid || u.garrison_base_id > 0 || u.embarked_ship_id > 0 || u.hp <= 0.0f) continue;
-        Vector2 upos(u.x * map_scale, u.y * map_scale);
-        if (world_rect.has_point(upos)) {
-            ids.push_back(static_cast<int64_t>(u.id));
+        const float ux = wrap_x(u.x) * map_scale;
+        const float uy = u.y * map_scale;
+        for (int k = k_min; k <= k_max; ++k) {
+            if (world_rect.has_point(Vector2(ux + static_cast<float>(k) * world_w, uy))) {
+                ids.push_back(static_cast<int64_t>(u.id));
+                break;
+            }
         }
     }
     out.resize(static_cast<int64_t>(ids.size()));
@@ -747,15 +757,26 @@ PackedInt64Array PixelWarSim::select_units_in_rect(int32_t player_cid, const Rec
 
 Dictionary PixelWarSim::pick_tactical_entity_at(const Vector2 &world_pos, float zoom, int32_t player_cid, bool rmb_base_only) const {
     Dictionary out;
-    const float z = std::max(0.35f, zoom);
+    const float z = std::max(0.20f, zoom);
     const float inv_z = 1.0f / z;
+    const float ms = (render_map_scale > 0.01f) ? render_map_scale : 1.0f;
+    const float world_w = static_cast<float>(std::max(1, grid_w)) * ms;
+    auto wdx = [&](float ax, float bx) -> float {
+        float d = bx - ax;
+        if (world_w > 1.0f) {
+            d = std::fmod(d + world_w * 0.5f, world_w);
+            if (d < 0.0f) d += world_w;
+            d -= world_w * 0.5f;
+        }
+        return d;
+    };
 
     if (rmb_base_only) {
         const float b_rad = 22.0f * inv_z;
         const float b_rad2 = b_rad * b_rad;
         for (const auto &rb : render_bases_hit) {
             if (rb.build_days_left > 0 || rb.owner_id != player_cid) continue;
-            const float dx = rb.wx - world_pos.x;
+            const float dx = wdx(world_pos.x, rb.wx);
             const float dy = rb.wy - world_pos.y;
             if (dx * dx + dy * dy <= b_rad2) {
                 out["kind"] = String("base");
@@ -767,7 +788,7 @@ Dictionary PixelWarSim::pick_tactical_entity_at(const Vector2 &world_pos, float 
         // Also detect friendly transport_ship for intuitive RMB amphibious boarding!
         for (const auto &st : render_stacks_hit) {
             if (st.country_id != player_cid || st.unit_ids.empty()) continue;
-            const float dx = st.wx - world_pos.x;
+            const float dx = wdx(world_pos.x, st.wx);
             const float dy = st.wy - world_pos.y;
             if (dx * dx + dy * dy > b_rad2) continue;
             for (uint64_t uid : st.unit_ids) {
@@ -788,7 +809,7 @@ Dictionary PixelWarSim::pick_tactical_entity_at(const Vector2 &world_pos, float 
         const float b_rad = 18.0f * inv_z;
         const float b_rad2 = b_rad * b_rad;
         for (const auto &rb : render_bases_hit) {
-            const float dx = rb.wx - world_pos.x;
+            const float dx = wdx(world_pos.x, rb.wx);
             const float dy = rb.wy - world_pos.y;
             if (dx * dx + dy * dy <= b_rad2) {
                 out["kind"] = String("base");
@@ -799,9 +820,18 @@ Dictionary PixelWarSim::pick_tactical_entity_at(const Vector2 &world_pos, float 
     }
 
     // 1. Player Airbase Wing Badges
+    Vector2 canon_pos(world_pos.x, world_pos.y);
+    if (world_w > 1.0f) {
+        canon_pos.x = std::fmod(canon_pos.x, world_w);
+        if (canon_pos.x < 0.0f) canon_pos.x += world_w;
+    }
     for (const auto &ab : render_airbases_hit) {
         if (ab.country_id != player_cid) continue;
-        if (ab.rect.grow(4.0f * inv_z).has_point(world_pos)) {
+        Rect2 g = ab.rect.grow(4.0f * inv_z);
+        bool hit_ab = g.has_point(canon_pos) ||
+                      g.has_point(Vector2(canon_pos.x - world_w, canon_pos.y)) ||
+                      g.has_point(Vector2(canon_pos.x + world_w, canon_pos.y));
+        if (hit_ab) {
             PackedInt64Array uids;
             Array uarr;
             for (uint64_t uid : ab.unit_ids) {
@@ -824,7 +854,7 @@ Dictionary PixelWarSim::pick_tactical_entity_at(const Vector2 &world_pos, float 
     float best_d2 = (18.0f * inv_z) * (18.0f * inv_z);
     for (const auto &st : render_stacks_hit) {
         if (st.country_id != player_cid) continue;
-        const float dx = st.wx - world_pos.x;
+        const float dx = wdx(world_pos.x, st.wx);
         const float dy = st.wy - world_pos.y;
         const float d2 = dx * dx + dy * dy;
         if (d2 < best_d2) {
@@ -914,7 +944,7 @@ void PixelWarSim::render_reset_visuals() {
 void PixelWarSim::feed_unit_vis_net_state(const UnitData &u, float real_vx, float real_vy, bool in_aoi) {
     if (u.garrison_base_id > 0 || u.embarked_ship_id > 0 || u.hp <= 0.0f) return;
     const float ms = (render_map_scale > 0.01f) ? render_map_scale : 1.0f;
-    const float sx = u.x * ms;
+    const float sx = wrap_x(u.x) * ms;
     const float sy = u.y * ms;
     const float vx_w = real_vx * ms;
     const float vy_w = real_vy * ms;
@@ -944,7 +974,8 @@ void PixelWarSim::feed_unit_vis_net_state(const UnitData &u, float real_vx, floa
         return;
     }
 
-    const float dx = sx - vs->x;
+    // Cylindrical shortest-path delta -> ZERO cross-planet jump when crossing the 180 deg Pacific seam!
+    const float dx = wrap_dx(vs->x / ms, sx / ms) * ms;
     const float dy = sy - vs->y;
     const float d2 = dx * dx + dy * dy;
     if (d2 > snap_thresh_sq) {
@@ -953,11 +984,11 @@ void PixelWarSim::feed_unit_vis_net_state(const UnitData &u, float real_vx, floa
         vs->err_x = 0.0f;
         vs->err_y = 0.0f;
     } else {
-        // C0-continuous correction: absorb entire delta into err_x/y -> 0.000 px jump at packet arrival!
-        vs->err_x = vs->x - sx;
+        // C0-continuous correction: absorb entire wrapped delta into err_x/y -> 0.000 px jump at packet arrival!
+        vs->err_x = -dx;
         vs->err_y = vs->y - sy;
         if (in_aoi) {
-            const float z_cur = std::max(0.32f, render_last_zoom > 0.0f ? render_last_zoom : 1.0f);
+            const float z_cur = std::max(0.20f, render_last_zoom > 0.0f ? render_last_zoom : 1.0f);
             const float err_px = std::sqrt(vs->err_x * vs->err_x + vs->err_y * vs->err_y) * z_cur;
             net_err_accum_px += static_cast<double>(err_px);
             net_err_samples++;
@@ -985,8 +1016,8 @@ void PixelWarSim::feed_unit_vis_net_state(const UnitData &u, float real_vx, floa
 void PixelWarSim::predict_local_unit_move(int32_t country_id, const PackedInt64Array &unit_ids, float tx, float ty) {
     if (!initialized || unit_ids.is_empty() || !std::isfinite(tx) || !std::isfinite(ty)) return;
     const float ms = (render_map_scale > 0.01f) ? render_map_scale : 1.0f;
-    const float raw_tx = std::clamp(tx, 1.0f, static_cast<float>(std::max(2, grid_w - 2)));
-    const float raw_ty = std::clamp(ty, 1.0f, static_cast<float>(std::max(2, grid_h - 2)));
+    const float raw_tx = wrap_x(tx);
+    const float raw_ty = clamp_y(ty);
     const float tx_w = raw_tx * ms;
     const float ty_w = raw_ty * ms;
     const float sc = grid_scale_factor();
@@ -1024,7 +1055,7 @@ void PixelWarSim::predict_local_unit_move(int32_t country_id, const PackedInt64A
         }
         if (!vs) continue;
 
-        const float dx = tx_w - vs->x;
+        const float dx = wrap_dx(vs->x / ms, tx_w / ms) * ms;
         const float dy = ty_w - vs->y;
         const float dist = std::sqrt(dx * dx + dy * dy);
         if (dist > 1.5f * ms) {
@@ -1139,11 +1170,25 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
     RenderingServer *rs = RenderingServer::get_singleton();
     if (!rs) return audio_out;
 
-    const float z = std::max(0.32f, zoom);
+    const float z = std::max(0.20f, zoom);
     const float inv_z = 1.0f / z;
     const float dt = std::clamp(delta, 0.0f, 0.05f);
     const Vector2 cam_center = cam_rect.position + cam_rect.size * 0.5f;
     render_map_scale = map_scale;
+    const float world_w = static_cast<float>(std::max(1, grid_w)) * map_scale;
+    const int k_min = std::max(-2, static_cast<int>(std::floor(cam_rect.position.x / world_w)));
+    const int k_max = std::min(2, static_cast<int>(std::floor((cam_rect.position.x + cam_rect.size.x) / world_w)));
+    auto cam_has_wrap = [&](float wx, float wy, float pad = 0.0f) -> bool {
+        if (wy < cam_rect.position.y - pad || wy > cam_rect.position.y + cam_rect.size.y + pad) return false;
+        for (int k = k_min; k <= k_max; ++k) {
+            const float sx = wx + static_cast<float>(k) * world_w;
+            if (sx >= cam_rect.position.x - pad && sx <= cam_rect.position.x + cam_rect.size.x + pad) return true;
+        }
+        return false;
+    };
+    auto wrap_world_dx = [&](float ax, float bx) -> float {
+        return wrap_dx(ax / map_scale, bx / map_scale) * map_scale;
+    };
 
     // 1. Reconcile authoritative dense units -> render_unit_vis (ZERO Dictionaries, ZERO string hashing!)
     //    Triggered on BOTH sim_tick changes (SP/Host/Ch1) AND render_kinematics_version (Client Ch2 slices)!
@@ -1180,8 +1225,8 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
                 render_unit_vis.insert_or_assign(std::move(nv));
             } else {
                 if (!vs->has_net_kin) {
-                    // Singleplayer & Host path (preserved 1:1!)
-                    const float dx = sx - vs->x;
+                    // Singleplayer & Host path (wrapped across 180 deg seam -> ZERO jump!)
+                    const float dx = wrap_world_dx(vs->x, sx);
                     const float dy = sy - vs->y;
                     if (dx * dx + dy * dy > snap_thresh_sq) {
                         vs->x = sx;
@@ -1226,9 +1271,9 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
 
     if (!pending_fire_events.empty()) {
         for (const CombatFireEvent &fe : pending_fire_events) {
-            Vector2 sp_w(fe.sx * map_scale, fe.sy * map_scale);
-            Vector2 hp_w(fe.hx * map_scale, fe.hy * map_scale);
-            if (!cam_rect.has_point(sp_w) && !cam_rect.has_point(hp_w)) continue;
+            Vector2 sp_w(wrap_x(fe.sx) * map_scale, fe.sy * map_scale);
+            Vector2 hp_w(wrap_x(fe.hx) * map_scale, fe.hy * map_scale);
+            if (!cam_has_wrap(sp_w.x, sp_w.y) && !cam_has_wrap(hp_w.x, hp_w.y)) continue;
 
             if (UnitVisState *sh = render_unit_vis.find_ptr(fe.shooter_id)) {
                 sp_w.x = sh->x;
@@ -1241,15 +1286,18 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
                 hp_w.y = tg->y;
                 tg->hit_flash = 1.0f;
             }
+            // Store unwrapped target X relative to shooter X so cross-seam tracers fly shortest path!
+            const float hp_x_unwrapped = sp_w.x + wrap_world_dx(sp_w.x, hp_w.x);
             if (render_tracers.size() < kMaxRenderTracers) {
                 const float dur = (fe.weapon_type <= 1) ? 0.22f
                                 : ((fe.weapon_type == 2) ? 0.32f
                                 : ((fe.weapon_type == 5) ? 0.44f
                                 : ((fe.weapon_type == 7) ? 0.26f : 0.56f)));
-                render_tracers.push_back({sp_w.x, sp_w.y, hp_w.x, hp_w.y, 0.0f, dur, fe.weapon_type, false});
+                render_tracers.push_back({sp_w.x, sp_w.y, hp_x_unwrapped, hp_w.y, 0.0f, dur, fe.weapon_type, false});
             }
             const int wcls = std::clamp<int>(fe.weapon_type, 0, 7);
-            const float d2 = (hp_w.x - cam_center.x) * (hp_w.x - cam_center.x) + (hp_w.y - cam_center.y) * (hp_w.y - cam_center.y);
+            const float cdx = wrap_world_dx(cam_center.x, hp_w.x);
+            const float d2 = cdx * cdx + (hp_w.y - cam_center.y) * (hp_w.y - cam_center.y);
             if (d2 < best_wf[wcls].d2) {
                 best_wf[wcls] = {d2, fe.hx, fe.hy, true};
             }
@@ -1259,7 +1307,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
 
     if (!pending_nuke_detonations.empty()) {
         for (const NukeDetonationEvent &ev : pending_nuke_detonations) {
-            const float wx = ev.x * map_scale;
+            const float wx = wrap_x(ev.x) * map_scale;
             const float wy = ev.y * map_scale;
             if (render_nuke_clouds.size() >= 24) {
                 render_nuke_clouds.erase(render_nuke_clouds.begin());
@@ -1288,8 +1336,8 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
 
     if (!pending_destroy_events.empty()) {
         for (const CombatDestroyEvent &de : pending_destroy_events) {
-            Vector2 dp_w(de.x * map_scale, de.y * map_scale);
-            if (!cam_rect.has_point(dp_w)) continue;
+            Vector2 dp_w(wrap_x(de.x) * map_scale, de.y * map_scale);
+            if (!cam_has_wrap(dp_w.x, dp_w.y)) continue;
             if (render_explosions.size() < kMaxRenderExplosions) {
                 render_explosions.push_back({dp_w.x, dp_w.y, 0.0f, 0.58f, 1.65f, true});
             }
@@ -1297,7 +1345,8 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
                 render_wrecks.erase(render_wrecks.begin());
             }
             render_wrecks.push_back({dp_w.x, dp_w.y, 0.0f, 5.2f, de.type_id != "infantry"});
-            const float d2 = (dp_w.x - cam_center.x) * (dp_w.x - cam_center.x) + (dp_w.y - cam_center.y) * (dp_w.y - cam_center.y);
+            const float cdx = wrap_world_dx(cam_center.x, dp_w.x);
+            const float d2 = cdx * cdx + (dp_w.y - cam_center.y) * (dp_w.y - cam_center.y);
             if (d2 < best_boom.d2) {
                 best_boom = {d2, de.x, de.y, true};
             }
@@ -1346,17 +1395,17 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
     const float max_corr_step = max_corr_per_sec * dt;
     bool any_visible_anim = false;
     for (UnitVisState &vs : render_unit_vis.dense()) {
-        const bool in_v = cam_rect.has_point(Vector2(vs.x, vs.y)) || cam_rect.has_point(Vector2(vs.srv_x, vs.srv_y));
+        const bool in_v = cam_has_wrap(vs.x, vs.y) || cam_has_wrap(vs.srv_x, vs.srv_y);
         if (vs.has_net_kin) {
             // MP Client smooth kinematics: Local Order Prediction / Velocity Dead Reckoning (<= 250ms) + Smooth Error Decay
             if (vs.pred_ttl > 0.0f && client_game_speed > 0) {
                 vs.pred_ttl = std::max(0.0f, vs.pred_ttl - dt);
-                const float pdx = vs.pred_tx - vs.srv_x;
+                const float pdx = wrap_world_dx(vs.srv_x, vs.pred_tx);
                 const float pdy = vs.pred_ty - vs.srv_y;
                 const float pdist = std::sqrt(pdx * pdx + pdy * pdy);
                 const float step = vs.pred_speed * dt;
                 if (pdist > step && pdist > 0.1f) {
-                    vs.srv_x += (pdx / pdist) * step;
+                    vs.srv_x = wrap_x((vs.srv_x + (pdx / pdist) * step) / map_scale) * map_scale;
                     vs.srv_y += (pdy / pdist) * step;
                     if (in_v) any_visible_anim = true;
                 } else {
@@ -1367,7 +1416,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
                 const float taper = (vs.extrap_elapsed > 0.16f)
                     ? std::clamp(1.0f - (vs.extrap_elapsed - 0.16f) / 0.09f, 0.0f, 1.0f)
                     : 1.0f;
-                vs.srv_x += vs.vx * step_dt * taper;
+                vs.srv_x = wrap_x((vs.srv_x + vs.vx * step_dt * taper) / map_scale) * map_scale;
                 vs.srv_y += vs.vy * step_dt * taper;
                 vs.extrap_elapsed += step_dt;
                 if (in_v) any_visible_anim = true;
@@ -1392,7 +1441,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
                 vs.err_x = 0.0f;
                 vs.err_y = 0.0f;
             }
-            vs.x = vs.srv_x + vs.err_x;
+            vs.x = wrap_x((vs.srv_x + vs.err_x) / map_scale) * map_scale;
             vs.y = vs.srv_y + vs.err_y;
 
             float da = vs.target_facing - vs.facing_angle;
@@ -1407,11 +1456,11 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
             vs.fx = std::cos(vs.facing_angle);
             vs.fy = std::sin(vs.facing_angle);
         } else {
-            // Singleplayer & Host smooth chase (preserved 1:1!)
-            const float dx = vs.srv_x - vs.x;
+            // Singleplayer & Host smooth chase (cylindrical shortest-path across 180 deg seam!)
+            const float dx = wrap_world_dx(vs.x, vs.srv_x);
             const float dy = vs.srv_y - vs.y;
             if (dx * dx + dy * dy > 0.002f) {
-                vs.x += dx * u_blend;
+                vs.x = wrap_x((vs.x + dx * u_blend) / map_scale) * map_scale;
                 vs.y += dy * u_blend;
                 if (in_v) any_visible_anim = true;
             } else {
@@ -1443,7 +1492,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
     for (size_t i = 0; i < render_tracers.size();) {
         RenderTracer &tr = render_tracers[i];
         tr.t += dt;
-        if (cam_rect.has_point(Vector2(tr.x0, tr.y0)) || cam_rect.has_point(Vector2(tr.x1, tr.y1))) {
+        if (cam_has_wrap(tr.x0, tr.y0) || cam_has_wrap(tr.x1, tr.y1)) {
             any_visible_vfx = true;
         }
         if (tr.t >= std::max(0.05f, tr.dur)) {
@@ -1451,7 +1500,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
                 tr.impact_done = true;
                 const float esz = (tr.wtype <= 1) ? 0.55f : ((tr.wtype == 2) ? 1.05f : 1.45f);
                 const float edur = (tr.wtype <= 1) ? 0.34f : 0.48f;
-                render_explosions.push_back({tr.x1, tr.y1, 0.0f, edur, esz, false});
+                render_explosions.push_back({wrap_x(tr.x1 / map_scale) * map_scale, tr.y1, 0.0f, edur, esz, false});
             }
             render_tracers[i] = render_tracers.back();
             render_tracers.pop_back();
@@ -1462,7 +1511,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
     for (size_t i = 0; i < render_explosions.size();) {
         RenderExplosion &ex = render_explosions[i];
         ex.t += dt;
-        if (cam_rect.has_point(Vector2(ex.x, ex.y))) any_visible_vfx = true;
+        if (cam_has_wrap(ex.x, ex.y)) any_visible_vfx = true;
         if (ex.t >= std::max(0.05f, ex.dur)) {
             render_explosions[i] = render_explosions.back();
             render_explosions.pop_back();
@@ -1473,7 +1522,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
     for (size_t i = 0; i < render_wrecks.size();) {
         RenderWreck &wr = render_wrecks[i];
         wr.t += dt;
-        if (cam_rect.has_point(Vector2(wr.x, wr.y))) any_visible_vfx = true;
+        if (cam_has_wrap(wr.x, wr.y)) any_visible_vfx = true;
         if (wr.t >= std::max(0.1f, wr.dur)) {
             render_wrecks[i] = render_wrecks.back();
             render_wrecks.pop_back();
@@ -1518,11 +1567,11 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
         }
         bool any_ent_visible = false;
         for (const UnitVisState &vs : render_unit_vis.dense()) {
-            if (cam_rect.has_point(Vector2(vs.x, vs.y))) { any_ent_visible = true; break; }
+            if (cam_has_wrap(vs.x, vs.y)) { any_ent_visible = true; break; }
         }
         if (!any_ent_visible) {
             for (const auto &bkv : military_bases) {
-                if (cam_rect.has_point(Vector2(bkv.second.x * map_scale, bkv.second.y * map_scale))) {
+                if (cam_has_wrap(bkv.second.x * map_scale, bkv.second.y * map_scale)) {
                     any_ent_visible = true;
                     break;
                 }
@@ -1602,9 +1651,9 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
         int drawn_c = 0;
         for (const auto &mc : render_megacities) {
             if (drawn_c >= 64) break;
-            const float wx = mc.x * map_scale;
+            const float wx = wrap_x(mc.x) * map_scale;
             const float wy = mc.y * map_scale;
-            if (!cam_rect.has_point(Vector2(wx, wy))) continue;
+            if (!cam_has_wrap(wx, wy)) continue;
             drawn_c++;
             const float base_px = std::clamp((mc.is_capital ? 24.0f : 18.0f) + (z - 2.60f) * 4.5f, 18.0f, 38.0f);
             const float w_sz = base_px * inv_z;
@@ -1630,9 +1679,9 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
         const RenderAtlasRect &base_uv = render_sprite_uvs[20];
         for (const auto &bkv : military_bases) {
             const MilitaryBaseData &mb = bkv.second;
-            const float bx = mb.x * map_scale;
+            const float bx = wrap_x(mb.x) * map_scale;
             const float by = mb.y * map_scale;
-            if (!cam_rect.has_point(Vector2(bx, by))) continue;
+            if (!cam_has_wrap(bx, by)) continue;
 
             render_bases_hit.push_back({mb.id, mb.owner_id, mb.build_days_left, bx, by, mb.name});
 
@@ -1696,7 +1745,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
 
     // 7. Fading Battlefield Wrecks / Craters (Layer 2 ground)
     for (const RenderWreck &wr : render_wrecks) {
-        if (!cam_rect.has_point(Vector2(wr.x, wr.y))) continue;
+        if (!cam_has_wrap(wr.x, wr.y)) continue;
         const float frac = std::clamp(wr.t / std::max(0.1f, wr.dur), 0.0f, 1.0f);
         const float alpha = (1.0f - frac) * 0.78f;
         const float r_cr = (wr.armored ? 5.2f : 3.8f) * inv_z;
@@ -1723,21 +1772,21 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
             const float lane_w = (is_mine_r ? 1.80f : 1.25f) * inv_z;
             const Color lc = tr.blockaded ? col_block_lane : (is_mine_r ? col_own_lane : col_other_lane);
             for (size_t i = 0; i + 1 < n; ++i) {
-                const float x0 = tr.sea_path[i].x * map_scale;
+                const float x0 = wrap_x(tr.sea_path[i].x) * map_scale;
                 const float y0 = tr.sea_path[i].y * map_scale;
-                const float x1 = tr.sea_path[i + 1].x * map_scale;
+                const float x1 = x0 + wrap_world_dx(x0, wrap_x(tr.sea_path[i + 1].x) * map_scale);
                 const float y1 = tr.sea_path[i + 1].y * map_scale;
-                if (!cam_rect.has_point(Vector2(x0, y0)) && !cam_rect.has_point(Vector2(x1, y1))) continue;
+                if (!cam_has_wrap(x0, y0) && !cam_has_wrap(x1, y1)) continue;
                 batch_dashed_line(rb_pts_ground, rb_col_ground, rb_idx_ground, x0, y0, x1, y1, lane_w, lane_dash, lc);
             }
-            const float ax = tr.sea_path.front().x * map_scale;
+            const float ax = wrap_x(tr.sea_path.front().x) * map_scale;
             const float ay = tr.sea_path.front().y * map_scale;
-            const float bx = tr.sea_path.back().x * map_scale;
+            const float bx = wrap_x(tr.sea_path.back().x) * map_scale;
             const float by = tr.sea_path.back().y * map_scale;
-            if (cam_rect.has_point(Vector2(ax, ay))) {
+            if (cam_has_wrap(ax, ay)) {
                 batch_ring(rb_pts_ground, rb_col_ground, rb_idx_ground, ax, ay, 4.2f * inv_z, 12, 1.15f * inv_z, lc);
             }
-            if (cam_rect.has_point(Vector2(bx, by))) {
+            if (cam_has_wrap(bx, by)) {
                 batch_ring(rb_pts_ground, rb_col_ground, rb_idx_ground, bx, by, 4.2f * inv_z, 12, 1.15f * inv_z, lc);
             }
         }
@@ -1773,18 +1822,18 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
             if (!is_mine_c) lc.a *= 0.42f;
             const float cw = (is_mine_c ? 2.0f : 1.25f) * inv_z;
             for (size_t i = 0; i + 1 < pts.size(); ++i) {
-                const float x0 = pts[i].x * map_scale;
+                const float x0 = wrap_x(pts[i].x) * map_scale;
                 const float y0 = pts[i].y * map_scale;
-                const float x1 = pts[i + 1].x * map_scale;
+                const float x1 = x0 + wrap_world_dx(x0, wrap_x(pts[i + 1].x) * map_scale);
                 const float y1 = pts[i + 1].y * map_scale;
-                if (!cam_rect.has_point(Vector2(x0, y0)) && !cam_rect.has_point(Vector2(x1, y1))) continue;
+                if (!cam_has_wrap(x0, y0) && !cam_has_wrap(x1, y1)) continue;
                 batch_dashed_line(rb_pts_ground, rb_col_ground, rb_idx_ground, x0, y0, x1, y1, cw, cor_dash, lc);
             }
             // Draw transit hub nodes & blocked X markers
             for (size_t i = 0; i < pts.size(); ++i) {
-                const float px = pts[i].x * map_scale;
+                const float px = wrap_x(pts[i].x) * map_scale;
                 const float py = pts[i].y * map_scale;
-                if (!cam_rect.has_point(Vector2(px, py))) continue;
+                if (!cam_has_wrap(px, py)) continue;
                 const bool is_transit = (i > 0 && i + 1 < pts.size());
                 batch_ring(rb_pts_ground, rb_col_ground, rb_idx_ground, px, py,
                            (is_transit ? 5.4f : 3.8f) * inv_z, 12, 1.25f * inv_z, lc);
@@ -1796,11 +1845,11 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
         const Color col_exp(0.85f, 0.61f, 0.15f, 0.85f);
         for (const UnitData &u : uvec) {
             if (u.hp <= 0.0f || u.expeditionary_owner_id <= 0 || u.garrison_base_id > 0 || u.embarked_ship_id > 0) continue;
-            const float ux = u.x * map_scale;
+            const float ux = wrap_x(u.x) * map_scale;
             const float uy = u.y * map_scale;
-            if (!cam_rect.has_point(Vector2(ux, uy))) continue;
+            if (!cam_has_wrap(ux, uy)) continue;
             batch_ring(rb_pts_ground, rb_col_ground, rb_idx_ground, ux, uy, 8.8f * inv_z, 14, 1.4f * inv_z, col_exp);
-            const float tx = u.target_x * map_scale;
+            const float tx = ux + wrap_world_dx(ux, u.target_x * map_scale);
             const float ty = u.target_y * map_scale;
             if ((tx - ux) * (tx - ux) + (ty - uy) * (ty - uy) > (4.0f * map_scale) * (4.0f * map_scale)) {
                 batch_dashed_line(rb_pts_ground, rb_col_ground, rb_idx_ground, ux, uy, tx, ty, 1.5f * inv_z, 6.0f * inv_z, col_exp);
@@ -1847,9 +1896,9 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
             px = vs->x;
             py = vs->y;
         }
-        if (!cam_rect.has_point(Vector2(px, py))) continue;
+        if (!cam_has_wrap(px, py)) continue;
 
-        const float tx = u.target_x * map_scale;
+        const float tx = px + wrap_world_dx(px, u.target_x * map_scale);
         const float ty = u.target_y * map_scale;
         const float dtx = tx - px;
         const float dty = ty - py;
@@ -1951,7 +2000,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
         const float inv_n = 1.0f / static_cast<float>(std::max(1, cnt));
         const float px = sb.sum_x * inv_n;
         const float py = sb.sum_y * inv_n;
-        const float tpx = lead.target_x * map_scale;
+        const float tpx = px + wrap_world_dx(px, lead.target_x * map_scale);
         const float tpy = lead.target_y * map_scale;
 
         render_stacks_hit.push_back({cid, px, py, std::move(sb.uids)});
@@ -2004,8 +2053,9 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
                     twx = tu->x * map_scale; twy = tu->y * map_scale; has_t = true;
                 }
                 if (has_t) {
+                    const float twx_u = dx_draw + wrap_world_dx(dx_draw, twx);
                     batch_dashed_line(rb_pts_ground, rb_col_ground, rb_idx_ground,
-                                      dx_draw, dy_draw, twx, twy, 1.0f * inv_z, 4.0f * inv_z,
+                                      dx_draw, dy_draw, twx_u, twy, 1.0f * inv_z, 4.0f * inv_z,
                                       Color(0.98f, 0.56f, 0.22f, sb.any_sel ? 0.78f : 0.52f));
                 }
             }
@@ -2169,7 +2219,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
 
     // 9. Layer 6: Combat VFX (Muzzle flashes, Direct-fire tracers, Artillery arcs, Impact & Kill explosions)
     for (const RenderTracer &tr : render_tracers) {
-        if (!cam_rect.has_point(Vector2(tr.x0, tr.y0)) && !cam_rect.has_point(Vector2(tr.x1, tr.y1))) continue;
+        if (!cam_has_wrap(tr.x0, tr.y0) && !cam_has_wrap(tr.x1, tr.y1)) continue;
         const float frac = std::clamp(tr.t / std::max(0.05f, tr.dur), 0.0f, 1.0f);
         const float ddx = tr.x1 - tr.x0;
         const float ddy = tr.y1 - tr.y0;
@@ -2241,7 +2291,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
     }
 
     for (const RenderExplosion &ex : render_explosions) {
-        if (!cam_rect.has_point(Vector2(ex.x, ex.y))) continue;
+        if (!cam_has_wrap(ex.x, ex.y)) continue;
         const float frac = std::clamp(ex.t / std::max(0.05f, ex.dur), 0.0f, 1.0f);
         const float inv_f = 1.0f - frac;
         const float r_out = (3.5f + frac * 7.5f) * ex.size * inv_z;
@@ -2262,12 +2312,12 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
     if (!active_missiles.empty()) {
         const float sc_m = grid_scale_factor();
         for (const ActiveMissile &m : active_missiles) {
-            const float tx_w = m.tx * map_scale;
+            const float tx_w = wrap_x(m.tx) * map_scale;
             const float ty_w = m.ty * map_scale;
             const float blast_w = (m.strategic ? 16.0f : 9.0f) * sc_m * map_scale;
 
             // Target impact reticle (muted crimson-amber Digital HQ ring + crosshair)
-            if (cam_rect.grow(blast_w + 40.0f * inv_z).has_point(Vector2(tx_w, ty_w))) {
+            if (cam_has_wrap(tx_w, ty_w, blast_w + 40.0f * inv_z)) {
                 const float pulse = 0.65f + 0.35f * std::sin(time_sec * 8.0f);
                 const Color rcol(0.84f, 0.28f, 0.22f, 0.55f * pulse);
                 batch_ring(rb_pts_vfx, rb_col_vfx, rb_idx_vfx, tx_w, ty_w, blast_w, 22, 1.35f * inv_z, rcol);
@@ -2276,19 +2326,22 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
                 batch_line(rb_pts_vfx, rb_col_vfx, rb_idx_vfx, tx_w, ty_w - cr, tx_w, ty_w + cr, 1.2f * inv_z, Color(0.92f, 0.62f, 0.24f, 0.85f));
             }
 
-            // Sample full trajectory curve (24 segments)
+            // Sample full trajectory curve (24 segments, continuously unwrapped across 180 deg Pacific seam!)
             constexpr int kArcSteps = 24;
             float prev_x = 0.0f, prev_y = 0.0f;
+            const float sx_w = wrap_x(m.sx) * map_scale;
+            const float arc_dx_w = wrap_dx(m.sx, m.tx) * map_scale;
             const Color arc_plan_col = m.strategic ? Color(0.76f, 0.34f, 0.26f, 0.34f) : Color(0.82f, 0.58f, 0.24f, 0.38f);
             for (int s = 0; s <= kArcSteps; ++s) {
                 const float sf = static_cast<float>(s) / static_cast<float>(kArcSteps);
                 float gx = 0.0f, gy = 0.0f, galt = 0.0f, gang = 0.0f;
                 uint8_t gph = 0u;
                 eval_missile_trajectory(m, sf, gx, gy, galt, gang, gph);
-                const float wx = gx * map_scale;
+                const float wx = sx_w + arc_dx_w * sf;
                 const float wy = (gy - galt) * map_scale;
                 if (s > 0 && (s % 2 == 1 || sf <= m.progress)) {
-                    if (cam_rect.has_point(Vector2(prev_x, prev_y)) || cam_rect.has_point(Vector2(wx, wy))) {
+                    if (cam_has_wrap(wrap_x(wx / map_scale) * map_scale, wy, 40.0f * inv_z) ||
+                        cam_has_wrap(wrap_x(prev_x / map_scale) * map_scale, prev_y, 40.0f * inv_z)) {
                         if (sf <= m.progress) {
                             const float age = std::clamp(1.0f - (m.progress - sf) / 0.34f, 0.0f, 1.0f);
                             if (age > 0.01f) {
@@ -2310,9 +2363,9 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
             }
 
             // Warhead body oriented along tangent angle + exhaust flare
-            const float mx = m.cur_x * map_scale;
+            const float mx = wrap_x(m.cur_x) * map_scale;
             const float my = (m.cur_y - m.alt) * map_scale;
-            if (cam_rect.grow(30.0f * inv_z).has_point(Vector2(mx, my))) {
+            if (cam_has_wrap(mx, my, 30.0f * inv_z)) {
                 const float ca = std::cos(m.angle);
                 const float sa = std::sin(m.angle);
                 const float mlen = (m.strategic ? 11.5f : 8.5f) * inv_z;
@@ -2322,7 +2375,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
                 const float nose_x = mx + ca * (mlen * 0.45f);
                 const float nose_y = my + sa * (mlen * 0.45f);
                 // Ground shadow directly beneath missile
-                batch_circle_filled(rb_pts_ground, rb_col_ground, rb_idx_ground, m.cur_x * map_scale, m.cur_y * map_scale,
+                batch_circle_filled(rb_pts_ground, rb_col_ground, rb_idx_ground, mx, m.cur_y * map_scale,
                                     3.2f * inv_z, 8, Color(0.04f, 0.05f, 0.04f, 0.36f));
                 // Exhaust flare
                 batch_circle_filled(rb_pts_vfx, rb_col_vfx, rb_idx_vfx, tail_x, tail_y, (m.strategic ? 4.4f : 3.2f) * inv_z,
@@ -2341,7 +2394,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
         for (const RenderNukeCloud &nc : render_nuke_clouds) {
             const float f = std::clamp(nc.t / std::max(0.2f, nc.dur), 0.0f, 1.0f);
             const float vis_r = std::max(nc.max_r * 1.15f, (nc.strategic ? 44.0f : 30.0f) * inv_z);
-            if (!cam_rect.grow(vis_r * 3.5f).has_point(Vector2(nc.x, nc.y))) continue;
+            if (!cam_has_wrap(nc.x, nc.y, vis_r * 3.5f)) continue;
 
             if (nc.intercepted) {
                 const float inv_f = 1.0f - f;
@@ -2451,9 +2504,9 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
     {
         auto emit_spawn_badge = [&](float sx, float sy, int32_t scnt) {
             if (scnt <= 0) return;
-            const float wx = sx * map_scale;
+            const float wx = wrap_x(sx) * map_scale;
             const float wy = sy * map_scale;
-            if (!cam_rect.has_point(Vector2(wx, wy))) return;
+            if (!cam_has_wrap(wx, wy)) return;
             char sbuf[40];
             std::snprintf(sbuf, sizeof(sbuf), "\xD0\x92\xD1\x8B\xD1\x85\xD0\xBE\xD0\xB4: %d", scnt); // "Выход: %d"
             // UTF-8 char length: "Выход: " is 7 chars + digit count
@@ -2505,29 +2558,35 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
         }
     }
 
-    // 11. Flush ALL batched passes to RenderingServer (5-7 GPU draw calls TOTAL!)
+        // 10b. Mirror ALL batched geometry & texts across every visible repeating horizontal world copy [k_min..k_max]!
+    //      Notice how clean this is: canonical [0..world_w) geometry is built ONCE in canonical coordinates above,
+    //      then emitted with zero-cost X translation into RenderingServer for every visible copy k in [k_min..k_max]!
+    //      Wait: ensure canonical visibility checks above also accept any visible copy via cam_has_wrap!
     rs->canvas_item_clear(canvas_item);
 
-    submit_textured_batch(rs, canvas_item, render_sprite_atlas_rid, rb_pts_cities, rb_col_cities, rb_uv_cities, rb_idx_cities,
-                          pk_pts, pk_cols, pk_uvs, pk_idx, pk_empty_i32, pk_empty_f32);
-    submit_untextured_batch(rs, canvas_item, rb_pts_ground, rb_col_ground, rb_idx_ground, pk_pts, pk_cols, pk_idx);
-    submit_textured_batch(rs, canvas_item, render_sprite_atlas_rid, rb_pts_sprites, rb_col_sprites, rb_uv_sprites, rb_idx_sprites,
-                          pk_pts, pk_cols, pk_uvs, pk_idx, pk_empty_i32, pk_empty_f32);
-    submit_untextured_batch(rs, canvas_item, rb_pts_ui, rb_col_ui, rb_idx_ui, pk_pts, pk_cols, pk_idx);
-    submit_textured_batch(rs, canvas_item, render_flag_atlas_rid, rb_pts_flags, rb_col_flags, rb_uv_flags, rb_idx_flags,
-                          pk_pts, pk_cols, pk_uvs, pk_idx, pk_empty_i32, pk_empty_f32);
-    submit_untextured_batch(rs, canvas_item, rb_pts_vfx, rb_col_vfx, rb_idx_vfx, pk_pts, pk_cols, pk_idx);
+    for (int k_copy = k_min; k_copy <= k_max; ++k_copy) {
+        const float x_shift = static_cast<float>(k_copy) * world_w;
+        rs->canvas_item_add_set_transform(canvas_item, Transform2D(1.0f, 0.0f, 0.0f, 1.0f, x_shift, 0.0f));
+        submit_textured_batch(rs, canvas_item, render_sprite_atlas_rid, rb_pts_cities, rb_col_cities, rb_uv_cities, rb_idx_cities,
+                              pk_pts, pk_cols, pk_uvs, pk_idx, pk_empty_i32, pk_empty_f32);
+        submit_untextured_batch(rs, canvas_item, rb_pts_ground, rb_col_ground, rb_idx_ground, pk_pts, pk_cols, pk_idx);
+        submit_textured_batch(rs, canvas_item, render_sprite_atlas_rid, rb_pts_sprites, rb_col_sprites, rb_uv_sprites, rb_idx_sprites,
+                              pk_pts, pk_cols, pk_uvs, pk_idx, pk_empty_i32, pk_empty_f32);
+        submit_untextured_batch(rs, canvas_item, rb_pts_ui, rb_col_ui, rb_idx_ui, pk_pts, pk_cols, pk_idx);
+        submit_textured_batch(rs, canvas_item, render_flag_atlas_rid, rb_pts_flags, rb_col_flags, rb_uv_flags, rb_idx_flags,
+                              pk_pts, pk_cols, pk_uvs, pk_idx, pk_empty_i32, pk_empty_f32);
+        submit_untextured_batch(rs, canvas_item, rb_pts_vfx, rb_col_vfx, rb_idx_vfx, pk_pts, pk_cols, pk_idx);
 
-    if (!pending_texts.empty() && render_font.is_valid()) {
-        // ONE single scale transform for ALL micro-labels -> Godot GLES3 batches every text glyph into 1 draw call!
-        rs->canvas_item_add_set_transform(canvas_item, Transform2D(inv_z, 0.0f, 0.0f, inv_z, 0.0f, 0.0f));
-        for (const auto &pt : pending_texts) {
-            render_font->draw_string(canvas_item, Vector2(pt.x * z, pt.y * z),
-                                     String::utf8(pt.txt.c_str()), HORIZONTAL_ALIGNMENT_LEFT,
-                                     -1.0f, pt.size, pt.col);
+        if (!pending_texts.empty() && render_font.is_valid()) {
+            rs->canvas_item_add_set_transform(canvas_item, Transform2D(inv_z, 0.0f, 0.0f, inv_z, x_shift, 0.0f));
+            for (const auto &pt : pending_texts) {
+                render_font->draw_string(canvas_item, Vector2(pt.x * z, pt.y * z),
+                                         String::utf8(pt.txt.c_str()), HORIZONTAL_ALIGNMENT_LEFT,
+                                         -1.0f, pt.size, pt.col);
+            }
         }
-        rs->canvas_item_add_set_transform(canvas_item, Transform2D());
     }
+    rs->canvas_item_add_set_transform(canvas_item, Transform2D());
 
     render_last_had_motion = any_visible_anim || any_visible_vfx || any_smoke_anim ||
                              !active_missiles.empty() || !render_nuke_clouds.empty() ||

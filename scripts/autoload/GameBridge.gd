@@ -80,6 +80,7 @@ var sp_autosave_slot: int = 0
 var mp_autosave_slot: int = 0
 var _last_autosave_ym: int = -1
 var dynamic_world_mode: bool = true
+var sandbox_config: Dictionary = default_sandbox_config()
 var mp_from_save: bool = false
 var mp_save_name: String = ""
 var mp_is_custom_map: bool = false
@@ -121,6 +122,9 @@ var mp_last_host_tick: int = 0
 var mp_sync_beacon_matches: int = 0
 var mp_resync_count: int = 0
 var _resync_cooldown_until_ms: int = 0
+var _auto_resync_window_start_ms: int = 0
+var _auto_resync_in_window: int = 0
+var mp_quiet_desync_mode: bool = false
 var _pending_manifest_for_snapshot: Dictionary = {}
 var _pending_snapshot_bytes: PackedByteArray = PackedByteArray()
 var _pending_snapshot_tick: int = 0
@@ -161,6 +165,108 @@ func _ready() -> void:
 	_load_profile()
 	_init_native_modules()
 	mp_random_seed = generate_fresh_world_seed()
+
+
+static func default_sandbox_config() -> Dictionary:
+	return {
+		"enabled": false,
+		"mp_permission": 0, # 0 = HOST_ONLY, 1 = ALL_PLAYERS
+		"forbid_tools_in_combat": false,
+		"infinite_treasury": false,
+		"start_economy_mult": 1.0,
+		"infinite_resources": false,
+		"disable_famine": false,
+		"disable_inflation_defaults": false,
+		"instant_build": false,
+		"instant_train": false,
+		"unlimited_supply_cap": false,
+		"infinite_manpower": false,
+		"free_army_upkeep": false,
+		"research_speed_mult": 1.0,
+		"unlock_all_techs": false,
+		"infinite_nukes": false,
+		"bypass_nuke_reqs": false,
+		"disable_abm_intercept": false,
+		"fallout_mode": 0, # 0 = Normal, 1 = Fast 5x, 2 = Off
+		"passive_ai": false,
+		"disable_infamy_sanctions": false,
+		"disable_diplo_cooldowns": false,
+		"allow_country_switch": false,
+	}
+
+
+static func sandbox_preset(preset_name: String) -> Dictionary:
+	var cfg := default_sandbox_config()
+	match preset_name:
+		"balance_test":
+			cfg["enabled"] = true
+			cfg["start_economy_mult"] = 5.0
+			cfg["disable_famine"] = true
+			cfg["instant_build"] = true
+			cfg["instant_train"] = true
+			cfg["unlimited_supply_cap"] = true
+			cfg["research_speed_mult"] = 10.0
+			cfg["disable_diplo_cooldowns"] = true
+			cfg["allow_country_switch"] = true
+		"total_chaos":
+			cfg["enabled"] = true
+			cfg["mp_permission"] = 1
+			cfg["infinite_treasury"] = true
+			cfg["start_economy_mult"] = 25.0
+			cfg["infinite_resources"] = true
+			cfg["disable_famine"] = true
+			cfg["disable_inflation_defaults"] = true
+			cfg["instant_build"] = true
+			cfg["instant_train"] = true
+			cfg["unlimited_supply_cap"] = true
+			cfg["infinite_manpower"] = true
+			cfg["free_army_upkeep"] = true
+			cfg["research_speed_mult"] = 20.0
+			cfg["unlock_all_techs"] = true
+			cfg["infinite_nukes"] = true
+			cfg["bypass_nuke_reqs"] = true
+			cfg["disable_abm_intercept"] = true
+			cfg["fallout_mode"] = 1
+			cfg["disable_infamy_sanctions"] = true
+			cfg["disable_diplo_cooldowns"] = true
+			cfg["allow_country_switch"] = true
+		"builder":
+			cfg["enabled"] = true
+			cfg["infinite_treasury"] = true
+			cfg["start_economy_mult"] = 10.0
+			cfg["infinite_resources"] = true
+			cfg["disable_famine"] = true
+			cfg["disable_inflation_defaults"] = true
+			cfg["instant_build"] = true
+			cfg["free_army_upkeep"] = true
+			cfg["research_speed_mult"] = 5.0
+			cfg["passive_ai"] = true
+			cfg["disable_infamy_sanctions"] = true
+		"reset":
+			cfg["enabled"] = true
+	return cfg
+
+
+func is_sandbox_enabled() -> bool:
+	if sim != null and sim.call("is_initialized") and sim.has_method("get_sandbox_settings"):
+		var s: Dictionary = sim.call("get_sandbox_settings")
+		return bool(s.get("enabled", false))
+	return bool(sandbox_config.get("enabled", false))
+
+
+func get_live_sandbox_settings() -> Dictionary:
+	if sim != null and sim.call("is_initialized") and sim.has_method("get_sandbox_settings"):
+		return sim.call("get_sandbox_settings")
+	return sandbox_config.duplicate(true)
+
+
+func can_local_player_use_sandbox() -> bool:
+	var s := get_live_sandbox_settings()
+	if not bool(s.get("enabled", false)):
+		return false
+	if not is_multiplayer or is_host:
+		return true
+	return int(s.get("mp_permission", 0)) == 1
 
 
 func _load_profile() -> void:
@@ -318,6 +424,9 @@ func reset_multiplayer_session() -> void:
 	_client_sync_stall_retries = 0
 	_client_desync_streak = 0
 	_resync_cooldown_until_ms = 0
+	_auto_resync_window_start_ms = 0
+	_auto_resync_in_window = 0
+	mp_quiet_desync_mode = false
 	_delta_push_pending = false
 	_last_sync_progress_emit = -1.0
 	mp_players.clear()
@@ -542,11 +651,11 @@ func _host_drain_ch1_outbox(force_all: bool, only_peer_id: int = -1) -> void:
 			continue
 		# Pace strictly by THIS peer's own reliableDataInTransit (never blocked by another syncing player!)
 		var sent := 0
-		var max_per_frame := 9999 if force_all else (6 if q.size() > 16 else 3)
+		var max_per_frame := 9999 if force_all else (16 if q.size() > 24 else (8 if q.size() > 8 else 4))
 		while not q.is_empty() and sent < max_per_frame:
 			if not force_all:
 				var pst: Dictionary = net.call("get_peer_network_stats", pid)
-				if int(pst.get("reliable_in_transit", 0)) >= 20480:
+				if int(pst.get("reliable_in_transit", 0)) >= 65536:
 					break
 			var item: Dictionary = q.pop_front()
 			net.call("send_reliable_state_to_peer", pid, int(item["type"]), item["data"])
@@ -776,9 +885,18 @@ func _process_network_messages() -> void:
 				var ok_acc := bool(parsed_dr.get("accepted", false))
 				var deal_d: Dictionary = parsed_dr.get("deal", {})
 				if is_host and ok_acc and sim != null:
+					# Strict server-side authorization: ONLY the peer owning target_id may accept a territory deal!
+					var target_cid_chk := int(deal_d.get("target_id", 0))
+					var peer_owns_target := false
+					if peer_id == 0:
+						peer_owns_target = (target_cid_chk == player_country_id)
+					elif mp_players.has(peer_id):
+						var pinfo: Dictionary = mp_players[peer_id]
+						peer_owns_target = (int(pinfo.get("country_id", 0)) == target_cid_chk and str(pinfo.get("role", "")) != "spectator")
+					if not peer_owns_target:
+						push_warning("[Pixel-War MP SEC] Rejected unauthorized TERRITORY_DEAL_RESPONSE from peer=%d for target_cid=%d" % [peer_id, target_cid_chk])
+						continue
 					var res2: Dictionary = sim.call("cmd_execute_territory_deal", deal_d, true)
-					if bool(res2.get("ok", false)) and net != null and net.call("is_server_running"):
-						host_broadcast_paced_resync("Обмен территориями")
 					if net != null and net.has_method("broadcast_lobby_packet"):
 						var res_pkt := {"done": true, "ok": bool(res2.get("ok", false)), "message": str(res2.get("message", ""))}
 						net.call("broadcast_lobby_packet", 9, JSON.stringify(res_pkt).to_utf8_buffer())
@@ -811,6 +929,8 @@ func _process_network_messages() -> void:
 				execute_authoritative_command(parsed, peer_id)
 		elif not is_host and ptype == 2: # RELIABLE_SYNC_SUBPKT (Ch 0)
 			if net_state == NetState.IN_GAME or net_state == NetState.READY_BARRIER:
+				if net_state == NetState.READY_BARRIER:
+					_client_sync_last_prog_ms = Time.get_ticks_msec()
 				if sim.call("apply_reliable_sync_packet", payload):
 					mp_last_host_tick = maxi(mp_last_host_tick, int(sim.call("get_sim_tick")))
 		elif not is_host and ptype == 24: # UNRELIABLE_UNIT_SLICE (Ch 2, seq-filtered in C++)
@@ -1059,6 +1179,7 @@ func _host_build_match_manifest(is_reconnect: bool, snap_tick: int, transfer_id:
 		"match_id": mp_match_id,
 		"world_seed": live_seed,
 		"dynamic_world_mode": dynamic_world_mode,
+		"sandbox_config": get_live_sandbox_settings(),
 		"from_save": mp_from_save,
 		"save_name": mp_save_name,
 		"is_custom_map": mp_is_custom_map,
@@ -1319,6 +1440,10 @@ func _client_handle_match_manifest(mf: Dictionary) -> void:
 	mp_save_name = str(mf.get("save_name", ""))
 	mp_is_custom_map = bool(mf.get("is_custom_map", false))
 	dynamic_world_mode = bool(mf.get("dynamic_world_mode", dynamic_world_mode))
+	if mf.has("sandbox_config") and mf["sandbox_config"] is Dictionary:
+		sandbox_config = (mf["sandbox_config"] as Dictionary).duplicate(true)
+	else:
+		sandbox_config = default_sandbox_config()
 	difficulty = int(mf.get("difficulty", 1))
 	game_speed = int(mf.get("game_speed", 1))
 	mp_in_match = true
@@ -1387,6 +1512,8 @@ func _client_apply_verified_snapshot(snapshot_bytes: PackedByteArray, snap_tick:
 	# Preserve EXACT RNG state & active_random_seed deserialized from snapshot (NEVER reset rng to tick 0!)
 	if sim.has_method("get_random_seed"):
 		mp_random_seed = int(sim.call("get_random_seed"))
+	if sim.has_method("get_sandbox_settings"):
+		sandbox_config = sim.call("get_sandbox_settings")
 	sim.call("set_human_country", player_country_id)
 	sync_co_op_members_to_sim()
 
@@ -1454,6 +1581,7 @@ func _client_handle_sync_beacon(bc: Dictionary) -> void:
 		mp_sync_status = "Синхронно"
 		mp_last_desync_subsystem = ""
 		_client_desync_streak = 0
+		mp_quiet_desync_mode = false
 		mp_sync_beacon_matches += 1
 		return
 
@@ -1477,12 +1605,24 @@ func _client_handle_sync_beacon(bc: Dictionary) -> void:
 	if _client_desync_streak < 2:
 		return
 	_client_desync_streak = 0
+	var now_cb := Time.get_ticks_msec()
+	if _auto_resync_window_start_ms == 0 or (now_cb - _auto_resync_window_start_ms) > 300000:
+		_auto_resync_window_start_ms = now_cb
+		_auto_resync_in_window = 0
+	if _auto_resync_in_window >= 2:
+		# Circuit breaker: NEVER freeze gameplay in an infinite blocking sync loop! Switch to quiet diagnostics + manual button in NetDiagPanel.
+		mp_quiet_desync_mode = true
+		mp_sync_status = "Фоновый контроль (%s)" % bad_sub
+		push_warning("[Pixel-War MP CIRCUIT BREAKER] Quiet diag mode active: tick(host=%d, cli=%d) subsystem=%s" % [host_tick, loc_tick, bad_sub])
+		mp_desync_detected.emit(bad_sub, int(host_hash_s), int(loc_hash_s))
+		return
+	_auto_resync_in_window += 1
 	mp_sync_status = "Рассинхрон (%s)" % bad_sub
 	push_warning("[Pixel-War MP DESYNC] tick(host=%d, cli=%d) subsystem=%s host_hash=%s local_hash=%s" % [
 		host_tick, loc_tick, bad_sub, host_hash_s, loc_hash_s
 	])
 	mp_desync_detected.emit(bad_sub, int(host_hash_s), int(loc_hash_s))
-	request_manual_resync("Рассинхрон: %s" % bad_sub)
+	request_manual_resync("Рассинхрон: %s" % bad_sub, true)
 
 
 func _client_handle_cmd_ack(ca: Dictionary) -> void:
@@ -1530,14 +1670,20 @@ func _dispatch_cmd_feedback(fb: Dictionary) -> void:
 				notification_received.emit("diplomacy" if ok else "info_toast", msg)
 
 
-func request_manual_resync(reason: String = "Ручная синхронизация") -> void:
+func request_manual_resync(reason: String = "Ручная синхронизация", is_auto: bool = false) -> void:
 	if not is_multiplayer or is_host or net == null or not net.call("is_client_connected"):
 		return
 	var now_ms := Time.get_ticks_msec()
-	if now_ms < _resync_cooldown_until_ms:
+	if not is_auto:
+		# Manual sync button resets circuit breaker & bypasses cooldown!
+		_auto_resync_in_window = 0
+		_auto_resync_window_start_ms = now_ms
+		mp_quiet_desync_mode = false
+		_resync_cooldown_until_ms = 0
+	elif now_ms < _resync_cooldown_until_ms:
 		return
-	# Exponential backoff cooldown (5s -> 12s -> 25s) prevents automatic resync storms!
-	var backoff_ms := 5000 if mp_resync_count == 0 else (12000 if mp_resync_count == 1 else 25000)
+	# Exponential backoff cooldown (6s -> 15s -> 35s) prevents automatic resync storms!
+	var backoff_ms := 6000 if mp_resync_count == 0 else (15000 if mp_resync_count == 1 else 35000)
 	_resync_cooldown_until_ms = now_ms + backoff_ms
 	mp_resync_count += 1
 	_client_sync_last_prog_ms = now_ms
@@ -1826,6 +1972,7 @@ func host_broadcast_roster() -> void:
 		"in_match": mp_in_match,
 		"world_seed": mp_random_seed,
 		"dynamic_world_mode": dynamic_world_mode,
+		"sandbox_config": sandbox_config.duplicate(true),
 		"lobby_save_meta": mp_lobby_save_meta,
 		"players": _serialize_players_list(),
 		"country_owners": _serialize_country_owners(),
@@ -1842,6 +1989,8 @@ func _client_apply_roster_state(state: Dictionary) -> void:
 		mp_random_seed = int(state.get("world_seed", mp_random_seed))
 	if state.has("dynamic_world_mode"):
 		dynamic_world_mode = bool(state.get("dynamic_world_mode", dynamic_world_mode))
+	if state.has("sandbox_config") and state["sandbox_config"] is Dictionary:
+		sandbox_config = (state["sandbox_config"] as Dictionary).duplicate(true)
 	if state.has("lobby_save_meta"):
 		var new_sm: Dictionary = state.get("lobby_save_meta", {}) if state.get("lobby_save_meta") is Dictionary else {}
 		var old_key := "%s|%s|%d" % [str(mp_lobby_save_meta.get("slot_name", "")), str(mp_lobby_save_meta.get("game_date", "")), int(mp_lobby_save_meta.get("alive_countries_count", 0))]
@@ -2474,7 +2623,20 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 		"nuke_strike":
 			var tx := float(cmd.get("x", 0.0))
 			var ty := float(cmd.get("y", 0.0))
-			sim.call("cmd_launch_nuke", cid, tx, ty, bool(cmd.get("strategic", true)))
+			var is_strat := bool(cmd.get("strategic", true))
+			var launched := bool(sim.call("cmd_launch_nuke", cid, tx, ty, is_strat))
+			if launched:
+				cmd_fb = {
+					"kind": "diplo",
+					"ok": true,
+					"msg": "Запуск стратегической МБР подтверждён — ракета на траектории!" if is_strat else "Запуск тактического ядерного заряда подтверждён!",
+					"dtype": "nuke_strike",
+					"tid": 0,
+				}
+			else:
+				var nprev: Dictionary = sim.call("get_nuke_launch_preview", cid, tx, ty, is_strat)
+				var nreason := str(nprev.get("reason", "Ядерный пуск невозможен: проверьте технологии, шахты и боеголовки."))
+				cmd_fb = {"kind": "diplo", "ok": false, "msg": nreason, "dtype": "nuke_strike", "tid": 0}
 		"air_mission":
 			var auids_raw: Array = cmd.get("unit_ids", [])
 			var auids := PackedInt64Array()
@@ -2511,10 +2673,10 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 			var d_ext := str(cmd.get("extra", ""))
 			if sim.has_method("cmd_diplomacy_action_ex"):
 				var dr: Dictionary = sim.call("cmd_diplomacy_action_ex", cid, d_tid, d_type, d_ext)
-				if d_type == "declare_war" or not bool(dr.get("ok", false)):
+				if d_type == "declare_war" or not bool(dr.get("ok", false)) or bool(dr.get("pending_consent", false)):
 					cmd_fb = {
 						"kind": "diplo",
-						"ok": bool(dr.get("ok", false)),
+						"ok": bool(dr.get("ok", false)) or bool(dr.get("pending_consent", false)),
 						"msg": str(dr.get("message", "")),
 						"dtype": d_type,
 						"tid": d_tid,
@@ -2527,6 +2689,18 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 			if sim.has_method("cmd_join_ally_war"):
 				var jr: Dictionary = sim.call("cmd_join_ally_war", cid, j_ally, j_enemy)
 				cmd_fb = {"kind": "diplo", "ok": bool(jr.get("ok", false)), "msg": str(jr.get("message", "")), "dtype": "join_ally_war", "tid": j_ally}
+		"kick_alliance_member":
+			if sim.has_method("cmd_kick_alliance_member"):
+				var kr: Dictionary = sim.call("cmd_kick_alliance_member", cid, int(cmd.get("alliance_id", 0)), int(cmd.get("target_cid", 0)))
+				cmd_fb = {"kind": "un", "ok": bool(kr.get("ok", false)), "msg": str(kr.get("message", ""))}
+		"leave_alliance":
+			if sim.has_method("cmd_leave_alliance"):
+				var lr: Dictionary = sim.call("cmd_leave_alliance", cid, int(cmd.get("alliance_id", 0)))
+				cmd_fb = {"kind": "un", "ok": bool(lr.get("ok", false)), "msg": str(lr.get("message", ""))}
+		"respond_diplo_proposal":
+			if sim.has_method("cmd_respond_diplo_proposal"):
+				var prp: Dictionary = sim.call("cmd_respond_diplo_proposal", cid, int(cmd.get("proposal_id", 0)), bool(cmd.get("accept", false)))
+				cmd_fb = {"kind": "diplo", "ok": bool(prp.get("ok", false)), "msg": str(prp.get("message", "")), "dtype": "diplo_proposal", "tid": 0}
 		"send_expeditionary":
 			var ex_ally := int(cmd.get("ally_id", 0))
 			var ex_uids_raw: Array = cmd.get("unit_ids", [])
@@ -2689,16 +2863,87 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 				"msg": ("Отозвано экспедиционных дивизий: %d" % rcnt) if rcnt > 0 else "Экспедиционных соединений не найдено.",
 			}
 		"execute_territory_deal":
-			var dres: Dictionary = sim.call("cmd_execute_territory_deal", cmd.get("deal", {}), bool(cmd.get("force_accept", false)))
+			# NEVER allow clients to pass force_accept=true through generic command channel!
+			var deal_payload: Dictionary = cmd.get("deal", {})
+			deal_payload["proposer_id"] = cid
+			var dres: Dictionary = sim.call("cmd_execute_territory_deal", deal_payload, false)
 			var d_ok := bool(dres.get("ok", false))
 			var d_msg := str(dres.get("message", ""))
-			if d_ok and is_multiplayer and is_host and net != null and net.call("is_server_running"):
-				host_broadcast_paced_resync("Обмен территориями")
 			cmd_fb = {
 				"kind": "territory_deal",
 				"ok": d_ok,
 				"msg": d_msg,
 			}
+		"sandbox_set_config":
+			var actor_is_host := (peer_id == 0)
+			if sim.has_method("cmd_sandbox_set_config"):
+				var sr: Dictionary = sim.call("cmd_sandbox_set_config", actor_is_host, cmd.get("config", {}))
+				if bool(sr.get("ok", false)):
+					sandbox_config = sim.call("get_sandbox_settings")
+				cmd_fb = {"kind": "geo", "ok": bool(sr.get("ok", false)), "msg": "Настройки Песочницы обновлены." if bool(sr.get("ok", false)) else str(sr.get("error", "Ошибка настройки Песочницы."))}
+		"sandbox_spawn_unit":
+			var actor_is_host := (peer_id == 0)
+			if sim.has_method("cmd_sandbox_spawn_unit"):
+				var sr: Dictionary = sim.call("cmd_sandbox_spawn_unit", cid, int(cmd.get("target_cid", cid)), str(cmd.get("unit_type", "infantry")), float(cmd.get("x", 0.0)), float(cmd.get("y", 0.0)), int(cmd.get("count", 1)), actor_is_host)
+				cmd_fb = {"kind": "geo", "ok": bool(sr.get("ok", false)), "msg": str(sr.get("message", "")) if bool(sr.get("ok", false)) else str(sr.get("error", "Спавн не выполнен."))}
+		"sandbox_grant_resources":
+			var actor_is_host := (peer_id == 0)
+			if sim.has_method("cmd_sandbox_grant_resources"):
+				var sr: Dictionary = sim.call("cmd_sandbox_grant_resources", cid, int(cmd.get("target_cid", cid)), str(cmd.get("op", "")), int(cmd.get("amount", 1000)), actor_is_host)
+				cmd_fb = {"kind": "geo", "ok": bool(sr.get("ok", false)), "msg": str(sr.get("message", "")) if bool(sr.get("ok", false)) else str(sr.get("error", "Операция Песочницы отклонена."))}
+		"sandbox_diplomacy":
+			var actor_is_host := (peer_id == 0)
+			if sim.has_method("cmd_sandbox_diplomacy"):
+				var sr: Dictionary = sim.call("cmd_sandbox_diplomacy", cid, int(cmd.get("cid_a", cid)), int(cmd.get("cid_b", 0)), str(cmd.get("op", "")), int(cmd.get("extra_id", 0)), actor_is_host)
+				cmd_fb = {"kind": "geo", "ok": bool(sr.get("ok", false)), "msg": str(sr.get("message", "")) if bool(sr.get("ok", false)) else str(sr.get("error", "Дипломатическая команда Песочницы отклонена."))}
+		"sandbox_paint_region":
+			var actor_is_host := (peer_id == 0)
+			if sim.has_method("cmd_sandbox_paint_region"):
+				var sr: Dictionary = sim.call("cmd_sandbox_paint_region", cid, int(cmd.get("target_cid", cid)), float(cmd.get("x", 0.0)), float(cmd.get("y", 0.0)), float(cmd.get("radius_px", 24.0)), bool(cmd.get("whole_region", true)), actor_is_host)
+				cmd_fb = {"kind": "geo", "ok": bool(sr.get("ok", false)), "msg": str(sr.get("message", "")) if bool(sr.get("ok", false)) else str(sr.get("error", "Перекраска отклонена."))}
+		"sandbox_test_nuke":
+			var actor_is_host := (peer_id == 0)
+			if sim.has_method("cmd_sandbox_test_nuke"):
+				var sr: Dictionary = sim.call("cmd_sandbox_test_nuke", cid, int(cmd.get("attacker_cid", cid)), float(cmd.get("x", 0.0)), float(cmd.get("y", 0.0)), bool(cmd.get("strategic", true)), actor_is_host)
+				cmd_fb = {"kind": "geo", "ok": bool(sr.get("ok", false)), "msg": str(sr.get("message", "")) if bool(sr.get("ok", false)) else str(sr.get("error", "Тестовый пуск отклонён."))}
+		"sandbox_switch_country":
+			var actor_is_host := (peer_id == 0)
+			var sbx: Dictionary = get_live_sandbox_settings()
+			var allowed := bool(sbx.get("enabled", false)) and bool(sbx.get("allow_country_switch", false)) and (actor_is_host or int(sbx.get("mp_permission", 0)) == 1)
+			var new_cid := int(cmd.get("target_cid", 0))
+			if not allowed:
+				cmd_fb = {"kind": "geo", "ok": false, "msg": "Смена страны запрещена настройками Песочницы."}
+			elif new_cid <= 0:
+				cmd_fb = {"kind": "geo", "ok": false, "msg": "Некорректная целевая страна."}
+			else:
+				var cinfo_sw: Dictionary = sim.call("get_country_info", new_cid)
+				if cinfo_sw.is_empty() or not bool(cinfo_sw.get("alive", false)):
+					cmd_fb = {"kind": "geo", "ok": false, "msg": "Целевая страна не существует или уничтожена."}
+				elif not is_multiplayer:
+					player_country_id = new_cid
+					sim.call("set_human_country", new_cid)
+					country_context_changed.emit(new_cid)
+					cmd_fb = {"kind": "geo", "ok": true, "msg": "Переключение на страну: %s" % str(cinfo_sw.get("name", ""))}
+				else:
+					var cname_sw := str(cinfo_sw.get("name", ""))
+					if mp_players.has(peer_id):
+						_release_player_country_slot(peer_id)
+						mp_players[peer_id]["country_id"] = new_cid
+						mp_players[peer_id]["country_name"] = cname_sw
+						mp_players[peer_id]["role"] = "co_ruler" if mp_country_owners.has(new_cid) else "leader"
+						if not mp_country_owners.has(new_cid):
+							mp_country_owners[new_cid] = peer_id
+						var ptok_sw := str(mp_peer_to_token.get(peer_id, ""))
+						if ptok_sw != "" and mp_slots_by_token.has(ptok_sw):
+							mp_slots_by_token[ptok_sw]["country_id"] = new_cid
+							mp_slots_by_token[ptok_sw]["country_name"] = cname_sw
+							mp_slots_by_token[ptok_sw]["role"] = mp_players[peer_id]["role"]
+						if peer_id == 0:
+							player_country_id = new_cid
+							sim.call("set_human_country", new_cid)
+							country_context_changed.emit(new_cid)
+						host_broadcast_roster()
+						cmd_fb = {"kind": "geo", "ok": true, "msg": "Переключение на страну: %s" % cname_sw}
 
 	if peer_id == 0 and not cmd_fb.is_empty():
 		_dispatch_cmd_feedback(cmd_fb)
@@ -2716,7 +2961,8 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 			else:
 				var fb_kind := str(cmd_fb.get("kind", ""))
 				var is_geo_cmd := (fb_kind == "geo" or fb_kind == "transfer" or fb_kind == "un")
-				_host_pump_reliable_sync(false, false, true, is_geo_cmd)
+				var drain_cells_now := (action == "sandbox_paint_region")
+				_host_pump_reliable_sync(false, drain_cells_now, true, is_geo_cmd)
 				net.call("flush_network")
 		if peer_id > 0 and cmd_seq > 0:
 			var ack_c := {"match_id": mp_match_id, "cmd_seq": cmd_seq, "sim_tick": int(sim.call("get_sim_tick"))}
@@ -3166,6 +3412,8 @@ func host_load_save_mid_match(save_path: String) -> Dictionary:
 		game_mode = "custom_map" if mp_is_custom_map else "modern_world"
 	if sim.has_method("is_dynamic_world_mode"):
 		dynamic_world_mode = bool(sim.call("is_dynamic_world_mode"))
+	if sim.has_method("get_sandbox_settings"):
+		sandbox_config = sim.call("get_sandbox_settings")
 	_last_autosave_ym = -1
 
 	# Re-verify every player's country is alive in the loaded save

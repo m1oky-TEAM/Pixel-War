@@ -36,7 +36,7 @@ void fragment() {
 	vec2 step_uv = 1.0 / tex_size;
 
 	vec2 global_px = chunk_origin_px + (local_px - vec2(1.0));
-	vec2 terrain_uv = (global_px + 0.5) / full_map_size;
+	vec2 terrain_uv = vec2(fract((global_px.x + 0.5) / full_map_size.x), clamp((global_px.y + 0.5) / full_map_size.y, 0.0, 1.0));
 
 	vec4 own_c = texture(ownership_tex, uv_c);
 	vec4 reg_c = texture(regions_tex, uv_c);
