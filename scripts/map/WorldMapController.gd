@@ -16,6 +16,7 @@ signal lasso_draft_ready(preview_info: Dictionary, points: PackedVector2Array, a
 signal selection_changed(selected_units: Array)
 signal military_base_clicked(base_id: int)
 signal battle_clicked(attacker_id: int, defender_id: int)
+signal capital_region_picked(region_id: int)
 signal deal_region_toggled(region_id: int, is_give: bool)
 signal deal_polygon_added(poly: PackedVector2Array, is_give: bool)
 signal deal_lasso_completed(poly: PackedVector2Array, preview: Dictionary, mode: String)
@@ -83,6 +84,8 @@ var _sprite_atlas_tex: ImageTexture = null
 var _sprite_uv_min: PackedVector2Array = PackedVector2Array()
 var _sprite_uv_max: PackedVector2Array = PackedVector2Array()
 var _flag_atlas_tex: ImageTexture = null
+var _last_flag_atlas_ver: int = -1
+var _capital_pick_cid: int = 0
 var _deal_give_coords: PackedVector2Array = PackedVector2Array()
 var _deal_take_coords: PackedVector2Array = PackedVector2Array()
 
@@ -439,24 +442,46 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 	_last_u_sel_r = -1
 
 	var countries_once: Array = s.get_all_countries_summary()
+	_rebuild_flag_atlas_and_colors(countries_once)
+	if s.has_method("get_flag_atlas_version"):
+		_last_flag_atlas_ver = int(s.call("get_flag_atlas_version"))
+
+	if city_overlay != null:
+		city_overlay.camera_ref = camera
+		city_overlay.visible = true
+		city_overlay.load_country_labels(countries_once, map_scale)
+		if load_world_cities:
+			city_overlay.load_cities_compact("res://data/world_map/cities.json", w, h, map_scale)
+		else:
+			city_overlay._clear_cities()
+
+	_unit_vis.clear()
+	_units_by_id.clear()
+	_vfx_tracers.clear()
+	_vfx_explosions.clear()
+	_vfx_wrecks.clear()
+
+
+func _rebuild_flag_atlas_and_colors(countries_list: Array) -> void:
+	var s := GameBridge.sim
+	if s == null:
+		return
 	_country_colors.clear()
 	_country_flags.clear()
-
-	# Pack ALL country flags (18x12 with 1px gutter) into ONE single GPU FlagAtlas -> 1 draw call for all flags!
 	var flag_entries: Array = []
-	for cm in countries_once:
+	for cm in countries_list:
 		if not (cm is Dictionary):
 			continue
 		var cid_i := int(cm.get("id", 0))
 		_country_colors[cid_i] = Color.from_string(str(cm.get("color", "#4A90E2")), Color(0.3, 0.55, 0.85))
-		var ftex: Texture2D = FlagGenerator.get_flag_texture(
+		var fim: Image = FlagGenerator.get_flag_image(
 			str(cm.get("flag_layout", "h_tri")), str(cm.get("flag_c1", "#FFFFFF")),
 			str(cm.get("flag_c2", "#0039A6")), str(cm.get("flag_c3", "#D52B1E")),
-			str(cm.get("flag_emblem", "none")), 18, 12, str(cm.get("iso", ""))
+			str(cm.get("flag_emblem", "none")), 18, 12, str(cm.get("iso", "")),
+			bool(cm.get("has_custom_flag", false))
 		)
-		_country_flags[cid_i] = ftex
-		if ftex != null:
-			flag_entries.append([cid_i, ftex])
+		if fim != null:
+			flag_entries.append([cid_i, fim])
 
 	var fcols: int = 16
 	var frows: int = maxi(1, int(ceil(float(maxi(1, flag_entries.size())) / float(fcols))))
@@ -476,22 +501,20 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 	var inv_fh: float = 1.0 / float(fatlas_h)
 	for fi in range(flag_entries.size()):
 		var cid_f: int = int(flag_entries[fi][0])
-		var ftex_f: Texture2D = flag_entries[fi][1]
-		var fim: Image = ftex_f.get_image()
-		if fim != null:
-			if fim.get_format() != Image.FORMAT_RGBA8:
-				fim = fim.duplicate()
-				fim.convert(Image.FORMAT_RGBA8)
-			var fcx: int = fi % fcols
-			var fcy: int = fi / fcols
-			var fpx: int = fcx * fcell_w + 1
-			var fpy: int = fcy * fcell_h + 1
-			var fw_i: int = mini(18, fim.get_width())
-			var fh_i: int = mini(12, fim.get_height())
-			fatlas_img.blit_rect(fim, Rect2i(0, 0, fw_i, fh_i), Vector2i(fpx, fpy))
-			flag_cids[fi] = cid_f
-			flag_uv_min[fi] = Vector2(float(fpx) * inv_fw, float(fpy) * inv_fh)
-			flag_uv_max[fi] = Vector2(float(fpx + fw_i) * inv_fw, float(fpy + fh_i) * inv_fh)
+		var fim: Image = flag_entries[fi][1]
+		if fim.get_format() != Image.FORMAT_RGBA8:
+			fim = fim.duplicate()
+			fim.convert(Image.FORMAT_RGBA8)
+		var fcx: int = fi % fcols
+		var fcy: int = fi / fcols
+		var fpx: int = fcx * fcell_w + 1
+		var fpy: int = fcy * fcell_h + 1
+		var fw_i: int = mini(18, fim.get_width())
+		var fh_i: int = mini(12, fim.get_height())
+		fatlas_img.blit_rect(fim, Rect2i(0, 0, fw_i, fh_i), Vector2i(fpx, fpy))
+		flag_cids[fi] = cid_f
+		flag_uv_min[fi] = Vector2(float(fpx) * inv_fw, float(fpy) * inv_fh)
+		flag_uv_max[fi] = Vector2(float(fpx + fw_i) * inv_fw, float(fpy + fh_i) * inv_fh)
 	_flag_atlas_tex = ImageTexture.create_from_image(fatlas_img)
 
 	if _battle_font == null:
@@ -504,20 +527,10 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 			_battle_font
 		)
 
-	if city_overlay != null:
-		city_overlay.camera_ref = camera
-		city_overlay.visible = true
-		city_overlay.load_country_labels(countries_once, map_scale)
-		if load_world_cities:
-			city_overlay.load_cities_compact("res://data/world_map/cities.json", w, h, map_scale)
-		else:
-			city_overlay._clear_cities()
 
-	_unit_vis.clear()
-	_units_by_id.clear()
-	_vfx_tracers.clear()
-	_vfx_explosions.clear()
-	_vfx_wrecks.clear()
+func start_capital_pick_mode(cid: int) -> void:
+	_capital_pick_cid = cid
+	set_tool_mode("pick_capital")
 	_spawn_badges_cache.clear()
 	_tactical_force_redraw = true
 	_refresh_live_caches()
@@ -908,6 +921,16 @@ func _process(delta: float) -> void:
 					_chunk_own_imgs[cidx].set_data(rect.size.x + 2, rect.size.y + 2, false, Image.FORMAT_RGBA8, own_bytes)
 					_chunk_own_texs[cidx].update(_chunk_own_imgs[cidx])
 				_tex_upload_cooldown = 0.08
+
+	# Rebuild GPU flag atlas & country labels automatically whenever any passport/formable changes a flag!
+	if GameBridge.sim != null and GameBridge.sim.is_initialized() and GameBridge.sim.has_method("get_flag_atlas_version"):
+		var cur_fv := int(GameBridge.sim.call("get_flag_atlas_version"))
+		if cur_fv != _last_flag_atlas_ver and _last_flag_atlas_ver >= 0:
+			_last_flag_atlas_ver = cur_fv
+			var fresh_c: Array = GameBridge.sim.call("get_all_countries_summary")
+			_rebuild_flag_atlas_and_colors(fresh_c)
+			if city_overlay != null:
+				city_overlay.load_country_labels(fresh_c, map_scale)
 
 	# Step fading local move-confirmation ripples
 	if not _local_move_ripples.is_empty():
@@ -1387,6 +1410,20 @@ func _handle_left_click(pressed: bool, vp_pos: Vector2 = Vector2(-1.0, -1.0)) ->
 			AudioSynth.play_diplo_reject()
 		return
 
+	if tool_mode == "pick_capital" and pressed:
+		var cid_c: int = GameBridge.sim.call("get_country_at_cell", int(cell.x), int(cell.y))
+		var rid_c: int = GameBridge.sim.call("get_region_at_cell", int(cell.x), int(cell.y))
+		var want_cid := _capital_pick_cid if _capital_pick_cid > 0 else GameBridge.player_country_id
+		if cid_c == want_cid and rid_c > 0:
+			selected_region = rid_c
+			capital_region_picked.emit(rid_c)
+			AudioSynth.play_confirm()
+			set_tool_mode("select")
+		else:
+			GameBridge.notification_received.emit("info_toast", "Выберите город, принадлежащий вашей стране.")
+			AudioSynth.play_diplo_reject()
+		return
+
 	if (tool_mode == "nuke_tac" or tool_mode == "nuke_strat") and pressed:
 		var is_strat := (tool_mode == "nuke_strat")
 		var prev_n: Dictionary = GameBridge.sim.call("get_nuke_launch_preview", GameBridge.player_country_id, cell.x, cell.y, is_strat)
@@ -1514,6 +1551,10 @@ func _handle_left_click(pressed: bool, vp_pos: Vector2 = Vector2(-1.0, -1.0)) ->
 		var pkind := str(pick.get("kind", ""))
 		if pkind == "base":
 			military_base_clicked.emit(int(pick["id"]))
+			AudioSynth.play_click()
+			return
+		elif pkind == "battle":
+			battle_clicked.emit(int(pick.get("attacker_id", 0)), int(pick.get("defender_id", 0)))
 			AudioSynth.play_click()
 			return
 		elif pkind == "airbase" or pkind == "stack":

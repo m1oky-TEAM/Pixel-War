@@ -1,0 +1,330 @@
+{
+  "version": 1,
+  "description": "Dynamic government names/flags/colors, procedural adjectives, historical unions, and 10 formable nations.",
+  "adjectives_ru": {
+    "RUS": "Российская",
+    "USA": "Американская",
+    "CHN": "Китайская",
+    "DEU": "Германская",
+    "FRA": "Французская",
+    "GBR": "Британская",
+    "POL": "Польская",
+    "UKR": "Украинская",
+    "BLR": "Белорусская",
+    "TUR": "Турецкая",
+    "IND": "Индийская",
+    "JPN": "Японская",
+    "KOR": "Корейская",
+    "PRK": "Северокорейская",
+    "IRN": "Иранская",
+    "ITA": "Итальянская",
+    "ESP": "Испанская",
+    "BRA": "Бразильская",
+    "AUT": "Австрийская",
+    "SWE": "Шведская",
+    "NOR": "Норвежская",
+    "FIN": "Финская",
+    "DNK": "Датская",
+    "SRB": "Сербская",
+    "HRV": "Хорватская",
+    "HUN": "Венгерская",
+    "CZE": "Чешская",
+    "SVK": "Словацкая",
+    "ROU": "Румынская",
+    "BGR": "Болгарская",
+    "GRC": "Греческая",
+    "EGY": "Египетская",
+    "SAU": "Саудовская",
+    "ISR": "Израильская",
+    "PAK": "Пакистанская",
+    "VNM": "Вьетнамская",
+    "KAZ": "Казахстанская",
+    "UZB": "Узбекская",
+    "CAN": "Канадская",
+    "AUS": "Австралийская",
+    "MEX": "Мексиканская",
+    "ARG": "Аргентинская",
+    "PRT": "Португальская",
+    "LTU": "Литовская",
+    "LVA": "Латвийская",
+    "EST": "Эстонская",
+    "SYR": "Сирийская",
+    "IRQ": "Иракская",
+    "GEO": "Грузинская",
+    "ARM": "Армянская",
+    "AZE": "Азербайджанская"
+  },
+  "union_pairs_ru": {
+    "DEU+AUT": "Германо-Австрийское государство",
+    "AUT+DEU": "Германо-Австрийское государство",
+    "RUS+BLR": "Союзное государство",
+    "BLR+RUS": "Союзное государство",
+    "KOR+PRK": "Объединённая Корея",
+    "PRK+KOR": "Объединённая Корея",
+    "POL+LTU": "Речь Посполитая",
+    "LTU+POL": "Речь Посполитая",
+    "CZE+SVK": "Чехословакия",
+    "SVK+CZE": "Чехословакия",
+    "SRB+MNE": "Сербия и Черногория",
+    "MNE+SRB": "Сербия и Черногория",
+    "AUT+HUN": "Австро-Венгрия",
+    "HUN+AUT": "Австро-Венгрия",
+    "SWE+NOR": "Шведско-Норвежская уния",
+    "NOR+SWE": "Шведско-Норвежская уния",
+    "ESP+PRT": "Иберийский Союз",
+    "PRT+ESP": "Иберийский Союз",
+    "EGY+SYR": "Объединённая Арабская Республика",
+    "SYR+EGY": "Объединённая Арабская Республика",
+    "SYR+IRQ": "Арабская Федерация Леванта",
+    "IRQ+SYR": "Арабская Федерация Леванта",
+    "ROU+MDA": "Великая Румыния",
+    "MDA+ROU": "Великая Румыния",
+    "USA+CAN": "Североамериканский Союз",
+    "CAN+USA": "Североамериканский Союз",
+    "FRA+BEL": "Франко-Бельгийская Уния",
+    "BEL+FRA": "Франко-Бельгийская Уния"
+  },
+  "government_cosmetics": {
+    "RUS": {
+      "democracy":     {"name": "Российская Республика", "color": "#2E8B57", "flag_layout": "h_tri", "flag_c1": "#FFFFFF", "flag_c2": "#0039A6", "flag_c3": "#D52B1E", "flag_emblem": "none"},
+      "authoritarian": {"name": "Россия", "color": "#2E8B57", "flag_layout": "h_tri", "flag_c1": "#FFFFFF", "flag_c2": "#0039A6", "flag_c3": "#D52B1E", "flag_emblem": "none"},
+      "communism":     {"name": "СССР", "color": "#B91C1C", "flag_layout": "china", "flag_c1": "#CC0000", "flag_c2": "#FFD700", "flag_c3": "#CC0000", "flag_emblem": "star"},
+      "monarchy":      {"name": "Российская Империя", "color": "#1E6B45", "flag_layout": "h_tri", "flag_c1": "#111111", "flag_c2": "#F4C430", "flag_c3": "#FFFFFF", "flag_emblem": "eagle"},
+      "technocracy":   {"name": "Евразийский Техносоюз", "color": "#1D7874", "flag_layout": "h_tri", "flag_c1": "#0F172A", "flag_c2": "#0EA5E9", "flag_c3": "#E2E8F0", "flag_emblem": "atom"},
+      "theocracy":     {"name": "Святая Русь", "color": "#854D0E", "flag_layout": "h_tri", "flag_c1": "#FFFFFF", "flag_c2": "#D4AF37", "flag_c3": "#1E3A8A", "flag_emblem": "crown"}
+    },
+    "DEU": {
+      "democracy":     {"name": "Германия", "color": "#64748B", "flag_layout": "h_tri", "flag_c1": "#000000", "flag_c2": "#DD0000", "flag_c3": "#FFCE00", "flag_emblem": "none"},
+      "communism":     {"name": "ГДР", "color": "#991B1B", "flag_layout": "h_tri", "flag_c1": "#000000", "flag_c2": "#DD0000", "flag_c3": "#FFCE00", "flag_emblem": "gear"},
+      "monarchy":      {"name": "Германская Империя", "color": "#475569", "flag_layout": "h_tri", "flag_c1": "#111111", "flag_c2": "#FFFFFF", "flag_c3": "#CC0000", "flag_emblem": "eagle"},
+      "authoritarian": {"name": "Германский Рейх", "color": "#334155", "flag_layout": "h_tri", "flag_c1": "#111111", "flag_c2": "#FFFFFF", "flag_c3": "#B91C1C", "flag_emblem": "eagle"},
+      "technocracy":   {"name": "Центральноевропейский Консорциум", "color": "#3B6B8C", "flag_layout": "h_tri", "flag_c1": "#1E293B", "flag_c2": "#38BDF8", "flag_c3": "#E2E8F0", "flag_emblem": "gear"}
+    },
+    "FRA": {
+      "democracy":     {"name": "Франция", "color": "#3B82F6", "flag_layout": "v_tri", "flag_c1": "#002395", "flag_c2": "#FFFFFF", "flag_c3": "#ED2939", "flag_emblem": "none"},
+      "monarchy":      {"name": "Французская Империя", "color": "#1D4ED8", "flag_layout": "v_tri", "flag_c1": "#002395", "flag_c2": "#FFFFFF", "flag_c3": "#ED2939", "flag_emblem": "crown"},
+      "communism":     {"name": "Французская Коммуна", "color": "#DC2626", "flag_layout": "v_tri", "flag_c1": "#B91C1C", "flag_c2": "#FACC15", "flag_c3": "#B91C1C", "flag_emblem": "star"}
+    },
+    "USA": {
+      "democracy":     {"name": "США", "color": "#2E6FD9", "flag_layout": "usa", "flag_c1": "#B22234", "flag_c2": "#FFFFFF", "flag_c3": "#3C3B6E", "flag_emblem": "none"},
+      "authoritarian": {"name": "Американский Союз", "color": "#1E40AF", "flag_layout": "usa", "flag_c1": "#991B1B", "flag_c2": "#E2E8F0", "flag_c3": "#1E293B", "flag_emblem": "eagle"},
+      "communism":     {"name": "Социалистические Штаты Америки", "color": "#B91C1C", "flag_layout": "canton", "flag_c1": "#CC0000", "flag_c2": "#FFD700", "flag_c3": "#7F1D1D", "flag_emblem": "star"},
+      "monarchy":      {"name": "Американская Империя", "color": "#1D4ED8", "flag_layout": "usa", "flag_c1": "#1E3A8A", "flag_c2": "#F8FAFC", "flag_c3": "#D4AF37", "flag_emblem": "crown"},
+      "technocracy":   {"name": "Технократия Северной Америки", "color": "#0284C7", "flag_layout": "canton", "flag_c1": "#0F172A", "flag_c2": "#38BDF8", "flag_c3": "#1E3A8A", "flag_emblem": "atom"}
+    },
+    "CHN": {
+      "communism":     {"name": "Китай", "color": "#D9383A", "flag_layout": "china", "flag_c1": "#DE2910", "flag_c2": "#FFDE00", "flag_c3": "#DE2910", "flag_emblem": "none"},
+      "democracy":     {"name": "Китайская Республика", "color": "#2563EB", "flag_layout": "canton", "flag_c1": "#CC0000", "flag_c2": "#CC0000", "flag_c3": "#000095", "flag_emblem": "sun"},
+      "monarchy":      {"name": "Китайская Империя", "color": "#CA8A04", "flag_layout": "bicolor", "flag_c1": "#FACC15", "flag_c2": "#1D4ED8", "flag_c3": "#DC2626", "flag_emblem": "crown"}
+    },
+    "GBR": {
+      "monarchy":      {"name": "Великобритания", "color": "#C94A5A", "flag_layout": "union_jack", "flag_c1": "#012169", "flag_c2": "#FFFFFF", "flag_c3": "#C8102E", "flag_emblem": "none"},
+      "democracy":     {"name": "Британская Республика", "color": "#B45309", "flag_layout": "h_tri", "flag_c1": "#C8102E", "flag_c2": "#FFFFFF", "flag_c3": "#006633", "flag_emblem": "none"},
+      "communism":     {"name": "Британский Союз", "color": "#B91C1C", "flag_layout": "union_jack", "flag_c1": "#991B1B", "flag_c2": "#FFD700", "flag_c3": "#7F1D1D", "flag_emblem": "gear"}
+    },
+    "TUR": {
+      "democracy":     {"name": "Турецкая Республика", "color": "#E11D48", "flag_layout": "sun", "flag_c1": "#E30A17", "flag_c2": "#FFFFFF", "flag_c3": "#E30A17", "flag_emblem": "crescent"},
+      "monarchy":      {"name": "Османская Империя", "color": "#9F1239", "flag_layout": "bicolor", "flag_c1": "#991B1B", "flag_c2": "#15803D", "flag_c3": "#FFD700", "flag_emblem": "crescent"},
+      "theocracy":     {"name": "Анатолийский Халифат", "color": "#166534", "flag_layout": "h_tri", "flag_c1": "#14532D", "flag_c2": "#FFFFFF", "flag_c3": "#111111", "flag_emblem": "crescent"}
+    },
+    "POL": {
+      "democracy":     {"name": "Польша", "color": "#EC4899", "flag_layout": "bicolor", "flag_c1": "#FFFFFF", "flag_c2": "#DC143C", "flag_c3": "#FFFFFF", "flag_emblem": "none"},
+      "monarchy":      {"name": "Королевство Польское", "color": "#BE185D", "flag_layout": "bicolor", "flag_c1": "#FFFFFF", "flag_c2": "#B91C1C", "flag_c3": "#FACC15", "flag_emblem": "crown"},
+      "communism":     {"name": "Польская Народная Республика", "color": "#DC2626", "flag_layout": "bicolor", "flag_c1": "#FFFFFF", "flag_c2": "#CC0000", "flag_c3": "#FFD700", "flag_emblem": "star"}
+    },
+    "JPN": {
+      "technocracy":   {"name": "Япония", "color": "#F43F5E", "flag_layout": "sun", "flag_c1": "#FFFFFF", "flag_c2": "#BC002D", "flag_c3": "#FFFFFF", "flag_emblem": "none"},
+      "monarchy":      {"name": "Японская Империя", "color": "#BE123C", "flag_layout": "saltire", "flag_c1": "#FFFFFF", "flag_c2": "#BC002D", "flag_c3": "#BC002D", "flag_emblem": "crown"},
+      "communism":     {"name": "Народная Республика Япония", "color": "#B91C1C", "flag_layout": "sun", "flag_c1": "#B91C1C", "flag_c2": "#FACC15", "flag_c3": "#FFFFFF", "flag_emblem": "star"}
+    },
+    "ITA": {
+      "democracy":     {"name": "Италия", "color": "#4ADE80", "flag_layout": "v_tri", "flag_c1": "#009246", "flag_c2": "#FFFFFF", "flag_c3": "#CE2B37", "flag_emblem": "none"},
+      "monarchy":      {"name": "Королевство Италия", "color": "#16A34A", "flag_layout": "v_tri", "flag_c1": "#009246", "flag_c2": "#FFFFFF", "flag_c3": "#CE2B37", "flag_emblem": "crown"},
+      "authoritarian": {"name": "Новая Римская Империя", "color": "#991B1B", "flag_layout": "bicolor", "flag_c1": "#991B1B", "flag_c2": "#D4AF37", "flag_c3": "#991B1B", "flag_emblem": "eagle"}
+    },
+    "ESP": {
+      "monarchy":      {"name": "Испания", "color": "#F59E0B", "flag_layout": "h_tri", "flag_c1": "#AA151B", "flag_c2": "#F1BF00", "flag_c3": "#AA151B", "flag_emblem": "none"},
+      "democracy":     {"name": "Испанская Республика", "color": "#D97706", "flag_layout": "h_tri", "flag_c1": "#AA151B", "flag_c2": "#F1BF00", "flag_c3": "#6B21A8", "flag_emblem": "none"},
+      "communism":     {"name": "Испанская Народная Республика", "color": "#B91C1C", "flag_layout": "h_tri", "flag_c1": "#CC0000", "flag_c2": "#FACC15", "flag_c3": "#7E22CE", "flag_emblem": "star"}
+    },
+    "IRN": {
+      "theocracy":     {"name": "Исламская Республика Иран", "color": "#15803D", "flag_layout": "h_tri", "flag_c1": "#239F40", "flag_c2": "#FFFFFF", "flag_c3": "#DA0000", "flag_emblem": "crescent"},
+      "monarchy":      {"name": "Персидская Империя", "color": "#0F766E", "flag_layout": "h_tri", "flag_c1": "#239F40", "flag_c2": "#FFFFFF", "flag_c3": "#DA0000", "flag_emblem": "crown"},
+      "democracy":     {"name": "Республика Иран", "color": "#16A34A", "flag_layout": "h_tri", "flag_c1": "#239F40", "flag_c2": "#FFFFFF", "flag_c3": "#DA0000", "flag_emblem": "none"}
+    },
+    "PRK": {
+      "communism":     {"name": "КНДР", "color": "#991B1B", "flag_layout": "h_tri", "flag_c1": "#024FA2", "flag_c2": "#ED1C27", "flag_c3": "#024FA2", "flag_emblem": "star"},
+      "democracy":     {"name": "Республика Северная Корея", "color": "#3B82F6", "flag_layout": "bicolor", "flag_c1": "#FFFFFF", "flag_c2": "#024FA2", "flag_c3": "#ED1C27", "flag_emblem": "none"},
+      "monarchy":      {"name": "Королевство Чосон", "color": "#B45309", "flag_layout": "sun", "flag_c1": "#FFFFFF", "flag_c2": "#B91C1C", "flag_c3": "#1D4ED8", "flag_emblem": "crown"}
+    },
+    "KOR": {
+      "technocracy":   {"name": "Южная Корея", "color": "#60A5FA", "flag_layout": "sun", "flag_c1": "#FFFFFF", "flag_c2": "#CD2E3A", "flag_c3": "#0047A0", "flag_emblem": "none"},
+      "monarchy":      {"name": "Корейская Империя", "color": "#2563EB", "flag_layout": "sun", "flag_c1": "#FFFFFF", "flag_c2": "#0047A0", "flag_c3": "#D4AF37", "flag_emblem": "crown"},
+      "communism":     {"name": "Народная Республика Корея", "color": "#DC2626", "flag_layout": "h_tri", "flag_c1": "#0047A0", "flag_c2": "#CD2E3A", "flag_c3": "#0047A0", "flag_emblem": "star"}
+    },
+    "UKR": {
+      "democracy":     {"name": "Украина", "color": "#EAB308", "flag_layout": "bicolor", "flag_c1": "#0057B7", "flag_c2": "#FFD700", "flag_c3": "#0057B7", "flag_emblem": "none"},
+      "communism":     {"name": "Украинская ССР", "color": "#DC2626", "flag_layout": "bicolor", "flag_c1": "#CC0000", "flag_c2": "#0057B7", "flag_c3": "#FFD700", "flag_emblem": "star"},
+      "monarchy":      {"name": "Киевская Русь", "color": "#CA8A04", "flag_layout": "bicolor", "flag_c1": "#0057B7", "flag_c2": "#FFD700", "flag_c3": "#FFFFFF", "flag_emblem": "crown"}
+    },
+    "BLR": {
+      "authoritarian": {"name": "Беларусь", "color": "#38A169", "flag_layout": "bicolor", "flag_c1": "#C8313E", "flag_c2": "#4AA657", "flag_c3": "#FFFFFF", "flag_emblem": "none"},
+      "communism":     {"name": "Белорусская ССР", "color": "#B91C1C", "flag_layout": "bicolor", "flag_c1": "#CC0000", "flag_c2": "#228B22", "flag_c3": "#FFD700", "flag_emblem": "star"},
+      "monarchy":      {"name": "Великое Княжество Литовское", "color": "#991B1B", "flag_layout": "h_tri", "flag_c1": "#FFFFFF", "flag_c2": "#C8313E", "flag_c3": "#FFFFFF", "flag_emblem": "sword"}
+    },
+    "GRC": {
+      "democracy":     {"name": "Греция", "color": "#38BDF8", "flag_layout": "greece", "flag_c1": "#0D5EAF", "flag_c2": "#FFFFFF", "flag_c3": "#0D5EAF", "flag_emblem": "none"},
+      "monarchy":      {"name": "Византийская Империя", "color": "#7E22CE", "flag_layout": "bicolor", "flag_c1": "#6B21A8", "flag_c2": "#D4AF37", "flag_c3": "#6B21A8", "flag_emblem": "eagle"}
+    },
+    "BRA": {
+      "democracy":     {"name": "Бразилия", "color": "#22C55E", "flag_layout": "sun", "flag_c1": "#009C3B", "flag_c2": "#FFDF00", "flag_c3": "#002776", "flag_emblem": "none"},
+      "monarchy":      {"name": "Бразильская Империя", "color": "#15803D", "flag_layout": "sun", "flag_c1": "#006400", "flag_c2": "#FFDF00", "flag_c3": "#002776", "flag_emblem": "crown"}
+    },
+    "IND": {
+      "democracy":     {"name": "Индия", "color": "#F97316", "flag_layout": "h_tri", "flag_c1": "#FF9933", "flag_c2": "#FFFFFF", "flag_c3": "#138808", "flag_emblem": "none"},
+      "monarchy":      {"name": "Индийская Империя", "color": "#EA580C", "flag_layout": "h_tri", "flag_c1": "#FF9933", "flag_c2": "#FFFFFF", "flag_c3": "#138808", "flag_emblem": "crown"}
+    }
+  },
+  "formables": [
+    {
+      "id": "russian_empire",
+      "name": "Российская Империя",
+      "desc": "Воссоздание Российской Империи с интеграцией восточнославянских и евразийских земель в национальные ядра.",
+      "color": "#1E6B45",
+      "flag_layout": "h_tri",
+      "flag_c1": "#111111",
+      "flag_c2": "#F4C430",
+      "flag_c3": "#FFFFFF",
+      "flag_emblem": "eagle",
+      "eligible_isos": ["RUS", "BLR", "UKR"],
+      "required_core_isos": ["RUS", "BLR", "UKR"],
+      "min_core_ratio": 0.65
+    },
+    {
+      "id": "ussr_eurasian",
+      "name": "СССР (Евразийский Союз)",
+      "desc": "Объединение республик Евразии в единый союзный центр промышленности и обороны с полной интеграцией территорий.",
+      "color": "#B91C1C",
+      "flag_layout": "china",
+      "flag_c1": "#CC0000",
+      "flag_c2": "#FFD700",
+      "flag_c3": "#CC0000",
+      "flag_emblem": "star",
+      "eligible_isos": ["RUS", "BLR", "UKR", "KAZ", "UZB"],
+      "required_core_isos": ["RUS", "BLR", "KAZ", "UKR"],
+      "min_core_ratio": 0.60
+    },
+    {
+      "id": "polish_lithuanian",
+      "name": "Речь Посполитая",
+      "desc": "Возрождение союза Польши, Литвы и Беларуси — единое ядро от Балтики до Восточной Европы.",
+      "color": "#BE185D",
+      "flag_layout": "h_tri",
+      "flag_c1": "#DC143C",
+      "flag_c2": "#FFFFFF",
+      "flag_c3": "#DC143C",
+      "flag_emblem": "crown",
+      "eligible_isos": ["POL", "LTU", "BLR"],
+      "required_core_isos": ["POL", "LTU", "BLR"],
+      "min_core_ratio": 0.65
+    },
+    {
+      "id": "austria_hungary",
+      "name": "Австро-Венгрия",
+      "desc": "Дунайская империя, объединяющая Австрию, Венгрию, Чехию и Словакию под единой короной.",
+      "color": "#D97706",
+      "flag_layout": "bicolor",
+      "flag_c1": "#111111",
+      "flag_c2": "#F4C430",
+      "flag_c3": "#CC0000",
+      "flag_emblem": "crown",
+      "eligible_isos": ["AUT", "HUN", "CZE", "SVK", "HRV"],
+      "required_core_isos": ["AUT", "HUN", "CZE"],
+      "min_core_ratio": 0.65
+    },
+    {
+      "id": "scandinavia",
+      "name": "Скандинавия",
+      "desc": "Северная уния Швеции, Норвегии и Дании (с Финляндией) с общим флотом и национальными ядрами.",
+      "color": "#1D4ED8",
+      "flag_layout": "nordic",
+      "flag_c1": "#FACC15",
+      "flag_c2": "#CC0000",
+      "flag_c3": "#CC0000",
+      "flag_emblem": "crown",
+      "eligible_isos": ["SWE", "NOR", "DNK", "FIN"],
+      "required_core_isos": ["SWE", "NOR", "DNK"],
+      "min_core_ratio": 0.65
+    },
+    {
+      "id": "yugoslavia",
+      "name": "Югославия",
+      "desc": "Федерация южнославянских республик Балкан с интеграцией Белграда, Загреба и Сараево.",
+      "color": "#2563EB",
+      "flag_layout": "h_tri",
+      "flag_c1": "#003893",
+      "flag_c2": "#FFFFFF",
+      "flag_c3": "#DE0000",
+      "flag_emblem": "star",
+      "eligible_isos": ["SRB", "HRV", "BIH", "SVN", "MNE", "MKD"],
+      "required_core_isos": ["SRB", "HRV", "BIH"],
+      "min_core_ratio": 0.65
+    },
+    {
+      "id": "greater_korea",
+      "name": "Великая Корея",
+      "desc": "Полное воссоединение Корейского полуострова (Сеул и Пхеньян) со снятием оккупационных штрафов.",
+      "color": "#2563EB",
+      "flag_layout": "sun",
+      "flag_c1": "#FFFFFF",
+      "flag_c2": "#0047A0",
+      "flag_c3": "#CD2E3A",
+      "flag_emblem": "none",
+      "eligible_isos": ["KOR", "PRK"],
+      "required_core_isos": ["KOR", "PRK"],
+      "min_core_ratio": 0.70
+    },
+    {
+      "id": "arab_federation",
+      "name": "Арабская Федерация",
+      "desc": "Панарабский союз от Нила до Персидского залива (Египет, Саудовская Аравия, Ирак и Сирия).",
+      "color": "#15803D",
+      "flag_layout": "h_tri",
+      "flag_c1": "#CE1126",
+      "flag_c2": "#FFFFFF",
+      "flag_c3": "#000000",
+      "flag_emblem": "star",
+      "eligible_isos": ["EGY", "SAU", "IRQ", "SYR", "JOR", "ARE"],
+      "required_core_isos": ["EGY", "SAU", "IRQ"],
+      "min_core_ratio": 0.60
+    },
+    {
+      "id": "greater_germany",
+      "name": "Великая Германия",
+      "desc": "Объединение Германии и Австрии в единый центральноевропейский промышленный центр.",
+      "color": "#475569",
+      "flag_layout": "h_tri",
+      "flag_c1": "#111111",
+      "flag_c2": "#FFFFFF",
+      "flag_c3": "#CC0000",
+      "flag_emblem": "eagle",
+      "eligible_isos": ["DEU", "AUT"],
+      "required_core_isos": ["DEU", "AUT"],
+      "min_core_ratio": 0.70
+    },
+    {
+      "id": "iberian_federation",
+      "name": "Иберийская Федерация",
+      "desc": "Союз Испании и Португалии, контролирующий западные ворота Средиземноморья.",
+      "color": "#D97706",
+      "flag_layout": "v_bicolor",
+      "flag_c1": "#AA151B",
+      "flag_c2": "#006600",
+      "flag_c3": "#F1BF00",
+      "flag_emblem": "crown",
+      "eligible_isos": ["ESP", "PRT"],
+      "required_core_isos": ["ESP", "PRT"],
+      "min_core_ratio": 0.70
+    }
+  ]
+}

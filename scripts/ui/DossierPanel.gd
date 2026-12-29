@@ -264,5 +264,4 @@ func _fit_to_viewport() -> void:
 	tilt_card.size = Vector2(w, h)
 	tilt_card.position = Vector2(roundf((vp.x - w) * 0.5), roundf((vp.y - h) * 0.5))
 	if seal_holder != null:
-		seal_holder.position = Vector2(w - 104.0, 52.0)
-		tilt_card.update_parallax_base_positions()
+		tilt_card.set_parallax_base_position(seal_holder, Vector2(w - 104.0, 52.0))

@@ -422,8 +422,8 @@ void PixelWarSim::init_geo_economy_for_world(bool is_migration) {
         e.domestic_credit_pool_cents = std::max<int64_t>(
             15000LL, double_to_cents(gdp * 1.85 * (0.65 + c.stability / 200.0)));
         e.storage_cap = std::max<int64_t>(
-            QTY_SCALE * 15000LL,
-            static_cast<int64_t>(std::llround((15000.0 + gdp * 12.0) * static_cast<double>(QTY_SCALE))));
+            QTY_SCALE * 25000LL,
+            static_cast<int64_t>(std::llround((20000.0 + gdp * 14.0 + (static_cast<double>(c.total_population) / 1000000.0) * 45.0) * static_cast<double>(QTY_SCALE))));
 
         // Financial hub status, trust, credit rating & clearing network
         e.is_financial_hub = is_iso_in(iso, {"USA", "GBR", "DEU", "FRA", "CHE", "CHN", "JPN", "SGP", "ARE", "RUS", "NLD", "LUX", "BEL"});
@@ -486,7 +486,7 @@ void PixelWarSim::init_geo_economy_for_world(bool is_migration) {
         // Composite extraction richness (COAL_CARBON, FUEL, FOOD, RARE_EARTH_MIX)
         e.deposit_richness[static_cast<size_t>(CommodityId::COAL_CARBON)] = std::clamp(180 + static_cast<int32_t>(seed_h % 280u), 120, 650);
         e.deposit_richness[static_cast<size_t>(CommodityId::FUEL)]        = std::clamp(160 + static_cast<int32_t>((seed_h >> 3) % 300u), 80, 650);
-        e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)]        = std::clamp(260 + static_cast<int32_t>((seed_h >> 5) % 320u), 160, 750);
+        e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)]        = std::clamp(560 + static_cast<int32_t>((seed_h >> 5) % 200u), 520, 760);
         e.deposit_richness[static_cast<size_t>(CommodityId::RARE_EARTH_MIX)] = ((seed_h % 10u) < 4u) ? (120 + static_cast<int32_t>(seed_h % 200u)) : 35;
 
         // Real-world geographic geology overrides
@@ -497,7 +497,7 @@ void PixelWarSim::init_geo_economy_for_world(bool is_migration) {
             boost(CommodityId::TITANIUM, 900); boost(CommodityId::IRON, 900);
             boost(CommodityId::URANIUM, 850); boost(CommodityId::ALUMINUM, 860);
             boost(CommodityId::COPPER, 780); boost(CommodityId::TUNGSTEN, 760);
-            boost(CommodityId::FOOD, 840); boost(CommodityId::RARE_EARTH_MIX, 620);
+            boost(CommodityId::FOOD, 910); boost(CommodityId::RARE_EARTH_MIX, 620);
             boost(CommodityId::Cr, 700); boost(CommodityId::Ag, 780); boost(CommodityId::Si, 720);
         } else if (iso == "CHN") {
             boost(CommodityId::RARE_EARTH_MIX, 980); boost(CommodityId::TUNGSTEN, 960);
@@ -505,50 +505,76 @@ void PixelWarSim::init_geo_economy_for_world(bool is_migration) {
             boost(CommodityId::SILICON, 960); boost(CommodityId::IRON, 860);
             boost(CommodityId::LITHIUM, 820); boost(CommodityId::GOLD, 840);
             boost(CommodityId::Nd, 960); boost(CommodityId::Dy, 960); boost(CommodityId::Ga, 940); boost(CommodityId::Ge, 920);
-            boost(CommodityId::FOOD, 820); boost(CommodityId::COPPER, 740);
+            e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)] = 760; boost(CommodityId::COPPER, 740);
         } else if (iso == "USA") {
             boost(CommodityId::FUEL, 920); boost(CommodityId::COAL_CARBON, 840);
             boost(CommodityId::SILICON, 880); boost(CommodityId::GOLD, 820);
             boost(CommodityId::COPPER, 800); boost(CommodityId::ALUMINUM, 760);
             boost(CommodityId::IRON, 780); boost(CommodityId::LITHIUM, 680);
-            boost(CommodityId::RARE_EARTH_MIX, 580); boost(CommodityId::FOOD, 920);
+            boost(CommodityId::RARE_EARTH_MIX, 580); boost(CommodityId::FOOD, 940);
             boost(CommodityId::URANIUM, 640); boost(CommodityId::TITANIUM, 620);
         } else if (is_iso_in(iso, {"SAU", "ARE", "QAT", "KWT", "IRQ", "IRN", "OMN", "VEN", "NOR", "KAZ", "AZE"})) {
             boost(CommodityId::FUEL, 940);
-            if (iso == "KAZ") { boost(CommodityId::URANIUM, 960); boost(CommodityId::CHROMIUM, 900); boost(CommodityId::COPPER, 780); }
+            if (iso == "KAZ") { boost(CommodityId::URANIUM, 960); boost(CommodityId::CHROMIUM, 900); boost(CommodityId::COPPER, 780); boost(CommodityId::FOOD, 870); }
         } else if (iso == "AUS") {
             boost(CommodityId::IRON, 960); boost(CommodityId::LITHIUM, 950);
             boost(CommodityId::URANIUM, 900); boost(CommodityId::GOLD, 880);
             boost(CommodityId::COAL_CARBON, 900); boost(CommodityId::ALUMINUM, 880);
             boost(CommodityId::TITANIUM, 860); boost(CommodityId::RARE_EARTH_MIX, 760);
+            boost(CommodityId::FOOD, 910);
         } else if (is_iso_in(iso, {"CHL", "PER", "ARG", "BOL", "BRA"})) {
             boost(CommodityId::COPPER, 940); boost(CommodityId::LITHIUM, 920);
             boost(CommodityId::SILVER, 860); boost(CommodityId::IRON, 880);
-            boost(CommodityId::FOOD, 840);
+            boost(CommodityId::FOOD, (iso == "BRA" || iso == "ARG") ? 920 : 800);
             if (iso == "BRA") { boost(CommodityId::Nb, 960); boost(CommodityId::ALUMINUM, 840); boost(CommodityId::GOLD, 760); }
         } else if (is_iso_in(iso, {"ZAF", "COD", "ZWE", "NAM"})) {
             boost(CommodityId::PLATINUM, 960); boost(CommodityId::PALLADIUM, 900);
             boost(CommodityId::CHROMIUM, 940); boost(CommodityId::GOLD, 860);
             boost(CommodityId::COBALT, 960); boost(CommodityId::URANIUM, 780);
         } else if (is_iso_in(iso, {"CAN", "UKR", "IND", "IDN", "DEU", "FRA", "GBR", "JPN", "KOR", "TUR"})) {
-            if (iso == "CAN") { boost(CommodityId::URANIUM, 920); boost(CommodityId::NICKEL, 860); boost(CommodityId::FUEL, 840); boost(CommodityId::GOLD, 820); boost(CommodityId::K, 920); }
-            if (iso == "UKR") { boost(CommodityId::IRON, 860); boost(CommodityId::TITANIUM, 820); boost(CommodityId::FOOD, 900); boost(CommodityId::COAL_CARBON, 760); boost(CommodityId::Ne, 880); }
-            if (iso == "IDN") { boost(CommodityId::NICKEL, 960); boost(CommodityId::Sn, 880); boost(CommodityId::COAL_CARBON, 860); boost(CommodityId::GOLD, 780); }
-            if (iso == "IND") { boost(CommodityId::IRON, 860); boost(CommodityId::COAL_CARBON, 860); boost(CommodityId::FOOD, 880); boost(CommodityId::ALUMINUM, 800); boost(CommodityId::Th, 900); }
-            if (is_iso_in(iso, {"DEU", "FRA", "GBR", "JPN", "KOR"})) {
-                boost(CommodityId::COAL_CARBON, 620); boost(CommodityId::SILICON, 760); boost(CommodityId::FOOD, 720);
+            if (iso == "CAN") { boost(CommodityId::URANIUM, 920); boost(CommodityId::NICKEL, 860); boost(CommodityId::FUEL, 840); boost(CommodityId::GOLD, 820); boost(CommodityId::K, 920); boost(CommodityId::FOOD, 920); }
+            if (iso == "UKR") { boost(CommodityId::IRON, 860); boost(CommodityId::TITANIUM, 820); boost(CommodityId::FOOD, 940); boost(CommodityId::COAL_CARBON, 760); boost(CommodityId::Ne, 880); }
+            if (iso == "IDN") { boost(CommodityId::NICKEL, 960); boost(CommodityId::Sn, 880); boost(CommodityId::COAL_CARBON, 860); boost(CommodityId::GOLD, 780); boost(CommodityId::FOOD, 780); }
+            if (iso == "IND") { boost(CommodityId::IRON, 860); boost(CommodityId::COAL_CARBON, 860); e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)] = 780; boost(CommodityId::ALUMINUM, 800); boost(CommodityId::Th, 900); }
+            if (iso == "FRA") { boost(CommodityId::FOOD, 900); boost(CommodityId::COAL_CARBON, 620); boost(CommodityId::SILICON, 760); }
+            else if (is_iso_in(iso, {"DEU", "GBR", "JPN", "KOR"})) {
+                boost(CommodityId::COAL_CARBON, 620); boost(CommodityId::SILICON, 760);
             }
         } else if (cont == "africa") {
             boost(CommodityId::GOLD, 620); boost(CommodityId::COBALT, 540); boost(CommodityId::COPPER, 580);
         }
 
+        // Realistic agricultural calibration: agrarian exporters vs arid/dense/sanctioned importers
+        if (is_iso_in(iso, {"POL", "THA", "VNM", "NZL", "URY", "HUN", "ROU", "BGR", "PRY", "BLR"})) {
+            e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)] = 880;
+        } else if (is_iso_in(iso, {"DEU", "ESP", "ITA", "TUR", "MEX", "PAK", "IRN"})) {
+            e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)] = 770;
+        } else if (iso == "PRK") {
+            e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)] = 280;
+        } else if (iso == "EGY") {
+            e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)] = 360;
+        } else if (iso == "JPN") {
+            e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)] = 430;
+        } else if (iso == "KOR") {
+            e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)] = 540;
+        } else if (is_iso_in(iso, {"SAU", "ARE", "QAT", "KWT", "BHR", "OMN", "YEM", "LBY", "JOR"})) {
+            e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)] = 260;
+        } else if (is_iso_in(iso, {"ISR", "IRQ", "DZA", "LBN", "SGP", "HKG"})) {
+            e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)] = (iso == "SGP" || iso == "HKG") ? 180 : 350;
+        } else if (is_iso_in(iso, {"BGD", "GBR", "NLD", "BEL", "CHE"})) {
+            e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)] = 560;
+        }
+
         // Seed starting physical stocks (syncing legacy res_* fields 1:1!)
         const double scale_gdp = std::clamp(std::sqrt(gdp / 120.0), 0.35, 6.0);
+        const double pop_m_seed = static_cast<double>(std::max<int64_t>(0, c.total_population)) / 1000000.0;
         e.stock[static_cast<size_t>(CommodityId::FUEL)]           = std::max<int64_t>(QTY_SCALE * 60LL, double_to_qty(c.res_oil + static_cast<double>(e.deposit_richness[static_cast<size_t>(CommodityId::FUEL)]) * 0.35));
         e.stock[static_cast<size_t>(CommodityId::STEEL)]          = std::max<int64_t>(QTY_SCALE * 50LL, double_to_qty(c.res_steel));
         e.stock[static_cast<size_t>(CommodityId::TUNGSTEN)]       = std::max<int64_t>(QTY_SCALE * 10LL, double_to_qty(c.res_tungsten));
         e.stock[static_cast<size_t>(CommodityId::URANIUM)]        = std::max<int64_t>(0LL, double_to_qty(c.res_uranium));
-        e.stock[static_cast<size_t>(CommodityId::FOOD)]           = std::max<int64_t>(QTY_SCALE * 80LL, double_to_qty(c.res_food));
+        e.stock[static_cast<size_t>(CommodityId::FOOD)]           = is_migration
+            ? std::max<int64_t>(QTY_SCALE * 80LL, double_to_qty(c.res_food))
+            : std::max<int64_t>(QTY_SCALE * 160LL, double_to_qty(std::max(c.res_food, pop_m_seed * 18.0)));
 
         e.stock[static_cast<size_t>(CommodityId::IRON)]           = double_to_qty(140.0 * scale_gdp + e.deposit_richness[static_cast<size_t>(CommodityId::IRON)] * 0.35);
         e.stock[static_cast<size_t>(CommodityId::COAL_CARBON)]    = double_to_qty(130.0 * scale_gdp + e.deposit_richness[static_cast<size_t>(CommodityId::COAL_CARBON)] * 0.35);
@@ -920,23 +946,35 @@ void PixelWarSim::step_economy_day_prepare() {
     scratch_mkt_reserves.fill(0);
 
     for (const UnitData &u : units.dense()) {
-        if (u.country_id <= 0 || static_cast<size_t>(u.country_id) >= csz) continue;
+        if (u.country_id <= 0 || static_cast<size_t>(u.country_id) >= csz || u.hp <= 0.0f) continue;
         auto &a = scratch_eco_acc[static_cast<size_t>(u.country_id)];
+        const CountryData *ucp = get_country_ptr(u.country_id);
+        const bool at_war = ucp && !ucp->wars_with.empty();
         a.unit_cnt++;
-        double base_up_m = (u.garrison_base_id > 0) ? 0.55 : 1.0;
-        double base_oil_m = 0.75; // Field standby
+        // Honest standing upkeep: peacetime readiness is cheaper than wartime deployment;
+        // garrisoning in a MilitaryBase ALWAYS grants a clean -45% upkeep reduction (0.55x)!
+        double field_up_m = at_war ? (u.in_combat ? 1.12 : 0.82) : 0.42;
+        if (ucp && u.domain == 0 && !u.cached_is_armor) {
+            double gdp_p10m = std::max(1.0, ucp->gdp_billions) / std::max(0.25, static_cast<double>(std::max<int64_t>(1, ucp->total_population)) / 10000000.0);
+            double wage_m = std::clamp(std::pow(gdp_p10m / 120.0, 0.28), 0.36, 1.15);
+            field_up_m *= wage_m;
+        }
+        double base_up_m = (u.garrison_base_id > 0) ? (field_up_m * 0.55) : field_up_m;
+        double base_oil_m = at_war ? 0.72 : 0.38; // Peacetime barracks vs wartime readiness
         if (u.garrison_base_id > 0) {
-            base_oil_m = 0.35;
+            base_oil_m = 0.22;
         } else if (u.in_combat || (u.domain == 1 && u.air_mission >= 1 && u.air_mission <= 3)) {
-            base_oil_m = 2.45; // Heavy combat / active air sortie burn
+            base_oil_m = 2.20; // Heavy combat / active air sortie burn
         } else if (u.combat_state == static_cast<uint8_t>(UnitCombatState::MOVING) ||
                    u.combat_state == static_cast<uint8_t>(UnitCombatState::ADVANCING_IN_COMBAT) ||
                    (u.domain == 2 && u.naval_mission != static_cast<uint8_t>(NavalMission::IDLE))) {
-            base_oil_m = 1.75; // March / naval cruise burn
+            base_oil_m = 1.45; // March / naval cruise burn
         }
         a.upkeep += u.cached_daily_upkeep * base_up_m;
         a.oil_upkeep += u.cached_daily_oil * base_oil_m;
-        a.active_army += u.cached_manpower_cost;
+        double hp_frac = std::clamp(static_cast<double>(u.hp) / std::max(1.0, static_cast<double>(u.max_hp)), 0.05, 1.0);
+        int64_t p_full = (u.personnel_count > 0) ? static_cast<int64_t>(u.personnel_count) : u.cached_manpower_cost;
+        a.active_army += static_cast<int64_t>(std::llround(static_cast<double>(p_full) * hp_frac));
     }
 
     for (RegionData *rp : regions_dense) {
@@ -959,7 +997,9 @@ void PixelWarSim::step_economy_day_prepare() {
         double growth_rate = 0.000045 * pop_growth_mod;
         if (fill_ratio < 0.88) growth_rate *= 1.65;
         else if (fill_ratio > 1.05) growth_rate *= 0.15;
-        if (c.res_food < 20.0) growth_rate -= 0.00008;
+        const CountryEcoProfile *ep_pop = get_eco_ptr(r.owner_id);
+        const bool in_famine_pop = ep_pop && (ep_pop->deficit_flags[static_cast<size_t>(CommodityId::FOOD)] >= 2);
+        if (in_famine_pop) growth_rate -= 0.00009;
         if (rad_i > 0.01) growth_rate -= 0.00065 * rad_i;
         int64_t delta_pop = static_cast<int64_t>(std::llround(static_cast<double>(r.population) * growth_rate));
         if (delta_pop == 0 && growth_rate > 0.0 && r.population >= 10000) delta_pop = 11;
@@ -1053,6 +1093,7 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
         e.daily_debt_service_cents = 0;
 
         if (c.war_cooldown_ticks > 0) c.war_cooldown_ticks = std::max(0, c.war_cooldown_ticks - 12);
+        if (c.capital_move_cooldown_days > 0) c.capital_move_cooldown_days--;
         if (e.default_cooldown_days > 0) e.default_cooldown_days--;
 
         // Selective mobilization progression
@@ -1076,37 +1117,26 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
         c.cached_army_oil = a.oil_upkeep;
 
         e.storage_cap = std::max<int64_t>(
-            QTY_SCALE * 15000LL,
-            static_cast<int64_t>(std::llround((15000.0 + c.gdp_billions * 12.0 + a.infra * 250.0) * static_cast<double>(QTY_SCALE))));
+            QTY_SCALE * 25000LL,
+            static_cast<int64_t>(std::llround((20000.0 + c.gdp_billions * 14.0 + a.infra * 250.0 + (static_cast<double>(a.pop) / 1000000.0) * 45.0) * static_cast<double>(QTY_SCALE))));
 
-        // Government & tech multipliers
-        double eco_mod = 1.0, tax_mod = 1.0, stab_target = 70.0;
-        if (c.government == "democracy") { eco_mod = 1.15; stab_target = 80.0; }
-        else if (c.government == "authoritarian") { eco_mod = 1.02; stab_target = 68.0; }
-        else if (c.government == "communism") { eco_mod = 1.08; tax_mod = 1.12; stab_target = 72.0; }
-        else if (c.government == "monarchy") { eco_mod = 1.05; stab_target = 78.0; }
-        else if (c.government == "technocracy") { eco_mod = 1.22; stab_target = 76.0; }
-        else if (c.government == "theocracy") { eco_mod = 1.04; stab_target = 88.0; }
+        // Government & tech multipliers (single source of truth shared with UI building previews!)
+        double tax_mod = 1.0, stab_target = 70.0;
+        if (c.government == "democracy") { stab_target = 80.0; }
+        else if (c.government == "authoritarian") { stab_target = 68.0; }
+        else if (c.government == "communism") { tax_mod = 1.12; stab_target = 72.0; }
+        else if (c.government == "monarchy") { stab_target = 78.0; }
+        else if (c.government == "technocracy") { stab_target = 76.0; }
+        else if (c.government == "theocracy") { stab_target = 88.0; }
 
         double mob_pct = (static_cast<double>(c.manpower + a.active_army) /
                           std::max<double>(1.0, static_cast<double>(c.total_population))) * 100.0;
-        double mob_factory_mult = std::clamp(1.0 - std::max(0.0, (mob_pct - 3.0) * 0.0172), 0.55, 1.0);
-        double mob_stab_pen = -std::clamp(std::max(0.0, (mob_pct - 8.0) * 0.85), 0.0, 16.0);
+        double mob_factory_mult = std::clamp(1.0 - std::max(0.0, (mob_pct - 5.5) * 0.0155), 0.58, 1.0);
+        double mob_stab_pen = -std::clamp(std::max(0.0, (mob_pct - 10.0) * 0.80), 0.0, 16.0);
 
-        double diff_mod = c.is_ai ? get_difficulty_ai_mult() : get_difficulty_player_mult();
-        double fuel_ok = (e.stock[static_cast<size_t>(CommodityId::FUEL)] > QTY_SCALE * 5LL) ? 1.0 : 0.72;
-        double goods_ok = (e.stock[static_cast<size_t>(CommodityId::GOODS)] > QTY_SCALE * 10LL) ? 1.0 : 0.88;
-        double infl_pen = std::clamp(1.0 - std::max(0.0, static_cast<double>(e.inflation_bps - 400) / 8000.0), 0.65, 1.0);
-        eco_mod *= (1.0 + get_tech_bonus(c, "industry_output")) * diff_mod * mob_factory_mult * fuel_ok * infl_pen;
-
-        double power_need = static_cast<double>(a.civ + a.mil) * 1.4;
-        double power_gen = static_cast<double>(a.pow) * 6.5;
-        c.res_power = power_gen - power_need;
-        // Smooth power curve (eliminates brutal -28% cliff when 1 factory pushes power from +0.2 to -0.5!)
-        double power_eff = (c.res_power >= 0.0)
-            ? (1.0 + std::min(0.10, c.res_power * 0.0020))
-            : std::clamp(1.0 + c.res_power * 0.014, 0.72, 1.0);
-        eco_mod *= power_eff;
+        double mine_scale = 1.0, farm_eff = 1.0, power_eff = 1.0, goods_ok = 1.0;
+        c.res_power = static_cast<double>(a.pow) * 6.5 - static_cast<double>(a.civ + a.mil) * 1.4;
+        double eco_mod = compute_country_eco_multipliers(c, e, a, &mine_scale, &farm_eff, &power_eff, &goods_ok);
 
         // 1. RESOURCE EXTRACTION (All natural active elements + FUEL/COAL/FOOD/REE; ZERO LAB_ONLY!)
         auto add_prod = [&](uint16_t k, int64_t q) {
@@ -1126,10 +1156,9 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
             return avail;
         };
 
-        const double mine_scale = std::max(0.35, eco_mod);
-        // Primary strategic extraction tied to regional mines & geology (100% aligned with Construction UI numbers!)
+        // Primary strategic extraction tied to regional mines & geology (100% aligned with Construction UI preview!)
         add_prod(static_cast<uint16_t>(CommodityId::FUEL),
-                 double_to_qty((static_cast<double>(a.oil) * 10.0 + e.deposit_richness[static_cast<size_t>(CommodityId::FUEL)] * 0.040) * mine_scale));
+                 double_to_qty((static_cast<double>(a.oil) * 10.0 + e.deposit_richness[static_cast<size_t>(CommodityId::FUEL)] * 0.045) * mine_scale));
         add_prod(static_cast<uint16_t>(CommodityId::IRON),
                  double_to_qty((static_cast<double>(a.steel) * 9.5 + e.deposit_richness[static_cast<size_t>(CommodityId::IRON)] * 0.025) * mine_scale));
         add_prod(static_cast<uint16_t>(CommodityId::COAL_CARBON),
@@ -1138,9 +1167,18 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
                  double_to_qty((static_cast<double>(a.tung) * 5.0 + e.deposit_richness[static_cast<size_t>(CommodityId::TUNGSTEN)] * 0.008) * mine_scale));
         add_prod(static_cast<uint16_t>(CommodityId::URANIUM),
                  double_to_qty((static_cast<double>(a.uran) * 3.5 + e.deposit_richness[static_cast<size_t>(CommodityId::URANIUM)] * 0.006) * mine_scale));
-        // Agriculture: each Agrocomplex (farm) yields a strong +12.0 FOOD/day + baseline rural agriculture so farms genuinely end famine!
-        add_prod(static_cast<uint16_t>(CommodityId::FOOD),
-                 double_to_qty((static_cast<double>(a.farm) * 12.0 + e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)] * 0.030) * (0.85 + 0.15 * eco_mod)));
+        // Agriculture: split transparently into Base Rural/Regional output + Agrocomplexes (+12.0 * farm_eff per farm)!
+        const double pop_m = static_cast<double>(a.pop) / 1000000.0;
+        const double rural_self_suff = 0.25 + (static_cast<double>(e.deposit_richness[static_cast<size_t>(CommodityId::FOOD)]) / 1000.0) * 0.92;
+        int64_t food_base_prod_q = double_to_qty((0.8 + pop_m * 1.20 * rural_self_suff) * farm_eff);
+        int64_t food_farm_prod_q = double_to_qty(static_cast<double>(a.farm) * 12.0 * farm_eff);
+        int64_t food_prod_total_q = safe_add_i64(food_base_prod_q, food_farm_prod_q);
+        e.daily_food_base_prod = food_base_prod_q;
+        e.daily_food_farm_prod = food_farm_prod_q;
+        e.daily_food_civ_cons = 0;
+        e.daily_food_army_cons = 0;
+        e.daily_food_ind_cons = 0;
+        add_prod(static_cast<uint16_t>(CommodityId::FOOD), food_prod_total_q);
 
         // Strategic & natural elements extraction (skips LAB_ONLY & Pu automatically!)
         const double geo_fac = (0.35 + static_cast<double>(a.civ + a.steel) * 0.025) * mine_scale;
@@ -1240,8 +1278,10 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
             }
         }
         // 2e. PRIORITY CITIZEN & ARMY FOOD CONSUMPTION FIRST (factories NEVER starve citizens before people eat!)
-        int64_t food_army_need = double_to_qty(static_cast<double>(a.unit_cnt) * 0.12);
-        int64_t food_civ_need = double_to_qty(0.5 + static_cast<double>(a.pop) * 0.000000085);
+        // Realistic per-person consumption: civilian = 1.20/1M/day, soldier = 1.92/1M/day (1.6x civilian, NOT 50x!)
+        const double army_m = static_cast<double>(a.active_army) / 1000000.0;
+        int64_t food_army_need = double_to_qty(army_m * 1.92);
+        int64_t food_civ_need = double_to_qty(1.0 + pop_m * 1.20);
         int64_t food_need = safe_add_i64(food_army_need, food_civ_need);
         if (sandbox.enabled && (sandbox.disable_famine || sandbox.infinite_resources)) {
             const uint16_t kf = static_cast<uint16_t>(CommodityId::FOOD);
@@ -1249,28 +1289,33 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
                 add_prod(kf, (food_need * 4LL + QTY_SCALE * 500LL) - e.stock[kf]);
             }
         }
-        int64_t food_used = safe_add_i64(
-            use_cons(static_cast<uint16_t>(CommodityId::FOOD), food_army_need, true),
-            use_cons(static_cast<uint16_t>(CommodityId::FOOD), food_civ_need, false));
+        int64_t food_army_used = use_cons(static_cast<uint16_t>(CommodityId::FOOD), food_army_need, true);
+        int64_t food_civ_used = use_cons(static_cast<uint16_t>(CommodityId::FOOD), food_civ_need, false);
+        e.daily_food_army_cons = food_army_used;
+        e.daily_food_civ_cons = food_civ_used;
+        int64_t food_used = safe_add_i64(food_army_used, food_civ_used);
         const bool food_shortfall = !(sandbox.enabled && (sandbox.disable_famine || sandbox.infinite_resources)) &&
                                     (food_used + QTY_SCALE / 4 < food_need);
         e.deficit_flags[static_cast<size_t>(CommodityId::FOOD)] = food_shortfall ? 2 : 0;
 
         // 2f. GOODS civilian industry: 0.3 Fe + 0.08 FUEL + 0.12 surplus FOOD -> 1.0 GOODS
-        // Only draws FOOD strictly above a 1-day citizen reserve so civilian factories NEVER cause or prolong famine!
+        // Strictly capped to <= 50% of daily food surplus AND requires >= 3-day citizen buffer so factories NEVER drag FOOD negative!
         {
             uint16_t k_fe = static_cast<uint16_t>(CommodityId::IRON);
             uint16_t k_fu = static_cast<uint16_t>(CommodityId::FUEL);
             uint16_t k_fo = static_cast<uint16_t>(CommodityId::FOOD);
             uint16_t k_go = static_cast<uint16_t>(CommodityId::GOODS);
-            int64_t cap_go = double_to_qty((1.2 + static_cast<double>(a.civ) * 0.65) * mine_scale);
-            int64_t food_surplus = std::max<int64_t>(0LL, e.stock[k_fo] - food_need);
-            int64_t max_by_food = (food_surplus * 100LL) / 12LL;
+            int64_t cap_go = double_to_qty((1.5 + static_cast<double>(a.civ) * 0.95 + pop_m * 0.032) * mine_scale);
+            int64_t daily_food_surplus = std::max<int64_t>(0LL, safe_sub_i64(food_prod_total_q, food_need));
+            int64_t stock_food_surplus = std::max<int64_t>(0LL, safe_sub_i64(e.stock[k_fo], food_need * 3LL));
+            int64_t food_for_go_cap = std::min(daily_food_surplus / 2LL, stock_food_surplus);
+            int64_t max_by_food = (food_for_go_cap * 100LL) / 12LL;
             int64_t make_go = std::min({cap_go, (e.stock[k_fe] * 10LL) / 3LL, (e.stock[k_fu] * 25LL) / 2LL, max_by_food});
             if (make_go >= 20LL) {
                 use_cons(k_fe, (make_go * 3LL) / 10LL);
                 use_cons(k_fu, std::max<int64_t>(1, (make_go * 2LL) / 25LL));
-                use_cons(k_fo, std::max<int64_t>(1, (make_go * 12LL) / 100LL));
+                int64_t food_go_used = use_cons(k_fo, std::max<int64_t>(1, (make_go * 12LL) / 100LL));
+                e.daily_food_ind_cons = food_go_used;
                 add_prod(k_go, make_go);
             }
         }
@@ -1368,9 +1413,11 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
         int64_t gross_cents = std::max<int64_t>(0, double_to_cents(gross_inc_f));
         e.daily_tax_cents = gross_cents;
 
-        int32_t ind_cap = 4 + static_cast<int32_t>(std::lround(static_cast<double>(a.mil) * 0.65)) + (a.infra / 16);
+        int32_t standing_floor = std::max(8, c.oob_standing_divisions + 6);
+        int32_t ind_cap = 10 + static_cast<int32_t>(std::lround(static_cast<double>(a.mil) * 2.2)) + (a.infra / 6);
         int32_t econ_cap = compute_country_econ_supply_cap(c, a.core_pop);
-        int32_t sup_limit = (sandbox.enabled && sandbox.unlimited_supply_cap) ? 9999 : std::clamp(std::min(ind_cap, econ_cap), 5, 65);
+        int32_t sup_limit = (sandbox.enabled && sandbox.unlimited_supply_cap)
+            ? 9999 : std::clamp(std::max(standing_floor, std::min(ind_cap, econ_cap)), 8, 420);
         c.cached_mil_factories = a.mil;
         c.cached_supply_limit = sup_limit;
         double eff_upkeep = (sandbox.enabled && sandbox.free_army_upkeep) ? 0.0 : (a.upkeep + static_cast<double>(a.mil) * 0.65);
@@ -2170,6 +2217,7 @@ bool PixelWarSim::cmd_set_fiscal_policy(int32_t country_id, int32_t tax_pct, int
     if (CountryData *cp = get_country_ptr(country_id)) {
         cp->tax_law = std::clamp((ep->tax_rate_pct - 5) / 10, 0, 4);
     }
+    refresh_country_daily_income_preview(country_id);
     geo_net_version++;
     geo_net_dirty = true;
     return true;
@@ -3827,6 +3875,13 @@ Dictionary PixelWarSim::get_resource_strip_snapshot(int32_t country_id) const {
         rd["days_left"] = days_left;
         rd["deficit_flag"] = static_cast<int32_t>(e.deficit_flags[k]);
         rd["spot_price_cents"] = world_market.spot_price_cents[k];
+        if (k == static_cast<uint16_t>(CommodityId::FOOD)) {
+            rd["food_base_prod"] = e.daily_food_base_prod;
+            rd["food_farm_prod"] = e.daily_food_farm_prod;
+            rd["food_civ_cons"] = e.daily_food_civ_cons;
+            rd["food_army_cons"] = e.daily_food_army_cons;
+            rd["food_ind_cons"] = e.daily_food_ind_cons;
+        }
         items.append(rd);
     }
 
@@ -3845,6 +3900,246 @@ Dictionary PixelWarSim::get_resource_strip_snapshot(int32_t country_id) const {
     out["fuel_air_grounded"] = fuel_def;
     out["food_deficit_active"] = food_def;
     out["farms_total"] = total_farms;
+    out["food_base_prod"] = e.daily_food_base_prod;
+    out["food_farm_prod"] = e.daily_food_farm_prod;
+    out["food_civ_cons"] = e.daily_food_civ_cons;
+    out["food_army_cons"] = e.daily_food_army_cons;
+    out["food_ind_cons"] = e.daily_food_ind_cons;
+    return out;
+}
+
+double PixelWarSim::compute_country_eco_multipliers(const CountryData &c, const CountryEcoProfile &e,
+                                                    const CountryEcoAcc &a,
+                                                    double *out_mine_scale, double *out_farm_eff,
+                                                    double *out_power_eff, double *out_goods_ok) const {
+    double eco_mod = 1.0;
+    if (c.government == "democracy") eco_mod = 1.15;
+    else if (c.government == "authoritarian") eco_mod = 1.02;
+    else if (c.government == "communism") eco_mod = 1.08;
+    else if (c.government == "monarchy") eco_mod = 1.05;
+    else if (c.government == "technocracy") eco_mod = 1.22;
+    else if (c.government == "theocracy") eco_mod = 1.04;
+
+    double mob_pct = (static_cast<double>(c.manpower + a.active_army) /
+                      std::max<double>(1.0, static_cast<double>(std::max<int64_t>(1, a.pop)))) * 100.0;
+    double mob_factory_mult = std::clamp(1.0 - std::max(0.0, (mob_pct - 5.5) * 0.0155), 0.58, 1.0);
+    double diff_mod = c.is_ai ? get_difficulty_ai_mult() : get_difficulty_player_mult();
+    double fuel_ok = (e.stock[static_cast<size_t>(CommodityId::FUEL)] > QTY_SCALE * 5LL) ? 1.0 : 0.72;
+    double goods_ok = (e.stock[static_cast<size_t>(CommodityId::GOODS)] > QTY_SCALE * 10LL) ? 1.0 : 0.88;
+    double infl_pen = std::clamp(1.0 - std::max(0.0, static_cast<double>(e.inflation_bps - 400) / 8000.0), 0.65, 1.0);
+    double power_net = static_cast<double>(a.pow) * 6.5 - static_cast<double>(a.civ + a.mil) * 1.4;
+    double power_eff = (power_net >= 0.0)
+        ? (1.0 + std::min(0.10, power_net * 0.0020))
+        : std::clamp(1.0 + power_net * 0.014, 0.72, 1.0);
+    eco_mod *= (1.0 + get_tech_bonus(c, "industry_output")) * diff_mod * mob_factory_mult * fuel_ok * infl_pen * power_eff;
+
+    if (out_mine_scale) *out_mine_scale = std::max(0.35, eco_mod);
+    if (out_farm_eff) *out_farm_eff = 0.85 + 0.15 * eco_mod;
+    if (out_power_eff) *out_power_eff = power_eff;
+    if (out_goods_ok) *out_goods_ok = goods_ok;
+    return eco_mod;
+}
+
+void PixelWarSim::calibrate_starting_farms() {
+    if (!geo_economy_initialized) return;
+    std::unordered_map<int32_t, std::vector<RegionData *>> regs_by_c;
+    for (RegionData *rp : regions_dense) {
+        if (rp && rp->owner_id > 0) regs_by_c[rp->owner_id].push_back(rp);
+    }
+    for (CountryData *cp : countries_dense) {
+        if (!cp || !cp->alive) continue;
+        const CountryEcoProfile *ep = get_eco_ptr(cp->id);
+        auto it = regs_by_c.find(cp->id);
+        if (!ep || it == regs_by_c.end() || it->second.empty()) continue;
+        auto &rlist = it->second;
+        std::sort(rlist.begin(), rlist.end(), [](const RegionData *a, const RegionData *b) {
+            if (a->is_capital != b->is_capital) return a->is_capital > b->is_capital;
+            return a->population > b->population;
+        });
+        int32_t rich = ep->deposit_richness[static_cast<size_t>(CommodityId::FOOD)];
+        double pop_m = static_cast<double>(std::max<int64_t>(0, cp->total_population)) / 1000000.0;
+        int32_t target_farms = 1;
+        if (rich >= 840) {
+            target_farms = std::clamp(static_cast<int32_t>(std::lround(2.0 + pop_m * 0.08)), 3, 28);
+        } else if (rich >= 650) {
+            target_farms = std::clamp(static_cast<int32_t>(std::lround(1.0 + pop_m * 0.025)), 2, 24);
+        } else if (rich >= 480) {
+            target_farms = std::clamp(static_cast<int32_t>(std::lround(1.0 + pop_m * 0.018)), 1, 6);
+        } else {
+            target_farms = std::clamp(static_cast<int32_t>(std::lround(pop_m * 0.03)), 0, 3);
+            if (pop_m >= 15.0 && target_farms < 1) target_farms = 1;
+        }
+        for (RegionData *rp : rlist) rp->farms = 0;
+        const size_t spread = std::min<size_t>(rlist.size(), 8);
+        for (int32_t f = 0; f < target_farms; ++f) {
+            rlist[static_cast<size_t>(f) % spread]->farms++;
+        }
+    }
+}
+
+Dictionary PixelWarSim::get_building_preview_info(int32_t country_id, int32_t region_id) const {
+    Dictionary out;
+    const CountryData *cp = get_country_ptr(country_id);
+    const CountryEcoProfile *ep = get_eco_ptr(country_id);
+    if (!cp || !ep) return out;
+    const CountryData &c = *cp;
+    const CountryEcoProfile &e = *ep;
+
+    CountryEcoAcc a;
+    for (const UnitData &u : units.dense()) {
+        if (u.country_id != country_id || u.hp <= 0.0f) continue;
+        a.unit_cnt++;
+        double hp_frac = std::clamp(static_cast<double>(u.hp) / std::max(1.0, static_cast<double>(u.max_hp)), 0.05, 1.0);
+        int64_t p_full = (u.personnel_count > 0) ? static_cast<int64_t>(u.personnel_count) : u.cached_manpower_cost;
+        a.active_army += static_cast<int64_t>(std::llround(static_cast<double>(p_full) * hp_frac));
+    }
+    for (const RegionData *rp : regions_dense) {
+        if (!rp || rp->owner_id != country_id) continue;
+        const bool is_occ = (rp->core_owner_id > 0 && rp->owner_id != rp->core_owner_id);
+        const double occ_m = is_occ ? 0.22 : 1.0;
+        a.civ += static_cast<int32_t>(std::lround(static_cast<double>(rp->civ_factories) * occ_m));
+        a.mil += static_cast<int32_t>(std::lround(static_cast<double>(rp->mil_factories) * occ_m));
+        a.pow += static_cast<int32_t>(std::lround(static_cast<double>(rp->power_plants) * occ_m));
+        a.pop += rp->population;
+        a.core_pop += is_occ ? static_cast<int64_t>(std::llround(static_cast<double>(rp->population) * 0.15)) : rp->population;
+    }
+
+    double mine_scale = 1.0, farm_eff = 1.0, power_eff = 1.0, goods_ok = 1.0;
+    double eco_mod = compute_country_eco_multipliers(c, e, a, &mine_scale, &farm_eff, &power_eff, &goods_ok);
+
+    // Region-specific multiplier (occupied non-core regions yield 22%!)
+    double reg_eff = 1.0;
+    bool reg_coastal = true;
+    if (const RegionData *tr = get_region_ptr(region_id)) {
+        if (tr->owner_id == country_id) {
+            reg_coastal = tr->is_coastal;
+            if (tr->core_owner_id > 0 && tr->owner_id != tr->core_owner_id) reg_eff = 0.22;
+            const int rcx = std::clamp(static_cast<int>(std::round(tr->cx)), 0, grid_w - 1);
+            const int rcy = std::clamp(static_cast<int>(std::round(tr->cy)), 0, grid_h - 1);
+            const size_t rc_idx = static_cast<size_t>(rcy) * static_cast<size_t>(grid_w) + static_cast<size_t>(rcx);
+            if (rc_idx < cell_fallout_lvl.size() && cell_fallout_lvl[rc_idx] > 0) {
+                reg_eff *= (1.0 - 0.48 * (static_cast<double>(cell_fallout_lvl[rc_idx]) / 15.0));
+            }
+        }
+    }
+
+    double tax_mod = (c.government == "communism") ? 1.12 : 1.0;
+    double sanctions_inc_mult = 1.0;
+    if (c.un_sanctions_days > 0) sanctions_inc_mult *= 0.78;
+    if (c.npt_isolation_days > 0) sanctions_inc_mult *= 0.70;
+    if (c.nato_sanctions_days > 0) sanctions_inc_mult *= 0.88;
+    double fta_bonus = (e.customs_union_id > 0) ? 1.05 : 1.0;
+    double hub_bonus = e.is_financial_hub ? (1.0 + static_cast<double>(e.financial_trust) / 8000.0) : 1.0;
+    double tax_mult = std::clamp(static_cast<double>(e.tax_rate_pct) / 22.0, 0.35, 2.05);
+    double gdp_per_10m = std::max(1.0, c.gdp_billions) / std::max(0.5, static_cast<double>(std::max<int64_t>(1, a.core_pop)) / 10000000.0);
+    double gdp_prod_mult = std::clamp(std::pow(gdp_per_10m / 100.0, 0.38), 0.42, 1.24);
+    double budget_keep = std::max(0.15, 1.0 - static_cast<double>(e.social_budget_pct + e.infra_rd_budget_pct + e.subsidy_pct) / 160.0);
+    double rev_scale = gdp_prod_mult * tax_mult * tax_mod * eco_mod * goods_ok * sanctions_inc_mult * fta_bonus * hub_bonus * budget_keep * reg_eff;
+
+    double ind_disc = std::max(0.55, 1.0 - get_tech_bonus(c, "build_cost_discount"));
+    double inf_mult = 1.0 + std::max(0.0, static_cast<double>(e.inflation_bps - 250) / 10000.0);
+    double speed_mult = 1.0 + get_tech_bonus(c, "industry_output") * 0.5;
+    const bool free_cash = (sandbox.enabled && sandbox.infinite_treasury);
+    const bool free_res = (sandbox.enabled && sandbox.infinite_resources);
+    const bool inst_bld = (sandbox.enabled && sandbox.instant_build);
+
+    auto make_entry = [&](const char *key, double base_c, double base_st, double base_w, int32_t base_d,
+                          double bld_rev_w, double d_food, double d_fuel, double d_steel, double d_tung,
+                          double d_uran, double d_pow, const std::string &short_ru, const std::string &tip_ru) {
+        double c_tr = free_cash ? 0.0 : std::round(base_c * ind_disc * inf_mult);
+        double c_st = free_res ? 0.0 : std::round(base_st * ind_disc);
+        double c_w  = free_res ? 0.0 : std::round(base_w * ind_disc);
+        int32_t days = inst_bld ? 0 : std::clamp(static_cast<int32_t>(std::lround(static_cast<double>(base_d) / speed_mult)), 2, 45);
+        double d_inc = std::round(bld_rev_w * rev_scale * 10.0) / 10.0;
+
+        char cost_buf[128];
+        if (inst_bld) {
+            if (c_w > 0.5) std::snprintf(cost_buf, sizeof(cost_buf), "%.0f к. · %.0f ст. · %.0f вольфр. · мгн.", c_tr, c_st, c_w);
+            else std::snprintf(cost_buf, sizeof(cost_buf), "%.0f к. · %.0f ст. · мгн.", c_tr, c_st);
+        } else {
+            if (c_w > 0.5) std::snprintf(cost_buf, sizeof(cost_buf), "%.0f к. · %.0f ст. · %.0f вольфр. · %d дн.", c_tr, c_st, c_w, days);
+            else std::snprintf(cost_buf, sizeof(cost_buf), "%.0f к. · %.0f ст. · %d дн.", c_tr, c_st, days);
+        }
+
+        Dictionary ed;
+        ed["cost_treasury"] = c_tr;
+        ed["cost_steel"] = c_st;
+        ed["cost_tungsten"] = c_w;
+        ed["build_days"] = days;
+        ed["daily_income_delta"] = d_inc;
+        ed["daily_food"] = std::round(d_food * 10.0) / 10.0;
+        ed["daily_fuel"] = std::round(d_fuel * 10.0) / 10.0;
+        ed["daily_steel"] = std::round(d_steel * 10.0) / 10.0;
+        ed["daily_tungsten"] = std::round(d_tung * 10.0) / 10.0;
+        ed["daily_uranium"] = std::round(d_uran * 10.0) / 10.0;
+        ed["daily_power"] = std::round(d_pow * 10.0) / 10.0;
+        ed["cost_line"] = String::utf8(cost_buf);
+        ed["cost_text"] = String::utf8(cost_buf);
+        ed["effect_line"] = String::utf8(short_ru.c_str());
+        ed["effect_text"] = String::utf8(short_ru.c_str());
+        ed["tooltip"] = String::utf8(tip_ru.c_str());
+        out[String(key)] = ed;
+    };
+
+    auto fmt1 = [](double v) -> std::string {
+        char b[32];
+        std::snprintf(b, sizeof(b), "%.1f", v);
+        return std::string(b);
+    };
+
+    const double f_food = 12.0 * farm_eff * reg_eff;
+    const double f_fuel = 10.0 * mine_scale * reg_eff;
+    const double f_steel = 8.0 * mine_scale * reg_eff;
+    const double f_iron = 9.5 * mine_scale * reg_eff;
+    const double f_tung = 5.0 * mine_scale * reg_eff;
+    const double f_uran = 3.5 * mine_scale * reg_eff;
+    const double f_pow  = 6.5 * reg_eff;
+
+    make_entry("housing", 90, 10, 0, 4, 1.4, 0, 0, 0, 0, 0, 0,
+               "+420к жилья, +" + fmt1(1.4 * rev_scale) + " к./д",
+               "Жилой квартал: +420 000 мест жилья, +" + fmt1(1.4 * rev_scale) + " дохода казны/д, +1.5% счастья, +0.8% стабильности.");
+    make_entry("civ_factory", 220, 30, 0, 10, 9.5, 0, 0, 0, 0, 0, -1.4,
+               "+" + fmt1(9.5 * rev_scale) + " к./д, +ВВП, товары",
+               "Гражданский завод: +" + fmt1(9.5 * rev_scale) + " чистого дохода/д, +0.35 млрд ВВП, выпуск товаров (ТНП) и чипов. Потребляет 1.4 МВт энергии.");
+    make_entry("power_plant", 180, 20, 0, 8, 2.2, 0, 0, 0, 0, 0, f_pow,
+               "+" + fmt1(f_pow) + " эн./д, +" + fmt1(2.2 * rev_scale) + " к./д",
+               "Электростанция: +" + fmt1(f_pow) + " МВт энергии/д для заводов и центрифуг, +" + fmt1(2.2 * rev_scale) + " дохода/д.");
+    make_entry("infrastructure", 140, 20, 0, 6, 1.8, 0, 0, 0, 0, 0, 0,
+               "+снабж., +склад, +" + fmt1(1.8 * rev_scale) + " к./д",
+               "Инфраструктура: +" + fmt1(1.8 * rev_scale) + " дохода/д, +250 к складу, +лимит снабжения армии (ур. 5+ создаёт узел снабжения).");
+    make_entry("oil_well", 160, 18, 0, 6, 3.6, 0, f_fuel, 0, 0, 0, 0,
+               "+" + fmt1(f_fuel) + " нефти/д, +" + fmt1(3.6 * rev_scale) + " к./д",
+               "Нефтяная вышка: добыча +" + fmt1(f_fuel) + " ед. топлива/д (по фактической формуле экономики) и +" + fmt1(3.6 * rev_scale) + " к./д в бюджет.");
+    make_entry("steel_mine", 160, 18, 0, 6, 3.0, 0, 0, f_steel, 0, 0, 0,
+               "+" + fmt1(f_steel) + " стали/д, +" + fmt1(3.0 * rev_scale) + " к./д",
+               "Стальной рудник: +" + fmt1(f_iron) + " руды Fe, +" + fmt1(5.0 * mine_scale * reg_eff) + " угля, выплавка +" + fmt1(f_steel) + " стали/д и +" + fmt1(3.0 * rev_scale) + " к./д.");
+    make_entry("tungsten_mine", 160, 18, 0, 6, 3.2, 0, 0, 0, f_tung, 0, 0,
+               "+" + fmt1(f_tung) + " вольфр./д, +" + fmt1(3.2 * rev_scale) + " к./д",
+               "Вольфрамовый рудник: +" + fmt1(f_tung) + " вольфрама/д для ПВО/ПРО, ракет и тяжёлой техники, +" + fmt1(3.2 * rev_scale) + " к./д.");
+    make_entry("uranium_mine", 160, 18, 0, 6, 3.8, 0, 0, 0, 0, f_uran, 0,
+               "+" + fmt1(f_uran) + " урана/д, +" + fmt1(3.8 * rev_scale) + " к./д",
+               "Урановая шахта: +" + fmt1(f_uran) + " урана/д для реакторов и обогащения, +" + fmt1(3.8 * rev_scale) + " к./д.");
+    make_entry("farm", 160, 18, 0, 6, 2.4, f_food, 0, 0, 0, 0, 0,
+               "+" + fmt1(f_food) + " еды/д, +" + fmt1(2.4 * rev_scale) + " к./д",
+               "Агрокомплекс: реальный выпуск +" + fmt1(f_food) + " продовольствия/д (напрямую поднимает баланс Еды и снимает голод) и +" + fmt1(2.4 * rev_scale) + " к./д.");
+    make_entry("mil_factory", 240, 35, 0, 11, 0.0, 0, 0, 0, 0, 0, -1.4,
+               "+ВПК, +2.2 лимита, +слот",
+               "Военный завод: +вооружения ВПК, +2.2 к лимиту снабжения армии, слоты сборки техники. Содержание 0.65 к./д и 1.4 МВт.");
+    make_entry("dockyard", 260, 40, 0, 12, 0.0, 0, 0, 0, 0, 0, 0,
+               reg_coastal ? "+флот, +доход портов" : "Только прибрежн. регион",
+               "Верфь (только в прибрежном регионе): постройка кораблей и БДК, +бонус к стоимости морских торговых маршрутов.");
+    make_entry("nuclear_silo", 850, 120, 0, 18, 0.0, 0, 0, 0, 0, 0, 0,
+               "пуск МБР, +1 МБР, +обогащ.",
+               "Ядерная шахта (требует ядерные технологии): ускоряет обогащение урана, при изученной МБР сразу вооружается 1 ракетой.");
+    make_entry("bunker", 170, 35, 0, 8, 0.0, 0, 0, 0, 0, 0, 0,
+               "+оборона, -потери в бою",
+               "Бункер / ДОТ: резко замедляет вражеский захват региона и снижает потери обороняющихся дивизий.");
+    make_entry("aa_battery", 340, 40, 14, 10, 0.0, 0, 0, 0, 0, 0, 0,
+               "+9% ПРО/ур., сбивает авиа",
+               "ПВО / ПРО: +9% к перехвату ядерных ракет за уровень (макс. 65% с техами) и огонь по вражеской авиации.");
+    make_entry("shelter", 150, 20, 0, 6, 0.0, 0, 0, 0, 0, 0, 0,
+               "-8% потерь граждан/ур.",
+               "Убежище ГО: снижает потери мирного населения при бомбардировках и ядерных ударах (-8% за уровень, до -72%).");
     return out;
 }
 
@@ -3855,29 +4150,47 @@ void PixelWarSim::refresh_country_daily_income_preview(int32_t cid) {
     CountryData &c = *cp;
     CountryEcoProfile &e = *ep;
 
+    const bool at_war = !c.wars_with.empty();
     CountryEcoAcc a;
     for (const UnitData &u : units.dense()) {
         if (u.country_id != cid || u.hp <= 0.0f) continue;
         a.unit_cnt++;
-        double base_up_m = (u.garrison_base_id > 0) ? 0.55 : 1.0;
+        double field_up_m = at_war ? (u.in_combat ? 1.12 : 0.82) : 0.42;
+        if (u.domain == 0 && !u.cached_is_armor) {
+            double gdp_p10m = std::max(1.0, c.gdp_billions) / std::max(0.25, static_cast<double>(std::max<int64_t>(1, c.total_population)) / 10000000.0);
+            double wage_m = std::clamp(std::pow(gdp_p10m / 120.0, 0.28), 0.36, 1.15);
+            field_up_m *= wage_m;
+        }
+        double base_up_m = (u.garrison_base_id > 0) ? (field_up_m * 0.55) : field_up_m;
         a.upkeep += u.cached_daily_upkeep * base_up_m;
-        a.active_army += u.cached_manpower_cost;
+        double hp_frac = std::clamp(static_cast<double>(u.hp) / std::max(1.0, static_cast<double>(u.max_hp)), 0.05, 1.0);
+        int64_t p_full = (u.personnel_count > 0) ? static_cast<int64_t>(u.personnel_count) : u.cached_manpower_cost;
+        a.active_army += static_cast<int64_t>(std::llround(static_cast<double>(p_full) * hp_frac));
     }
     for (const RegionData *rp : regions_dense) {
         if (!rp || rp->owner_id != cid) continue;
         const RegionData &r = *rp;
+        double rad_i = 0.0;
+        const int rcx = std::clamp(static_cast<int>(std::round(r.cx)), 0, grid_w - 1);
+        const int rcy = std::clamp(static_cast<int>(std::round(r.cy)), 0, grid_h - 1);
+        const size_t rc_idx = static_cast<size_t>(rcy) * static_cast<size_t>(grid_w) + static_cast<size_t>(rcx);
+        if (rc_idx < cell_fallout_lvl.size() && cell_fallout_lvl[rc_idx] > 0) {
+            rad_i = static_cast<double>(cell_fallout_lvl[rc_idx]) / 15.0;
+        }
+        const double eco_rad_m = 1.0 - 0.48 * rad_i;
         const bool is_occ = (r.core_owner_id > 0 && r.owner_id != r.core_owner_id);
         const double occ_eco_m = is_occ ? 0.22 : 1.0;
         const double occ_pop_m = is_occ ? 0.15 : 1.0;
-        a.civ += static_cast<int32_t>(std::lround(static_cast<double>(r.civ_factories) * occ_eco_m));
-        a.mil += static_cast<int32_t>(std::lround(static_cast<double>(r.mil_factories) * occ_eco_m));
+        const double eff_m = eco_rad_m * occ_eco_m;
+        a.civ += static_cast<int32_t>(std::lround(static_cast<double>(r.civ_factories) * eff_m));
+        a.mil += static_cast<int32_t>(std::lround(static_cast<double>(r.mil_factories) * eff_m));
         a.infra += static_cast<int32_t>(std::lround(static_cast<double>(r.infrastructure) * occ_eco_m));
         a.pow += static_cast<int32_t>(std::lround(static_cast<double>(r.power_plants) * occ_eco_m));
-        a.oil += static_cast<int32_t>(std::lround(static_cast<double>(r.oil_wells) * occ_eco_m));
-        a.steel += static_cast<int32_t>(std::lround(static_cast<double>(r.steel_mines) * occ_eco_m));
-        a.tung += static_cast<int32_t>(std::lround(static_cast<double>(r.tungsten_mines) * occ_eco_m));
-        a.uran += static_cast<int32_t>(std::lround(static_cast<double>(r.uranium_mines) * occ_eco_m));
-        a.farm += static_cast<int32_t>(std::lround(static_cast<double>(r.farms) * occ_eco_m));
+        a.oil += static_cast<int32_t>(std::lround(static_cast<double>(r.oil_wells) * eff_m));
+        a.steel += static_cast<int32_t>(std::lround(static_cast<double>(r.steel_mines) * eff_m));
+        a.tung += static_cast<int32_t>(std::lround(static_cast<double>(r.tungsten_mines) * eff_m));
+        a.uran += static_cast<int32_t>(std::lround(static_cast<double>(r.uranium_mines) * eff_m));
+        a.farm += static_cast<int32_t>(std::lround(static_cast<double>(r.farms) * eff_m));
         a.house_dist += static_cast<int32_t>(std::lround(static_cast<double>(r.housing_districts) * occ_eco_m));
         a.pop += r.population;
         a.core_pop += is_occ ? static_cast<int64_t>(std::llround(static_cast<double>(r.population) * occ_pop_m)) : r.population;
@@ -3885,26 +4198,10 @@ void PixelWarSim::refresh_country_daily_income_preview(int32_t cid) {
         a.house += r.housing_capacity;
     }
 
-    double eco_mod = 1.0, tax_mod = 1.0;
-    if (c.government == "democracy") eco_mod = 1.15;
-    else if (c.government == "authoritarian") eco_mod = 1.02;
-    else if (c.government == "communism") { eco_mod = 1.08; tax_mod = 1.12; }
-    else if (c.government == "monarchy") eco_mod = 1.05;
-    else if (c.government == "technocracy") eco_mod = 1.22;
-    else if (c.government == "theocracy") eco_mod = 1.04;
-
-    double mob_pct = (static_cast<double>(c.manpower + a.active_army) /
-                      std::max<double>(1.0, static_cast<double>(std::max<int64_t>(1, a.pop)))) * 100.0;
-    double mob_factory_mult = std::clamp(1.0 - std::max(0.0, (mob_pct - 3.0) * 0.0172), 0.55, 1.0);
-    double diff_mod = c.is_ai ? get_difficulty_ai_mult() : get_difficulty_player_mult();
-    double fuel_ok = (e.stock[static_cast<size_t>(CommodityId::FUEL)] > QTY_SCALE * 5LL) ? 1.0 : 0.72;
-    double goods_ok = (e.stock[static_cast<size_t>(CommodityId::GOODS)] > QTY_SCALE * 10LL) ? 1.0 : 0.88;
-    double infl_pen = std::clamp(1.0 - std::max(0.0, static_cast<double>(e.inflation_bps - 400) / 8000.0), 0.65, 1.0);
+    double tax_mod = (c.government == "communism") ? 1.12 : 1.0;
+    double mine_scale = 1.0, farm_eff = 1.0, power_eff = 1.0, goods_ok = 1.0;
     c.res_power = static_cast<double>(a.pow) * 6.5 - static_cast<double>(a.civ + a.mil) * 1.4;
-    double power_eff = (c.res_power >= 0.0)
-        ? (1.0 + std::min(0.10, c.res_power * 0.0020))
-        : std::clamp(1.0 + c.res_power * 0.014, 0.72, 1.0);
-    eco_mod *= (1.0 + get_tech_bonus(c, "industry_output")) * diff_mod * mob_factory_mult * fuel_ok * infl_pen * power_eff;
+    double eco_mod = compute_country_eco_multipliers(c, e, a, &mine_scale, &farm_eff, &power_eff, &goods_ok);
 
     double sanctions_inc_mult = 1.0;
     if (c.un_sanctions_days > 0) sanctions_inc_mult *= 0.78;
@@ -3930,13 +4227,15 @@ void PixelWarSim::refresh_country_daily_income_preview(int32_t cid) {
     int64_t gross_cents = std::max<int64_t>(0, double_to_cents(gross_inc_f));
     e.daily_tax_cents = gross_cents;
 
-    int32_t ind_cap = 4 + static_cast<int32_t>(std::lround(static_cast<double>(a.mil) * 0.65)) + (a.infra / 16);
+    int32_t standing_floor = std::max(8, c.oob_standing_divisions + 6);
+    int32_t ind_cap = 10 + static_cast<int32_t>(std::lround(static_cast<double>(a.mil) * 2.2)) + (a.infra / 6);
     int32_t econ_cap = compute_country_econ_supply_cap(c, a.core_pop);
-    int32_t sup_limit = std::clamp(std::min(ind_cap, econ_cap), 5, 65);
+    int32_t sup_limit = (sandbox.enabled && sandbox.unlimited_supply_cap)
+        ? 9999 : std::clamp(std::max(standing_floor, std::min(ind_cap, econ_cap)), 8, 420);
     c.cached_mil_factories = a.mil;
     c.cached_supply_limit = sup_limit;
-    double eff_upkeep = a.upkeep + static_cast<double>(a.mil) * 0.65;
-    if (a.unit_cnt > sup_limit) {
+    double eff_upkeep = (sandbox.enabled && sandbox.free_army_upkeep) ? 0.0 : (a.upkeep + static_cast<double>(a.mil) * 0.65);
+    if (!(sandbox.enabled && sandbox.free_army_upkeep) && a.unit_cnt > sup_limit) {
         double excess = static_cast<double>(a.unit_cnt - sup_limit) / static_cast<double>(std::max(1, sup_limit));
         eff_upkeep *= (1.0 + excess * 2.5);
     }

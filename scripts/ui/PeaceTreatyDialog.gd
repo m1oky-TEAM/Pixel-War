@@ -119,7 +119,8 @@ func _build_treaty_body() -> void:
 		var btn := Button.new()
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		btn.custom_minimum_size = Vector2(0, 46)
+		btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		btn.custom_minimum_size = Vector2(0, 48)
 		btn.icon = IconLibrary.get_icon(str(d[3]))
 		btn.text = "%s\n%s" % [str(d[1]), str(d[2])]
 		DesignTokens.style_button(btn, "dossier", 12, 6)
@@ -218,15 +219,19 @@ func open_for_war(winner_id: int, loser_id: int) -> void:
 
 	_w_name.text = str(_preview.get("winner_name", ""))
 	_l_name.text = str(_preview.get("loser_name", ""))
+	_w_flag.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_w_flag.texture = FlagGenerator.get_flag_texture(
 		str(_preview.get("winner_flag_layout", "h_tri")), str(_preview.get("winner_flag_c1", "#FFFFFF")),
 		str(_preview.get("winner_flag_c2", "#0039A6")), str(_preview.get("winner_flag_c3", "#D52B1E")),
-		str(_preview.get("winner_flag_emblem", "none")), 54, 34, str(_preview.get("winner_iso", ""))
+		str(_preview.get("winner_flag_emblem", "none")), 96, 64, str(_preview.get("winner_iso", "")),
+		bool(_preview.get("winner_has_custom_flag", false))
 	)
+	_l_flag.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_l_flag.texture = FlagGenerator.get_flag_texture(
 		str(_preview.get("loser_flag_layout", "h_tri")), str(_preview.get("loser_flag_c1", "#FFFFFF")),
 		str(_preview.get("loser_flag_c2", "#0039A6")), str(_preview.get("loser_flag_c3", "#D52B1E")),
-		str(_preview.get("loser_flag_emblem", "none")), 54, 34, str(_preview.get("loser_iso", ""))
+		str(_preview.get("loser_flag_emblem", "none")), 96, 64, str(_preview.get("loser_iso", "")),
+		bool(_preview.get("loser_has_custom_flag", false))
 	)
 
 	_stats_lbl.text = "Длительность: %d дн.  |  Потери: %s / %s  |  Занято: %.1f%%  |  Капитуляция: %d%%" % [
@@ -325,7 +330,8 @@ func _make_paper_chk(parent: Control, txt: String, def_on: bool) -> CheckBox:
 	c.text = txt
 	c.button_pressed = def_on
 	c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	c.custom_minimum_size = Vector2(0, 28)
+	c.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	c.custom_minimum_size = Vector2(0, 30)
 	DesignTokens.style_button(c, "dossier", 8, 4)
 	var sb_on := DesignTokens.make_flat_edges(DesignTokens.PAPER_HOVER, DesignTokens.PAPER_SEAL_RED, 3, 1, 1, 1, 0, 8, 4)
 	c.add_theme_stylebox_override("pressed", sb_on)

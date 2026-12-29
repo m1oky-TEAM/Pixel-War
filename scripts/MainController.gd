@@ -142,6 +142,16 @@ func _ready() -> void:
 	custom_editor.launch_custom_game.connect(_on_launch_custom_game)
 	custom_editor.back_to_menu.connect(_on_return_to_menu)
 	hud.return_to_menu_requested.connect(_on_return_to_menu)
+	if passport_dlg != null and passport_dlg.has_signal("pick_capital_on_map_requested"):
+		passport_dlg.pick_capital_on_map_requested.connect(func(cid: int):
+			if map_ctrl != null and map_ctrl.has_method("start_capital_pick_mode"):
+				map_ctrl.start_capital_pick_mode(cid)
+		)
+	if map_ctrl != null and map_ctrl.has_signal("capital_region_picked"):
+		map_ctrl.capital_region_picked.connect(func(rid: int):
+			if passport_dlg != null and passport_dlg.has_method("on_map_capital_picked"):
+				passport_dlg.on_map_capital_picked(rid)
+		)
 
 	GameBridge.mp_sync_progress.connect(_on_mp_sync_progress)
 	GameBridge.mp_match_ready_to_enter.connect(_on_mp_match_ready_to_enter)
@@ -375,12 +385,16 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 
 func _close_all_session_dialogs() -> void:
 	if country_action_dlg != null:
+		if country_action_dlg.has_method("close_submodals"):
+			country_action_dlg.close_submodals()
 		country_action_dlg.visible = false
 	if passport_dlg != null:
 		passport_dlg.visible = false
 	if war_analyzer_dlg != null:
 		war_analyzer_dlg.visible = false
 	if un_charter_dlg != null:
+		if un_charter_dlg.has_method("dismiss_confirm_overlay"):
+			un_charter_dlg.dismiss_confirm_overlay()
 		un_charter_dlg.visible = false
 	if military_base_dlg != null:
 		military_base_dlg.visible = false

@@ -63,6 +63,15 @@ var _summary_lbl: Label
 var _normal_ftr: HBoxContainer
 var _btn_send: Button
 var _incoming_ftr: HBoxContainer
+var _top_offset: float = 74.0
+
+
+func set_top_offset(y_px: float) -> void:
+	var clamped := maxf(48.0, y_px)
+	if absf(clamped - _top_offset) < 1.0:
+		return
+	_top_offset = clamped
+	_fit_to_viewport()
 
 
 func _ready() -> void:
@@ -86,13 +95,13 @@ func _fit_to_viewport() -> void:
 		var mw := minf(480.0, vp.x - 66.0)
 		offset_right = -10.0
 		offset_left = -10.0 - mw
-		offset_top = 48.0
-		offset_bottom = 178.0 - vp.y
+		offset_top = _top_offset
+		offset_bottom = (_top_offset + 130.0) - vp.y
 		return
 	var w := minf(560.0, vp.x - 66.0)
 	offset_right = -10.0
 	offset_left = -10.0 - w
-	offset_top = 48.0
+	offset_top = _top_offset
 	offset_bottom = -48.0
 
 
@@ -403,7 +412,7 @@ func _make_column_card(title: String, title_col: Color, bg: Color, border: Color
 	var pc := PanelContainer.new()
 	pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	pc.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	pc.add_theme_stylebox_override("panel", _sb(bg, border, 10, 8.0, 8.0))
+	pc.add_theme_stylebox_override("panel", _sb(bg, border, 1, 8.0, 8.0))
 	var outer := VBoxContainer.new()
 	outer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	outer.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -639,8 +648,7 @@ func _populate_partners(preferred_cid: int) -> void:
 			continue
 		if bool(c.get("at_war_with_player", false)):
 			continue
-		var ci: Dictionary = GameBridge.sim.call("get_country_info", cid)
-		if bool(ci.get("is_neighbor_of_player", false)):
+		if bool(c.get("is_neighbor_of_player", false)):
 			neighbors.append(c)
 		else:
 			others.append(c)
@@ -843,7 +851,7 @@ func _make_chip_row(label_txt: String, is_give: bool) -> Dictionary:
 	var pc := PanelContainer.new()
 	var col := Color(0.10, 0.24, 0.26, 0.90) if is_give else Color(0.26, 0.20, 0.08, 0.90)
 	var brd := Color(0.26, 0.78, 0.72, 0.90) if is_give else Color(0.94, 0.72, 0.24, 0.90)
-	pc.add_theme_stylebox_override("panel", _sb(col, brd, 6, 6.0, 3.0))
+	pc.add_theme_stylebox_override("panel", _sb(col, brd, 1, 6.0, 3.0))
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 4)
 	pc.add_child(hb)

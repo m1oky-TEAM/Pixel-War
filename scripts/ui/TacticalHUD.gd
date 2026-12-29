@@ -142,6 +142,7 @@ var _eco_region_ids: Array[int] = []
 var _eco_region_stats: Label
 var _eco_queue_box: VBoxContainer
 var _eco_queue_sig: String = ""
+var _bcard_preview_sig: String = ""
 var _laws_synced_cid: int = -1
 var _last_regions_cid: int = -1
 
@@ -349,8 +350,8 @@ func bind_controllers(ctrl: WorldMapController, pdlg: CountryPassportDialog, adl
 	if war_analyzer_dlg != null:
 		if not war_analyzer_dlg.peace_requested.is_connected(_on_peace_conference_open):
 			war_analyzer_dlg.peace_requested.connect(_on_peace_conference_open)
-		if war_analyzer_dlg.has_signal("transfer_aid_requested") and not war_analyzer_dlg.transfer_aid_requested.is_connected(_on_open_transfer_aid_for):
-			war_analyzer_dlg.transfer_aid_requested.connect(_on_open_transfer_aid_for)
+		if war_analyzer_dlg.has_signal("ally_help_requested") and not war_analyzer_dlg.ally_help_requested.is_connected(_on_open_transfer_aid_for):
+			war_analyzer_dlg.ally_help_requested.connect(_on_open_transfer_aid_for)
 		if war_analyzer_dlg.has_signal("country_dossier_requested") and not war_analyzer_dlg.country_dossier_requested.is_connected(_on_open_country_dossier):
 			war_analyzer_dlg.country_dossier_requested.connect(_on_open_country_dossier)
 	if un_charter_dlg != null:
@@ -753,7 +754,7 @@ func _build_ui() -> void:
 	var strip_defs := [
 		[120, "oil", "Топливо"],
 		[121, "steel", "Сталь"],
-		[125, "food", "Еда"],
+		[123, "food", "Еда"],
 		[124, "chip", "Чипы"],
 		[92, "uranium", "Уран"],
 		[127, "arms_crate", "Оружие"],
@@ -2080,7 +2081,7 @@ func _build_construction_tab() -> void:
 		["Верфь", "dockyard", "anchor", "vpk", "260 к. · 40 ст. · 12 дн.", "+флот (прибрежн. регион)", "Цена: 260 казны, 40 стали | Стройка: 12 дн.\nТолько в прибрежных регионах; строительство боевых и транспортных судов"],
 		["Ядерная шахта", "nuclear_silo", "nuke", "vpk", "850 к. · 120 ст. · 18 дн.", "пуск МБР, +обогащение", "Цена: 850 казны, 120 стали | Стройка: 18 дн.\nТребует изучения ядерной ветки; ускоряет обогащение и запускает МБР"],
 		["Бункер / ДОТ", "bunker", "bunker", "def", "170 к. · 35 ст. · 8 дн.", "+оборона, -потери в бою", "Цена: 170 казны, 35 стали | Стройка: 8 дн.\nСильно замедляет захват региона врагом и снижает потери защитников"],
-		["ПВО / ПРО", "aa_battery", "radar", "def", "340 к. · 40 ст. · 14 W", "+перехват авиа и ракет", "Цена: 340 казны, 40 стали, 14 вольфрама | Стройка: 10 дн.\nПерехватывает вражескую авиацию и ядерные ракеты в секторе"],
+		["ПВО / ПРО", "aa_battery", "radar", "def", "340 к. · 40 ст. · 14 вольфр. · 10 дн.", "+перехват авиа и ракет", "Цена: 340 казны, 40 стали, 14 вольфрама | Стройка: 10 дн.\nПерехватывает вражескую авиацию и ядерные ракеты в секторе"],
 		["Убежище ГО", "shelter", "shelter", "def", "150 к. · 20 ст. · 6 дн.", "-потери мирн. населения", "Цена: 150 казны, 20 стали | Стройка: 6 дн.\nЗащищает мирное население при бомбардировках и ядерных ударах"],
 	]
 	for bdef in buildings:
@@ -2143,7 +2144,14 @@ func _build_construction_tab() -> void:
 				AudioSynth.play_click()
 		)
 		grid.add_child(btn)
-		_build_card_entries.append({"node": btn, "cat": str(bdef[3])})
+		_build_card_entries.append({
+			"node": btn,
+			"cat": str(bdef[3]),
+			"key": bkey,
+			"cost_l": cost_l,
+			"eff_l": eff_l,
+			"base_tip": str(bdef[6]),
+		})
 
 	root.add_child(HSeparator.new())
 	var qh := Label.new()
@@ -3994,13 +4002,15 @@ func refresh_hud() -> void:
 		return
 
 	var iso := str(c.get("iso", ""))
-	var fsig := "%s|%s|%s|%s|%s|%s" % [iso, str(c.get("flag_layout", "")), str(c.get("flag_c1", "")), str(c.get("flag_c2", "")), str(c.get("flag_c3", "")), str(c.get("flag_emblem", ""))]
+	var has_cflag := bool(c.get("has_custom_flag", false))
+	var fatlas_v := int(c.get("flag_atlas_version", 0))
+	var fsig := "%s|%d|%d|%s|%s|%s|%s|%s" % [iso, 1 if has_cflag else 0, fatlas_v, str(c.get("flag_layout", "")), str(c.get("flag_c1", "")), str(c.get("flag_c2", "")), str(c.get("flag_c3", "")), str(c.get("flag_emblem", ""))]
 	if fsig != _last_flag_sig:
 		_last_flag_sig = fsig
 		_flag_btn.texture_normal = FlagGenerator.get_flag_texture(
 			str(c.get("flag_layout", "h_tri")), str(c.get("flag_c1", "#FFFFFF")),
 			str(c.get("flag_c2", "#0039A6")), str(c.get("flag_c3", "#D52B1E")),
-			str(c.get("flag_emblem", "none")), 48, 32, iso
+			str(c.get("flag_emblem", "none")), 96, 64, iso, has_cflag
 		)
 
 	var full_cname := ("%s — %s" % [GameBridge.player_nickname, str(c.get("name", ""))]) if GameBridge.is_multiplayer else str(c.get("name", ""))
@@ -4095,8 +4105,8 @@ func refresh_hud() -> void:
 	_army_lbl.text = "%d/%d" % [ucnt, sup_lim]
 	_army_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED if ucnt > sup_lim else DesignTokens.TEXT_PRIMARY)
 	var over_note := ("\nПРЕВЫШЕН ЛИМИТ СНАБЖЕНИЯ (+%.0f%%): содержание резко выросло, боеспособность снижена!" % over_pen) if ucnt > sup_lim else "\nСнабжение в норме (лимит растёт от военных заводов и инфраструктуры)"
-	_army_box.tooltip_text = "Дивизий: %d / лимит снабжения %d\nЛичный состав: %s чел.\nСодержание армии: -%.1f казны/д, -%.1f нефти/д\nЯдерный арсенал: %d такт., %d страт.%s" % [
-		ucnt, sup_lim, IconLibrary.format_int(army_p), upk_d, oil_d, nt, ns, over_note
+	_army_box.tooltip_text = "Действующая армия: %s чел. (%d див. / лимит %d)\nРезерв (мобилиз. пул): %s чел.\nСодержание армии: -%.1f казны/д, -%.1f топлива/д\nЯдерный арсенал: %d такт., %d страт.%s" % [
+		IconLibrary.format_int(army_p), ucnt, sup_lim, IconLibrary.format_int(mp), upk_d, oil_d, nt, ns, over_note
 	]
 
 	# 7. Активные войны
@@ -4126,20 +4136,37 @@ func refresh_hud() -> void:
 		_ping_lbl.text = "%d мс" % int(GameBridge.net.call("get_ping_ms"))
 	_refresh_net_diag()
 	_refresh_resource_strip(cid)
-	if _btn_nuke_tac != null and GameBridge.sim != null and GameBridge.sim.has_method("get_nuke_launch_preview"):
-		var ptac: Dictionary = GameBridge.sim.call("get_nuke_launch_preview", cid, float(c.get("cap_x", 0.0)), float(c.get("cap_y", 0.0)), false)
-		var tac_r := str(ptac.get("reason", ""))
+	if _btn_nuke_tac != null and GameBridge.sim != null:
+		var can_t_tech := bool(c.get("can_nuke_tactical", false))
+		var sbx_all_n := GameBridge.is_sandbox_enabled() and bool(GameBridge.sandbox_config.get("infinite_nukes", false))
+		var tac_ready := sbx_all_n or (can_t_tech and nt > 0)
+		var tac_r := ""
+		if tac_ready:
+			tac_r = "готов к запуску — кликните по цели врага на карте"
+		elif not can_t_tech:
+			tac_r = "не изучена технология «Тактическое ядерное оружие»"
+		else:
+			tac_r = "нет тактических боеголовок — соберите их в «Науке» или вкладке ВПК"
 		_btn_nuke_tac.text = "Такт. ЯО (%d)" % nt
-		_btn_nuke_tac.tooltip_text = "Тактический ядерный удар [Z]\nБоеголовки: %d\nСтатус: %s" % [
-			nt, ("готов к запуску — кликните по цели на карте" if bool(ptac.get("can_launch", false)) else tac_r)
-		]
-	if _btn_nuke_strat != null and GameBridge.sim != null and GameBridge.sim.has_method("get_nuke_launch_preview"):
-		var pstr: Dictionary = GameBridge.sim.call("get_nuke_launch_preview", cid, float(c.get("cap_x", 0.0)), float(c.get("cap_y", 0.0)), true)
-		var str_r := str(pstr.get("reason", ""))
+		_btn_nuke_tac.tooltip_text = "Тактический ядерный удар [Z]\nБоеголовки: %d\nСтатус: %s" % [nt, tac_r]
+	if _btn_nuke_strat != null and GameBridge.sim != null:
+		var can_s_tech := bool(c.get("can_nuke_strategic", false))
+		var sbx_all_s := GameBridge.is_sandbox_enabled() and bool(GameBridge.sandbox_config.get("infinite_nukes", false))
+		var silos_n := int(c.get("silos_count", 0))
+		var enr_u := float(c.get("enriched_uranium", 0.0))
+		var str_ready := sbx_all_s or (can_s_tech and ns > 0 and silos_n > 0)
+		var str_r := ""
+		if str_ready:
+			str_r = "готов к запуску — кликните по цели врага на карте"
+		elif not can_s_tech:
+			str_r = "не изучена технология «МБР / Стратегические ядерные силы»"
+		elif silos_n <= 0:
+			str_r = "нужна хотя бы 1 Ядерная шахта (постройте в «Строительстве»)"
+		else:
+			str_r = "нет стратегических МБР — накопите обогащённый уран и соберите боеголовку"
 		_btn_nuke_strat.text = "Страт. МБР (%d)" % ns
 		_btn_nuke_strat.tooltip_text = "Стратегическая МБР [Shift+Z]\nБоеголовки: %d | Шахт: %d | Обогащение: %.0f%%\nСтатус: %s" % [
-			ns, int(pstr.get("silos_count", 0)), float(pstr.get("enriched_uranium", 0.0)),
-			("готов к запуску — кликните по цели на карте" if bool(pstr.get("can_launch", false)) else str_r)
+			ns, silos_n, enr_u, str_r
 		]
 
 	if _drawer_open:
@@ -4212,8 +4239,13 @@ func _refresh_resource_strip(cid: int) -> void:
 		var days_ru := ("хватит на %d дн." % days_left) if days_left >= 0 else "запас стабилен"
 		if k == 123:
 			var farms_n := int(strip.get("farms_total", 0))
-			btn.tooltip_text = "%s (клик — открыть рынок)\nДобыча (вкл. %d агрокомпл.): +%.1f/д\nИмпорт / контракты: %+.1f/д\nСоюзная помощь: %+.1f/д\nПотребление (население + армия): -%.1f/д\nПереработка в товары (излишек): -%.1f/д\nСальдо/день: %+.1f/д\nЗапас: %.1f / %.0f (%s)" % [
-				str(it.get("name_ru", "Продовольствие")), farms_n, prod_f, tr_f, aid_f, army_f, ind_f, net_f, st_f, cap_f, days_ru
+			var fb_base := float(int(strip.get("food_base_prod", 0))) / 100.0
+			var fb_farm := float(int(strip.get("food_farm_prod", 0))) / 100.0
+			var fb_civ := float(int(strip.get("food_civ_cons", 0))) / 100.0
+			var fb_army := float(int(strip.get("food_army_cons", 0))) / 100.0
+			var fb_ind := float(int(strip.get("food_ind_cons", 0))) / 100.0
+			btn.tooltip_text = "%s (клик — открыть рынок)\nБазовое / регионы: +%.1f/д\nАгрокомплексы (%d шт.): +%.1f/д\nИмпорт / Экспорт: %+.1f/д\nСоюзная помощь: %+.1f/д\nПотребление гражданских: -%.1f/д\nПотребление армии: -%.1f/д\nПереработка в товары (излишек): -%.1f/д\nИтого/день: %+.1f/д\nЗапас / вместимость склада: %.1f / %.0f\nПрогноз: %s" % [
+				str(it.get("name_ru", "Продовольствие")), fb_base, farms_n, fb_farm, tr_f, aid_f, fb_civ, fb_army, fb_ind, net_f, st_f, cap_f, days_ru
 			]
 		else:
 			btn.tooltip_text = "%s (клик — открыть рынок)\nДобыча: +%.1f/д\nКонтракты: %+.1f/д\nСоюзная помощь: %+.1f/д\nРасход армии: -%.1f/д\nРасход заводов: -%.1f/д\nИтого: %+.1f/д\nСклад: %.1f / %.0f\nПрогноз: %s" % [
@@ -4253,6 +4285,8 @@ func _position_right_cards() -> void:
 		military_base_dlg.set_top_offset(top_y)
 	if country_action_dlg != null and country_action_dlg.has_method("set_top_offset"):
 		country_action_dlg.set_top_offset(top_y)
+	if territory_deal_dlg != null and territory_deal_dlg.has_method("set_top_offset"):
+		territory_deal_dlg.set_top_offset(top_y)
 
 
 func _sync_laws_from_country() -> void:
@@ -4278,9 +4312,45 @@ func _sync_laws_from_country() -> void:
 	_update_law_comparison_preview()
 
 
+func _refresh_building_cards(cid: int, rid: int) -> void:
+	if GameBridge.sim == null or not GameBridge.sim.has_method("get_building_preview_info"):
+		return
+	var prev: Dictionary = GameBridge.sim.call("get_building_preview_info", cid, rid)
+	if prev.is_empty():
+		return
+	var sig_parts: PackedStringArray = PackedStringArray([str(cid), str(rid)])
+	for ent in _build_card_entries:
+		var bkey := str(ent.get("key", ""))
+		if prev.has(bkey):
+			var bd: Dictionary = prev[bkey]
+			sig_parts.append("%s:%s:%s" % [bkey, str(bd.get("cost_text", "")), str(bd.get("effect_text", ""))])
+	var sig := "|".join(sig_parts)
+	if sig == _bcard_preview_sig:
+		return
+	_bcard_preview_sig = sig
+	for ent in _build_card_entries:
+		var bkey := str(ent.get("key", ""))
+		if not prev.has(bkey):
+			continue
+		var bd: Dictionary = prev[bkey]
+		var cost_l: Label = ent.get("cost_l") as Label
+		var eff_l: Label = ent.get("eff_l") as Label
+		var btn: Button = ent.get("node") as Button
+		var ctxt := str(bd.get("cost_text", ""))
+		var etxt := str(bd.get("effect_text", ""))
+		var ttxt := str(bd.get("tooltip", ""))
+		if cost_l != null and ctxt != "":
+			cost_l.text = ctxt
+		if eff_l != null and etxt != "":
+			eff_l.text = etxt
+		if btn != null and ttxt != "":
+			btn.tooltip_text = ttxt
+
+
 func _refresh_region_stats() -> void:
 	var rid := _get_selected_eco_region_id()
 	if rid <= 0 or GameBridge.sim == null: return
+	_refresh_building_cards(GameBridge.player_country_id, rid)
 	var r: Dictionary = GameBridge.sim.call("get_region_info", rid)
 	if r.is_empty(): return
 	var c_fast: Dictionary = GameBridge.sim.call("get_hud_fast_snapshot", GameBridge.player_country_id)
@@ -4707,14 +4777,16 @@ func _refresh_diplomacy_tab() -> void:
 		row.add_theme_constant_override("separation", 5)
 
 		var fl := TextureRect.new()
+		fl.custom_minimum_size = Vector2(28, 18)
+		fl.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		fl.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		fl.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		fl.texture = FlagGenerator.get_flag_texture(
 			str(c.get("flag_layout", "h_tri")), str(c.get("flag_c1", "#FFFFFF")),
 			str(c.get("flag_c2", "#0039A6")), str(c.get("flag_c3", "#D52B1E")),
-			str(c.get("flag_emblem", "none")), 28, 18, str(c.get("iso", ""))
+			str(c.get("flag_emblem", "none")), 96, 64, str(c.get("iso", "")),
+			bool(c.get("has_custom_flag", false))
 		)
-		fl.custom_minimum_size = Vector2(28, 18)
-		fl.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		fl.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		row.add_child(fl)
 
 		var open_b := Button.new()
@@ -5228,6 +5300,11 @@ func _apply_map_layer_hotkey(layer_idx: int) -> void:
 
 func _handle_escape_lifo() -> bool:
 	# Strictly closes ONE topmost open layer/modal per Esc press!
+	if _inmatch_coop_modal != null and _inmatch_coop_modal.visible:
+		_inmatch_coop_modal.visible = false
+		return true
+	if country_action_dlg != null and country_action_dlg.has_method("close_submodals") and country_action_dlg.close_submodals():
+		return true
 	if settings_dlg != null and settings_dlg.visible:
 		settings_dlg.close_dialog()
 		return true
@@ -5247,6 +5324,8 @@ func _handle_escape_lifo() -> bool:
 		war_analyzer_dlg.visible = false
 		return true
 	if un_charter_dlg != null and un_charter_dlg.visible:
+		if un_charter_dlg.has_method("dismiss_confirm_overlay") and un_charter_dlg.dismiss_confirm_overlay():
+			return true
 		un_charter_dlg.close_dossier()
 		return true
 	if military_base_dlg != null and military_base_dlg.visible:

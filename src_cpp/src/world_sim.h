@@ -396,6 +396,7 @@ struct RegionData {
     int32_t uranium_mines = 0;
     int32_t farms = 2;
     int32_t min_x = 0, max_x = 0, min_y = 0, max_y = 0; // Cached pixel bbox for O(bbox) bunker/AA paint
+    bool is_small_island = false; // Precomputed in rebuild_region_cell_counts() for O(1) overstack check
 };
 
 struct CountryData {
@@ -415,6 +416,11 @@ struct CountryData {
     uint32_t flag_c2 = 0x0039A6;
     uint32_t flag_c3 = 0xD52B1E;
     std::string flag_emblem = "none";
+    bool has_custom_flag = false;
+    std::string cosmetic_tag;
+    std::string base_name;
+    int32_t capital_move_cooldown_days = 0;
+    int32_t oob_standing_divisions = 0;
 
     std::string government = "democracy";
     int32_t conscription_law = 1;
@@ -610,6 +616,7 @@ struct UnitData {
     bool surrogate_built = false;       // true if assembled with rare-metal surrogate slowdown
 
     int64_t cached_manpower_cost = 10000;
+    int32_t personnel_count = 0; // Full-strength real manpower represented by this division/wing/task group
     double cached_daily_upkeep = 3.0;
     double cached_daily_oil = 0.2;
     // Runtime-only kinematics velocity (cells/sim_tick) & MP priority boost (NOT serialized in .pwsave)
@@ -1062,6 +1069,29 @@ private:
         int16_t ally_near_cnt = 0;
         uint8_t flags = 0; // bit0=has_enemy, bit1=has_ally_tgt, bit2=has_threat
     };
+    struct AiFrontState {
+        int32_t enemy_id = 0;
+        float threat_x = 0.0f;
+        float threat_y = 0.0f;
+        float front_anchor_x = 0.0f;
+        float front_anchor_y = 0.0f;
+        float front_nx = 1.0f;
+        float front_ny = 0.0f;
+        float weak_flank_x = 0.0f;
+        float weak_flank_y = 0.0f;
+        float enemy_art_x = -1.0f;
+        float enemy_art_y = -1.0f;
+        int32_t enemy_total_near = 0;
+        int32_t enemy_inf_near = 0;
+        int32_t enemy_arm_near = 0;
+        int32_t enemy_art_near = 0;
+        float enemy_near_power = 0.0f;
+        float terrain_hardness = 0.0f;
+        int32_t threatened_region_id = -1;
+        bool is_overland = false;
+        bool under_invasion = false;
+        bool has_weak_flank = false;
+    };
     struct CountryAiState {
         int32_t primary_enemy_id = 0;
         float threat_x = 0.0f;
@@ -1083,6 +1113,10 @@ private:
         uint64_t last_eval_tick = 0;
         int32_t last_mob_day = -1000;
         uint64_t last_train_tick = 0;
+        // Multi-front operational state (runtime-only, rebuilt during staggered wartime planning)
+        std::vector<AiFrontState> fronts;
+        int32_t last_monthly_plan_day = -40;
+        int32_t last_formable_check_day = -60;
         // Utility AI Geopolitical Brain (seed-driven, serialized in .pwsave!)
         // 0=Defensive, 1=Economic, 2=MaritimeTrade, 3=Technological, 4=Diplomatic, 5=Opportunistic
         uint8_t doctrine = 0;
@@ -1316,6 +1350,55 @@ private:
     std::unordered_map<std::string, size_t> tech_index;
     std::vector<UnitTypeDef> unit_catalog;
     std::unordered_map<std::string, size_t> unit_index;
+
+    // Data-driven Real World Armies OOB (data/real_armies_oob.json) & Country Cosmetics/Formables (data/country_cosmetics.json)
+    struct RealArmyOobEntry {
+        int64_t active_personnel = 0;
+        int64_t reserve_personnel = 0;
+        float armor_score = 0.22f;
+        float artillery_score = 0.14f;
+        float air_score = 0.08f;
+        float navy_score = 0.06f;
+        int32_t tech_tier_hint = 1;
+        std::vector<std::string> extra_techs;
+    };
+    struct CosmeticVariantDef {
+        std::string name;
+        std::string color_hex;
+        std::string flag_layout;
+        std::string flag_c1;
+        std::string flag_c2;
+        std::string flag_c3;
+        std::string flag_emblem;
+    };
+    struct FormableNationDef {
+        std::string id;
+        std::string name;
+        std::string desc;
+        std::string color_hex;
+        std::string flag_layout;
+        std::string flag_c1;
+        std::string flag_c2;
+        std::string flag_c3;
+        std::string flag_emblem;
+        std::vector<std::string> eligible_isos;
+        std::vector<std::string> required_core_isos;
+        float min_core_ratio = 0.65f;
+        std::vector<int32_t> resolved_required_regions;
+        std::vector<int32_t> resolved_required_capitals;
+    };
+    int32_t oob_inf_personnel = 15000;
+    int32_t oob_armor_personnel = 12000;
+    int32_t oob_art_personnel = 8000;
+    int32_t oob_air_personnel = 4000;
+    int32_t oob_navy_personnel = 5000;
+    std::unordered_map<std::string, RealArmyOobEntry> real_armies_oob;
+    std::unordered_map<std::string, std::unordered_map<std::string, CosmeticVariantDef>> gov_cosmetics_by_iso;
+    std::unordered_map<std::string, std::string> iso_adjectives_ru;
+    std::unordered_map<std::string, std::string> union_pair_names_ru;
+    std::vector<FormableNationDef> formable_nations;
+    uint64_t flag_atlas_version = 1;
+    std::unordered_map<int32_t, uint64_t> net_last_passport_hash;
 
     std::vector<SimEvent> recent_events;
     std::mt19937 rng{20260401};
@@ -1559,6 +1642,17 @@ private:
     static uint8_t unit_type_to_code(const std::string &type_id);
 
     void load_tech_and_unit_catalogs(const String &tech_json_path, const String &units_json_path);
+    void load_real_armies_oob(const String &oob_json_path);
+    void load_country_cosmetics(const String &cosmetics_json_path);
+    void resolve_formables_for_loaded_world();
+    void update_country_dynamic_cosmetics(int32_t cid, bool allow_flag_change = true);
+    void apply_puppet_cosmetic_name(int32_t colony_id, int32_t overlord_id);
+    void apply_union_cosmetic_name(int32_t winner_id, const std::string &absorbed_iso, const std::string &absorbed_name);
+    double compute_country_eco_multipliers(const CountryData &c, const CountryEcoProfile &e, const CountryEcoAcc &a,
+                                           double *out_mine_scale = nullptr, double *out_farm_eff = nullptr,
+                                           double *out_power_eff = nullptr, double *out_goods_ok = nullptr) const;
+    void step_peacetime_monthly_ai(CountryData &c);
+    void calibrate_starting_farms();
     void recompute_country_aggregates();
     void recompute_supply_encirclements();
     void rebuild_country_neighbors();
@@ -1786,6 +1880,12 @@ public:
     void editor_rename_region_and_city(int32_t region_id, const String &region_name,
                                        const String &city_name, bool set_capital, float cap_x, float cap_y);
     void cmd_update_country_passport(int32_t country_id, const Dictionary &passport);
+    Dictionary cmd_move_capital(int32_t country_id, int32_t target_region_id);
+    Array get_available_formables(int32_t country_id) const;
+    Dictionary cmd_proclaim_formable(int32_t country_id, const String &formable_id);
+    int64_t get_flag_atlas_version() const { return static_cast<int64_t>(flag_atlas_version); }
+    Dictionary get_building_preview_info(int32_t country_id, int32_t region_id) const;
+    Dictionary get_country_oob_stats(int32_t country_id) const;
 
     // Simulation Step & Authoritative Commands
     void step_tick();

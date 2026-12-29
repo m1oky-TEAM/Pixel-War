@@ -423,18 +423,33 @@ Dictionary PixelWarSim::get_hud_fast_snapshot(int32_t country_id) const {
     int64_t army_pers = 0;
     double base_upk = 0.0;
     double oil_need_d = 0.0;
+    const bool at_war = !c.wars_with.empty();
     for (const UnitData &u : units.dense()) {
-        if (u.country_id != country_id) continue;
+        if (u.country_id != country_id || u.hp <= 0.0f) continue;
         u_cnt++;
-        double hp_frac = std::clamp(static_cast<double>(u.hp) / std::max(1.0, static_cast<double>(u.max_hp)), 0.1, 1.0);
-        army_pers += static_cast<int64_t>(std::llround(static_cast<double>(u.cached_manpower_cost) * hp_frac));
-        base_upk += u.cached_daily_upkeep;
-        oil_need_d += u.cached_daily_oil;
+        double hp_frac = std::clamp(static_cast<double>(u.hp) / std::max(1.0, static_cast<double>(u.max_hp)), 0.05, 1.0);
+        int64_t p_full = (u.personnel_count > 0) ? static_cast<int64_t>(u.personnel_count) : u.cached_manpower_cost;
+        army_pers += static_cast<int64_t>(std::llround(static_cast<double>(p_full) * hp_frac));
+        double field_up_m = at_war ? (u.in_combat ? 1.12 : 0.82) : 0.42;
+        if (u.domain == 0 && !u.cached_is_armor) {
+            double gdp_p10m = std::max(1.0, c.gdp_billions) / std::max(0.25, static_cast<double>(std::max<int64_t>(1, c.total_population)) / 10000000.0);
+            double wage_m = std::clamp(std::pow(gdp_p10m / 120.0, 0.28), 0.36, 1.15);
+            field_up_m *= wage_m;
+        }
+        const double gar_upk_m = (u.garrison_base_id > 0) ? (field_up_m * 0.55) : field_up_m;
+        double gar_oil_m = at_war ? 0.72 : 0.38;
+        if (u.garrison_base_id > 0) gar_oil_m = 0.22;
+        else if (u.in_combat || (u.domain == 1 && u.air_mission >= 1 && u.air_mission <= 3)) gar_oil_m = 2.20;
+        else if (u.combat_state == static_cast<uint8_t>(UnitCombatState::MOVING) ||
+                 u.combat_state == static_cast<uint8_t>(UnitCombatState::ADVANCING_IN_COMBAT) ||
+                 (u.domain == 2 && u.naval_mission != static_cast<uint8_t>(NavalMission::IDLE))) gar_oil_m = 1.45;
+        base_upk += u.cached_daily_upkeep * gar_upk_m;
+        oil_need_d += u.cached_daily_oil * gar_oil_m;
     }
-    const int32_t sup_limit = std::clamp(c.cached_supply_limit, 5, 65);
+    const int32_t sup_limit = (sandbox.enabled && sandbox.unlimited_supply_cap) ? 9999 : std::clamp(c.cached_supply_limit, 8, 420);
     const int32_t mil_total = c.cached_mil_factories;
-    double army_upk = base_upk;
-    if (u_cnt > sup_limit) {
+    double army_upk = (sandbox.enabled && sandbox.free_army_upkeep) ? 0.0 : base_upk;
+    if (!(sandbox.enabled && sandbox.free_army_upkeep) && u_cnt > sup_limit) {
         double excess = static_cast<double>(u_cnt - sup_limit) / static_cast<double>(std::max(1, sup_limit));
         army_upk *= (1.0 + excess * 2.5);
     }
@@ -460,6 +475,9 @@ Dictionary PixelWarSim::get_hud_fast_snapshot(int32_t country_id) const {
     d[k_fl_c2] = String::utf8(color_hex_u32(c.flag_c2).c_str());
     d[k_fl_c3] = String::utf8(color_hex_u32(c.flag_c3).c_str());
     d[k_fl_emb] = String::utf8(c.flag_emblem.c_str());
+    d["has_custom_flag"] = c.has_custom_flag;
+    d["cosmetic_tag"] = String::utf8(c.cosmetic_tag.c_str());
+    d["flag_atlas_version"] = static_cast<int64_t>(flag_atlas_version);
     d[k_treasury] = c.treasury;
     d[k_daily_inc] = c.daily_income;
     d[k_gdp] = c.gdp_billions;

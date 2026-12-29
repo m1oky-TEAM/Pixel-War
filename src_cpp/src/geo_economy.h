@@ -274,6 +274,13 @@ struct CountryEcoProfile {
     int32_t fuel_combat_pen_pct = 0;
     bool fuel_air_grounded = false;
 
+    // Exact daily FOOD breakdown (QTY_SCALE hundredths/day, exposed in HUD tooltip & economy dialog)
+    int64_t daily_food_base_prod = 0;
+    int64_t daily_food_farm_prod = 0;
+    int64_t daily_food_civ_cons = 0;
+    int64_t daily_food_army_cons = 0;
+    int64_t daily_food_ind_cons = 0;
+
     // Compact per-partner tariff overrides (small flat vector: <partner_cid, tariff_bps>)
     std::vector<std::pair<int32_t, int32_t>> partner_tariffs;
     // Closed borders / transit bans against specific countries

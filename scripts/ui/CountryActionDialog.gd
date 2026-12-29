@@ -1058,12 +1058,15 @@ func refresh_content() -> void:
 		return
 
 	var iso := str(tc.get("iso", ""))
+	var has_cflag := bool(tc.get("has_custom_flag", false))
+	_flag_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_flag_rect.texture = FlagGenerator.get_flag_texture(
 		str(tc.get("flag_layout", "h_tri")), str(tc.get("flag_c1", "#FFFFFF")),
 		str(tc.get("flag_c2", "#0039A6")), str(tc.get("flag_c3", "#D52B1E")),
-		str(tc.get("flag_emblem", "none")), 92, 60, iso
+		str(tc.get("flag_emblem", "none")), 96, 64, iso, has_cflag
 	)
-	var emb := "eagle" if iso == "RUS" else str(tc.get("flag_emblem", "shield"))
+	var emb_raw := str(tc.get("flag_emblem", "none"))
+	var emb := "eagle" if (not has_cflag and iso == "RUS" and (emb_raw == "" or emb_raw == "none")) else (emb_raw if emb_raw != "" and emb_raw != "none" else "shield")
 	_emblem_rect.texture = FlagGenerator.get_emblem_texture(emb, 44)
 	_name_lbl.text = "%s (%s)" % [str(tc.get("name", "")), str(tc.get("capital", ""))]
 	var mp_pl_lbl := GameBridge.get_country_players_label(_target_cid) if GameBridge.is_multiplayer else ""
@@ -1104,7 +1107,8 @@ func refresh_content() -> void:
 	_pop_val.text = IconLibrary.format_int(int(tc.get("population", 0)))
 	var ucnt := int(tc.get("unit_count", 0))
 	var apers := int(tc.get("army_personnel", 0))
-	_army_val.text = "%d див. (~%s)" % [ucnt, IconLibrary.format_pop_short(apers)]
+	var res_mp := int(tc.get("manpower", 0))
+	_army_val.text = "%s (%d див.) | Резерв: %s" % [IconLibrary.format_pop_short(apers), ucnt, IconLibrary.format_pop_short(res_mp)]
 
 	var al_name := str(tc.get("alliance_name", ""))
 	var allies_arr: Array = tc.get("allies", [])
@@ -1347,7 +1351,7 @@ func _on_nuke_pressed() -> void:
 	var ty := float(tc.get("cap_y", 0.0))
 	if GameBridge.sim.has_method("get_nuke_launch_preview"):
 		var nprev: Dictionary = GameBridge.sim.call("get_nuke_launch_preview", GameBridge.player_country_id, tx, ty, use_strat)
-		if not bool(nprev.get("can_launch", false)):
+		if not bool(nprev.get("valid", false)):
 			var nreason := str(nprev.get("reason", "Ядерный удар недоступен."))
 			_show_diplomatic_reply(str(tc.get("name", "Цель")), false, nreason)
 			AudioSynth.play_diplo_reject()
@@ -1615,3 +1619,10 @@ func _open_relation_dossier_modal() -> void:
 	cb.pressed.connect(func(): _rel_dossier_modal.close_dossier())
 	_rel_dossier_modal.footer_hbox.add_child(cb)
 	_rel_dossier_modal.open_dossier()
+
+
+func close_submodals() -> bool:
+	if _rel_dossier_modal != null and _rel_dossier_modal.visible:
+		_rel_dossier_modal.close_dossier()
+		return true
+	return false

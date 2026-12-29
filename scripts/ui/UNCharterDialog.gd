@@ -666,7 +666,8 @@ func _rebuild_blocs_section(blocs: Array, my_cid: int) -> void:
 			fl.texture = FlagGenerator.get_flag_texture(
 				str(mb.get("flag_layout", "h_tri")), str(mb.get("flag_c1", "#FFFFFF")),
 				str(mb.get("flag_c2", "#0039A6")), str(mb.get("flag_c3", "#D52B1E")),
-				str(mb.get("flag_emblem", "none")), 96, 64, str(mb.get("iso", ""))
+				str(mb.get("flag_emblem", "none")), 96, 64, str(mb.get("iso", "")),
+				bool(mb.get("has_custom_flag", false))
 			)
 			rhb.add_child(fl)
 
@@ -816,3 +817,16 @@ func _confirm_bloc_action(title_ru: String, body_ru: String, on_yes: Callable) -
 		AudioSynth.play_click()
 	)
 	brow.add_child(b_no)
+
+
+func dismiss_confirm_overlay() -> bool:
+	var prev := find_child("BlocConfirmOverlay", true, false)
+	if prev != null:
+		prev.queue_free()
+		return true
+	return false
+
+
+func close_dossier() -> void:
+	dismiss_confirm_overlay()
+	super.close_dossier()

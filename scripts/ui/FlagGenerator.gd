@@ -18,71 +18,90 @@ static func _parse_hex(hex_str: String, fallback: Color) -> Color:
 	return Color.from_string(s, fallback)
 
 
-static func get_flag_texture(layout: String, c1_hex: String, c2_hex: String, c3_hex: String,
-		emblem: String = "none", width: int = 96, height: int = 64, iso_code: String = "") -> ImageTexture:
-	# Explicit authentic state flag overrides
-	if iso_code == "RUS":
-		layout = "h_tri"
-		c1_hex = "#FFFFFF"
-		c2_hex = "#0039A6"
-		c3_hex = "#D52B1E"
-		emblem = "none"
-	elif iso_code == "USA":
-		layout = "usa"
-		c1_hex = "#B22234"
-		c2_hex = "#FFFFFF"
-		c3_hex = "#3C3B6E"
-		emblem = "none"
-	elif iso_code == "VAT":
-		layout = "vatican"
-		c1_hex = "#FFE000"
-		c2_hex = "#FFFFFF"
-		c3_hex = "#D4AF37"
-		emblem = "none"
-	elif iso_code == "CHN":
-		layout = "china"
-		c1_hex = "#DE2910"
-		c2_hex = "#FFDE00"
-		c3_hex = "#DE2910"
-		emblem = "none"
-	elif iso_code == "VNM":
-		layout = "vietnam"
-		c1_hex = "#DA251D"
-		c2_hex = "#FFFF00"
-		c3_hex = "#DA251D"
-		emblem = "none"
-	elif iso_code == "GBR":
-		layout = "union_jack"
-		c1_hex = "#012169"
-		c2_hex = "#FFFFFF"
-		c3_hex = "#C8102E"
-		emblem = "none"
-	elif iso_code == "GRC":
-		layout = "greece"
-		c1_hex = "#0D5EAF"
-		c2_hex = "#FFFFFF"
-		c3_hex = "#0D5EAF"
-		emblem = "none"
+static func _resolve_flag_spec(layout: String, c1_hex: String, c2_hex: String, c3_hex: String,
+		emblem: String, iso_code: String, has_custom_flag: bool) -> Array:
+	var lay := layout.strip_edges()
+	var c1 := c1_hex
+	var c2 := c2_hex
+	var c3 := c3_hex
+	var emb := emblem
+	# Authentic ISO defaults apply ONLY when the country has NOT customized its flag/cosmetics
+	# AND still carries an empty or legacy metadata placeholder!
+	if not has_custom_flag:
+		if lay.is_empty():
+			match iso_code:
+				"RUS": lay = "h_tri"; c1 = "#FFFFFF"; c2 = "#0039A6"; c3 = "#D52B1E"; emb = "none"
+				"USA": lay = "usa"; c1 = "#B22234"; c2 = "#FFFFFF"; c3 = "#3C3B6E"; emb = "none"
+				"VAT": lay = "vatican"; c1 = "#FFE000"; c2 = "#FFFFFF"; c3 = "#D4AF37"; emb = "none"
+				"CHN": lay = "china"; c1 = "#DE2910"; c2 = "#FFDE00"; c3 = "#DE2910"; emb = "none"
+				"VNM": lay = "vietnam"; c1 = "#DA251D"; c2 = "#FFFF00"; c3 = "#DA251D"; emb = "none"
+				"GBR": lay = "union_jack"; c1 = "#012169"; c2 = "#FFFFFF"; c3 = "#C8102E"; emb = "none"
+				"GRC": lay = "greece"; c1 = "#0D5EAF"; c2 = "#FFFFFF"; c3 = "#0D5EAF"; emb = "none"
+				_: lay = "h_tri"
+		elif iso_code == "GRC" and lay == "usa" and c1.to_upper() == "#0D5EAF" and c2.to_upper() == "#FFFFFF":
+			lay = "greece"
+		elif iso_code == "VNM" and lay == "china" and c1.to_upper() == "#DA251D" and c2.to_upper() == "#FFFF00":
+			lay = "vietnam"
+	if lay.is_empty():
+		lay = "h_tri"
+	return [lay, c1, c2, c3, emb]
 
-	var base_key := "%s|%s|%s|%s|%s|%s" % [iso_code, layout, c1_hex, c2_hex, c3_hex, emblem]
-	var key := "%s|%d|%d" % [base_key, width, height]
+
+static func get_flag_image(layout: String, c1_hex: String, c2_hex: String, c3_hex: String,
+		emblem: String = "none", width: int = 96, height: int = 64, iso_code: String = "",
+		has_custom_flag: bool = false) -> Image:
+	var spec := _resolve_flag_spec(layout, c1_hex, c2_hex, c3_hex, emblem, iso_code, has_custom_flag)
+	var lay: String = spec[0]
+	var c1s: String = spec[1]
+	var c2s: String = spec[2]
+	var c3s: String = spec[3]
+	var embs: String = spec[4]
+	var base_key := "%s|%s|%s|%s|%s" % [lay, c1s, c2s, c3s, embs]
+	if not _canonical_img_cache.has(base_key):
+		var _tex := get_flag_texture(lay, c1s, c2s, c3s, embs, 96, 64, "", true)
+	var canon: Image = _canonical_img_cache.get(base_key, null)
+	if canon == null:
+		return Image.create(maxi(4, width), maxi(4, height), false, Image.FORMAT_RGBA8)
+	if width == 96 and height == 64:
+		return canon
+	var img_copy := canon.duplicate()
+	img_copy.resize(maxi(4, width), maxi(4, height), Image.INTERPOLATE_NEAREST)
+	return img_copy
+
+
+static func get_flag_texture(layout: String, c1_hex: String, c2_hex: String, c3_hex: String,
+		emblem: String = "none", width: int = 96, height: int = 64, iso_code: String = "",
+		has_custom_flag: bool = false) -> ImageTexture:
+	var spec := _resolve_flag_spec(layout, c1_hex, c2_hex, c3_hex, emblem, iso_code, has_custom_flag)
+	layout = spec[0]
+	c1_hex = spec[1]
+	c2_hex = spec[2]
+	c3_hex = spec[3]
+	emblem = spec[4]
+
+	# Normalized canonical key (independent of ISO so custom/cosmetic flags never collide or duplicate!)
+	var base_key := "%s|%s|%s|%s|%s" % [layout, c1_hex, c2_hex, c3_hex, emblem]
+	var use_canonical := (width == 96 and height == 64) or (width >= 48 and height >= 32)
+	var key := base_key if use_canonical else ("%s|%d|%d" % [base_key, width, height])
 	if _flag_cache.has(key):
 		return _flag_cache[key]
 	if _flag_cache.size() >= MAX_FLAG_CACHE_ENTRIES:
 		_flag_cache.clear()
-	if _canonical_img_cache.size() >= 320:
+	if _canonical_img_cache.size() >= 384:
 		_canonical_img_cache.clear()
 
-	# Render canonical 96x64 flag image ONCE per country and derive smaller crisp pixel sizes via nearest downsample
-	if width <= 96 and height <= 64 and not (width == 96 and height == 64):
+	# Render canonical 96x64 flag image ONCE; only create small icon copy if caller needs exact small Button.icon size
+	if not use_canonical:
 		if not _canonical_img_cache.has(base_key):
-			var _canon_tex := get_flag_texture(layout, c1_hex, c2_hex, c3_hex, emblem, 96, 64, iso_code)
+			var _canon_tex := get_flag_texture(layout, c1_hex, c2_hex, c3_hex, emblem, 96, 64, "", true)
 		if _canonical_img_cache.has(base_key):
 			var src_img: Image = (_canonical_img_cache[base_key] as Image).duplicate()
 			src_img.resize(maxi(4, width), maxi(4, height), Image.INTERPOLATE_NEAREST)
 			var derived := ImageTexture.create_from_image(src_img)
 			_flag_cache[key] = derived
 			return derived
+	width = 96
+	height = 64
 
 	var img := Image.create(width, height, false, Image.FORMAT_RGBA8)
 	var c1 := _parse_hex(c1_hex, Color.WHITE)

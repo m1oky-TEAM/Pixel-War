@@ -20,7 +20,7 @@ var _deploy_front_btn: Button
 var _upgrade_btn: Button
 var _feedback_lbl: Label
 var _last_base_sig: String = ""
-var _top_clearance: float = 48.0
+var _top_clearance: float = 74.0
 
 
 func _ready() -> void:
@@ -58,6 +58,10 @@ func set_top_clearance(y_px: float) -> void:
 		return
 	_top_clearance = clamped
 	_fit_to_viewport()
+
+
+func set_top_offset(y_px: float) -> void:
+	set_top_clearance(y_px)
 
 
 func _build_ui() -> void:

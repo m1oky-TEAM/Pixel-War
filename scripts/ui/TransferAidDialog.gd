@@ -7,7 +7,7 @@ extends PanelContainer
 
 signal transfer_completed(ok: bool, message: String)
 
-const KEY_COMM_PRIORITY := [120, 121, 125, 124, 92, 127, 79, 122, 119, 123, 22, 74, 29, 13, 3, 27, 14, 126]
+const KEY_COMM_PRIORITY := [120, 121, 123, 124, 92, 127, 79, 125, 122, 119, 22, 74, 29, 13, 3, 27, 14, 126]
 const EQUIP_CATALOG := [
 	["", "Вооружения ВПК (ящики со склада)"],
 	["mbt", "Танковая дивизия (ОБТ)"],

@@ -1051,6 +1051,8 @@ Dictionary PixelWarSim::cmd_leave_alliance(int32_t actor_id, int32_t alliance_id
             mm.erase(std::remove(mm.begin(), mm.end(), actor_id), mm.end());
             auto &am = ca->mil_access_with;
             am.erase(std::remove(am.begin(), am.end(), m), am.end());
+            cmd_recall_expeditionary(actor_id, m);
+            cmd_recall_expeditionary(m, actor_id);
             adjust_relations_internal(actor_id, m, -18.0);
             truce_until_tick[pack_country_pair(actor_id, m)] = std::max(truce_until_tick[pack_country_pair(actor_id, m)], sim_tick + 360ULL);
         }
@@ -2684,6 +2686,39 @@ void PixelWarSim::serialize_geo_economy_v10(std::vector<uint8_t> &out_buf) const
     w.pod(sandbox.disable_diplo_cooldowns);
     w.pod(sandbox.allow_country_switch);
     w.pod(sandbox_start_mult_applied);
+
+    // Optional backward-compatible tail: Real Armies OOB + Passport Cosmetics + Food Breakdown ("OOB1")
+    constexpr uint32_t kOob1Magic = 0x4F4F4231u;
+    w.pod(kOob1Magic);
+    std::vector<int32_t> sorted_cids;
+    sorted_cids.reserve(countries.size());
+    for (const auto &ckv : countries) sorted_cids.push_back(ckv.first);
+    std::sort(sorted_cids.begin(), sorted_cids.end());
+    w.pod(static_cast<uint32_t>(sorted_cids.size()));
+    for (int32_t cid : sorted_cids) {
+        const CountryData &c = countries.at(cid);
+        w.pod(c.id);
+        w.pod(c.has_custom_flag);
+        w.str(c.cosmetic_tag);
+        w.str(c.base_name);
+        w.pod(c.capital_move_cooldown_days);
+        w.pod(c.oob_standing_divisions);
+    }
+    w.pod(static_cast<uint32_t>(units.size()));
+    for (const UnitData &u : units.dense()) {
+        w.pod(u.id);
+        w.pod(u.personnel_count);
+    }
+    w.pod(static_cast<uint32_t>(country_eco.size()));
+    for (const CountryEcoProfile &e : country_eco) {
+        w.pod(e.active);
+        if (!e.active) continue;
+        w.pod(e.daily_food_base_prod);
+        w.pod(e.daily_food_farm_prod);
+        w.pod(e.daily_food_civ_cons);
+        w.pod(e.daily_food_army_cons);
+        w.pod(e.daily_food_ind_cons);
+    }
 }
 
 bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, size_t &pos) {
@@ -3126,6 +3161,61 @@ bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, 
             sandbox_start_mult_applied = r.pod<bool>();
         }
     }
+    if (r.ok && r.pos + sizeof(uint32_t) <= size) {
+        uint32_t magic6 = r.pod<uint32_t>();
+        if (r.ok && magic6 == 0x4F4F4231u) {
+            uint32_t cn = r.pod<uint32_t>();
+            if (r.ok && cn < 4096u) {
+                for (uint32_t i = 0; i < cn && r.ok; ++i) {
+                    int32_t cid = r.pod<int32_t>();
+                    bool hcf = r.pod<bool>();
+                    std::string ctag = r.str();
+                    std::string bname = r.str();
+                    int32_t cmcd = r.pod<int32_t>();
+                    int32_t oobd = r.pod<int32_t>();
+                    if (r.ok && countries.count(cid)) {
+                        CountryData &c = countries[cid];
+                        c.has_custom_flag = hcf;
+                        c.cosmetic_tag = std::move(ctag);
+                        c.base_name = bname.empty() ? c.name : std::move(bname);
+                        c.capital_move_cooldown_days = cmcd;
+                        c.oob_standing_divisions = oobd;
+                    }
+                }
+            }
+            uint32_t un = r.pod<uint32_t>();
+            if (r.ok && un < 100000u) {
+                for (uint32_t i = 0; i < un && r.ok; ++i) {
+                    uint64_t uid = r.pod<uint64_t>();
+                    int32_t pcnt = r.pod<int32_t>();
+                    if (r.ok) {
+                        if (UnitData *up = units.find_ptr(uid)) up->personnel_count = pcnt;
+                    }
+                }
+            }
+            uint32_t en = r.pod<uint32_t>();
+            if (r.ok && en < 4096u) {
+                for (uint32_t i = 0; i < en && r.ok; ++i) {
+                    bool act = r.pod<bool>();
+                    if (!act) continue;
+                    int64_t fb = r.pod<int64_t>();
+                    int64_t ff = r.pod<int64_t>();
+                    int64_t fc = r.pod<int64_t>();
+                    int64_t fa = r.pod<int64_t>();
+                    int64_t fi = r.pod<int64_t>();
+                    if (r.ok && i < country_eco.size() && country_eco[i].active) {
+                        country_eco[i].daily_food_base_prod = fb;
+                        country_eco[i].daily_food_farm_prod = ff;
+                        country_eco[i].daily_food_civ_cons = fc;
+                        country_eco[i].daily_food_army_cons = fa;
+                        country_eco[i].daily_food_ind_cons = fi;
+                    }
+                }
+            }
+            flag_atlas_version++;
+        }
+    }
+    resolve_formables_for_loaded_world();
     sync_all_legacy_from_eco();
     pos = r.pos;
     return r.ok;

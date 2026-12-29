@@ -2314,15 +2314,18 @@ func _select_country(cid: int) -> void:
 		_selected_country_id = cid
 	var c: Dictionary = _country_meta_by_id[cid]
 	var iso := str(c.get("iso", ""))
+	var has_cflag := bool(c.get("has_custom_flag", false))
+	_show_flag_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_show_flag_rect.texture = FlagGenerator.get_flag_texture(
 		str(c.get("flag_layout", "h_tri")),
 		str(c.get("flag_c1", "#FFFFFF")),
 		str(c.get("flag_c2", "#0039A6")),
 		str(c.get("flag_c3", "#D52B1E")),
 		str(c.get("flag_emblem", "none")),
-		150, 98, iso
+		96, 64, iso, has_cflag
 	)
-	var emb := "eagle" if iso == "RUS" else str(c.get("flag_emblem", "shield"))
+	var emb_raw := str(c.get("flag_emblem", "none"))
+	var emb := "eagle" if (not has_cflag and iso == "RUS" and (emb_raw == "" or emb_raw == "none")) else (emb_raw if emb_raw != "" and emb_raw != "none" else "shield")
 	_show_emblem_rect.texture = FlagGenerator.get_emblem_texture(emb, 64)
 	_show_name_lbl.text = str(c.get("name", ""))
 	_show_sub_lbl.text = "Валюта: %s (%s)" % [str(c.get("currency_name", "")), str(c.get("currency_code", ""))]

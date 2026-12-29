@@ -897,6 +897,8 @@ func _process_network_messages() -> void:
 						push_warning("[Pixel-War MP SEC] Rejected unauthorized TERRITORY_DEAL_RESPONSE from peer=%d for target_cid=%d" % [peer_id, target_cid_chk])
 						continue
 					var res2: Dictionary = sim.call("cmd_execute_territory_deal", deal_d, true)
+					if bool(res2.get("ok", false)) and net != null and net.call("is_server_running"):
+						host_broadcast_paced_resync("Обмен территориями")
 					if net != null and net.has_method("broadcast_lobby_packet"):
 						var res_pkt := {"done": true, "ok": bool(res2.get("ok", false)), "message": str(res2.get("message", ""))}
 						net.call("broadcast_lobby_packet", 9, JSON.stringify(res_pkt).to_utf8_buffer())
@@ -1452,14 +1454,19 @@ func _client_handle_match_manifest(mf: Dictionary) -> void:
 	# Strictly lock country_id from authoritative MatchManifest player_slots!
 	if mf.has("players"):
 		_client_apply_roster_state(mf)
+	var manifest_hcids := PackedInt32Array()
 	for sl in mf.get("player_slots", []):
 		if sl is Dictionary:
 			var sl_tok := str(sl.get("token", ""))
 			var sl_pid := int(sl.get("peer_id", -1))
+			var sl_cid := int(sl.get("country_id", 0))
+			if sl_cid > 0 and str(sl.get("role", "")) != "spectator" and not manifest_hcids.has(sl_cid):
+				manifest_hcids.append(sl_cid)
 			if (sl_tok != "" and sl_tok == player_token) or (sl_pid == my_peer_id and my_peer_id > 0):
-				var locked_cid := int(sl.get("country_id", 0))
-				if locked_cid > 0:
-					player_country_id = locked_cid
+				if sl_cid > 0:
+					player_country_id = sl_cid
+	if sim != null and not manifest_hcids.is_empty() and sim.has_method("set_human_countries"):
+		sim.call("set_human_countries", manifest_hcids)
 
 	_pending_manifest_for_snapshot = mf
 	_last_sync_progress_emit = -1.0
@@ -2423,7 +2430,9 @@ func respond_territory_deal(deal: Dictionary, accepted: bool) -> void:
 				territory_deal_resolved.emit(bool(res.get("ok", false)), str(res.get("message", "")))
 				state_updated.emit()
 			elif net.has_method("broadcast_lobby_packet"):
-				net.call("broadcast_lobby_packet", 9, raw)
+				var rej_h := {"done": true, "ok": false, "message": "Игрок отклонил предложение о передаче территорий."}
+				net.call("broadcast_lobby_packet", 9, JSON.stringify(rej_h).to_utf8_buffer())
+				territory_deal_resolved.emit(false, str(rej_h["message"]))
 		elif net.has_method("send_lobby_packet_to_server"):
 			net.call("send_lobby_packet_to_server", 9, raw)
 	elif accepted and sim != null:
@@ -2726,6 +2735,14 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 			sim.call("cmd_create_unit_variant", cid, str(cmd.get("base_type", "mbt")), str(cmd.get("name", "Model-X")), float(cmd.get("atk_bonus", 1.15)), float(cmd.get("def_bonus", 1.10)), float(cmd.get("spd_bonus", 1.05)))
 		"update_passport":
 			sim.call("cmd_update_country_passport", cid, cmd.get("passport", {}))
+		"move_capital":
+			if sim.has_method("cmd_move_capital"):
+				var mc_r: Dictionary = sim.call("cmd_move_capital", cid, int(cmd.get("region_id", 0)))
+				cmd_fb = {"kind": "geo", "ok": bool(mc_r.get("ok", false)), "msg": str(mc_r.get("message", ""))}
+		"proclaim_formable":
+			if sim.has_method("cmd_proclaim_formable"):
+				var pf_r: Dictionary = sim.call("cmd_proclaim_formable", cid, str(cmd.get("formable_id", "")))
+				cmd_fb = {"kind": "geo", "ok": bool(pf_r.get("ok", false)), "msg": str(pf_r.get("message", ""))}
 		"suppress_colony":
 			sim.call("cmd_suppress_colony", cid, int(cmd.get("colony_id", 0)))
 		"mobilize":
@@ -2869,6 +2886,8 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 			var dres: Dictionary = sim.call("cmd_execute_territory_deal", deal_payload, false)
 			var d_ok := bool(dres.get("ok", false))
 			var d_msg := str(dres.get("message", ""))
+			if d_ok and is_multiplayer and is_host and net != null and net.call("is_server_running"):
+				host_broadcast_paced_resync("Обмен территориями")
 			cmd_fb = {
 				"kind": "territory_deal",
 				"ok": d_ok,

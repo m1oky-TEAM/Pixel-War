@@ -113,6 +113,18 @@ func update_parallax_base_positions() -> void:
 			item["base_pos"] = n.position - _cur_tilt * depth
 
 
+func set_parallax_base_position(node: Control, base_pos: Vector2) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	for item in _parallax_items:
+		if item.get("node") == node:
+			var depth: float = float(item.get("depth", 0.0))
+			item["base_pos"] = base_pos
+			node.position = base_pos + _cur_tilt * depth
+			return
+	node.position = base_pos
+
+
 func reset_hover_telemetry() -> void:
 	hover_change_count = 0
 

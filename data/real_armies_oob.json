@@ -1,0 +1,2691 @@
+{
+  "version": 1,
+  "description": "Real-world 2020s military OOB dataset for all countries (active + reserve personnel & force composition). No artificial nerfs.",
+  "scale": {
+    "infantry_personnel": 15000,
+    "armor_personnel": 12000,
+    "artillery_personnel": 8000,
+    "air_personnel": 4500,
+    "navy_personnel": 5000,
+    "max_air_wings_per_country": 18,
+    "max_navy_groups_per_country": 14
+  },
+  "countries": {
+    "RUS": {
+      "active_personnel": 1250000,
+      "reserve_personnel": 2000000,
+      "armor_score": 0.28,
+      "artillery_score": 0.22,
+      "air_score": 0.16,
+      "navy_score": 0.12,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "inf_2",
+        "air_2",
+        "nav_1",
+        "nav_2"
+      ]
+    },
+    "USA": {
+      "active_personnel": 1328000,
+      "reserve_personnel": 800000,
+      "armor_score": 0.26,
+      "artillery_score": 0.14,
+      "air_score": 0.24,
+      "navy_score": 0.2,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "inf_1",
+        "inf_2",
+        "air_3",
+        "nav_2",
+        "nav_3"
+      ]
+    },
+    "CHN": {
+      "active_personnel": 2035000,
+      "reserve_personnel": 510000,
+      "armor_score": 0.24,
+      "artillery_score": 0.18,
+      "air_score": 0.15,
+      "navy_score": 0.14,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "inf_1",
+        "inf_2",
+        "air_2",
+        "nav_2"
+      ]
+    },
+    "BLR": {
+      "active_personnel": 63000,
+      "reserve_personnel": 290000,
+      "armor_score": 0.28,
+      "artillery_score": 0.2,
+      "air_score": 0.12,
+      "navy_score": 0.0,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "arm_2",
+        "inf_2",
+        "air_1"
+      ]
+    },
+    "KAZ": {
+      "active_personnel": 110000,
+      "reserve_personnel": 30000,
+      "armor_score": 0.24,
+      "artillery_score": 0.18,
+      "air_score": 0.12,
+      "navy_score": 0.02,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "air_1"
+      ]
+    },
+    "UKR": {
+      "active_personnel": 850000,
+      "reserve_personnel": 1000000,
+      "armor_score": 0.2,
+      "artillery_score": 0.2,
+      "air_score": 0.08,
+      "navy_score": 0.02,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_2",
+        "fort_1"
+      ]
+    },
+    "DEU": {
+      "active_personnel": 183000,
+      "reserve_personnel": 34000,
+      "armor_score": 0.28,
+      "artillery_score": 0.15,
+      "air_score": 0.18,
+      "navy_score": 0.09,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "inf_1",
+        "air_1",
+        "air_2",
+        "nav_1"
+      ]
+    },
+    "FRA": {
+      "active_personnel": 205000,
+      "reserve_personnel": 40000,
+      "armor_score": 0.22,
+      "artillery_score": 0.14,
+      "air_score": 0.2,
+      "navy_score": 0.16,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_2",
+        "air_2",
+        "nav_2"
+      ]
+    },
+    "GBR": {
+      "active_personnel": 150000,
+      "reserve_personnel": 37000,
+      "armor_score": 0.2,
+      "artillery_score": 0.12,
+      "air_score": 0.22,
+      "navy_score": 0.18,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "arm_2",
+        "air_2",
+        "nav_2"
+      ]
+    },
+    "POL": {
+      "active_personnel": 215000,
+      "reserve_personnel": 300000,
+      "armor_score": 0.3,
+      "artillery_score": 0.2,
+      "air_score": 0.14,
+      "navy_score": 0.05,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "inf_2",
+        "air_1",
+        "air_2"
+      ]
+    },
+    "ITA": {
+      "active_personnel": 165000,
+      "reserve_personnel": 18000,
+      "armor_score": 0.2,
+      "artillery_score": 0.14,
+      "air_score": 0.18,
+      "navy_score": 0.16,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "air_1",
+        "air_2",
+        "nav_2"
+      ]
+    },
+    "ESP": {
+      "active_personnel": 122000,
+      "reserve_personnel": 15000,
+      "armor_score": 0.22,
+      "artillery_score": 0.14,
+      "air_score": 0.18,
+      "navy_score": 0.14,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "arm_2",
+        "air_1",
+        "air_2"
+      ]
+    },
+    "TUR": {
+      "active_personnel": 355000,
+      "reserve_personnel": 378000,
+      "armor_score": 0.24,
+      "artillery_score": 0.18,
+      "air_score": 0.15,
+      "navy_score": 0.1,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_2",
+        "inf_2",
+        "air_2",
+        "nav_1"
+      ]
+    },
+    "IND": {
+      "active_personnel": 1455000,
+      "reserve_personnel": 1155000,
+      "armor_score": 0.22,
+      "artillery_score": 0.18,
+      "air_score": 0.12,
+      "navy_score": 0.1,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "arm_2",
+        "inf_2",
+        "nav_1"
+      ]
+    },
+    "JPN": {
+      "active_personnel": 247000,
+      "reserve_personnel": 56000,
+      "armor_score": 0.2,
+      "artillery_score": 0.14,
+      "air_score": 0.22,
+      "navy_score": 0.2,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "arm_2",
+        "air_2",
+        "nav_2"
+      ]
+    },
+    "KOR": {
+      "active_personnel": 500000,
+      "reserve_personnel": 3100000,
+      "armor_score": 0.26,
+      "artillery_score": 0.2,
+      "air_score": 0.16,
+      "navy_score": 0.12,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "inf_1",
+        "inf_2",
+        "air_1",
+        "air_2",
+        "nav_1"
+      ]
+    },
+    "PRK": {
+      "active_personnel": 1280000,
+      "reserve_personnel": 1600000,
+      "armor_score": 0.16,
+      "artillery_score": 0.24,
+      "air_score": 0.05,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_2"
+      ]
+    },
+    "IRN": {
+      "active_personnel": 610000,
+      "reserve_personnel": 350000,
+      "armor_score": 0.18,
+      "artillery_score": 0.2,
+      "air_score": 0.1,
+      "navy_score": 0.07,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_2",
+        "arm_1"
+      ]
+    },
+    "SAU": {
+      "active_personnel": 257000,
+      "reserve_personnel": 25000,
+      "armor_score": 0.24,
+      "artillery_score": 0.16,
+      "air_score": 0.2,
+      "navy_score": 0.09,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "arm_2",
+        "air_2"
+      ]
+    },
+    "ISR": {
+      "active_personnel": 170000,
+      "reserve_personnel": 465000,
+      "armor_score": 0.3,
+      "artillery_score": 0.18,
+      "air_score": 0.22,
+      "navy_score": 0.07,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_2",
+        "air_2",
+        "inf_2"
+      ]
+    },
+    "EGY": {
+      "active_personnel": 438500,
+      "reserve_personnel": 479000,
+      "armor_score": 0.26,
+      "artillery_score": 0.18,
+      "air_score": 0.13,
+      "navy_score": 0.08,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "arm_2",
+        "air_1",
+        "nav_1"
+      ]
+    },
+    "BRA": {
+      "active_personnel": 360000,
+      "reserve_personnel": 1340000,
+      "armor_score": 0.18,
+      "artillery_score": 0.14,
+      "air_score": 0.12,
+      "navy_score": 0.1,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "arm_1",
+        "nav_1"
+      ]
+    },
+    "CAN": {
+      "active_personnel": 68000,
+      "reserve_personnel": 30000,
+      "armor_score": 0.18,
+      "artillery_score": 0.12,
+      "air_score": 0.2,
+      "navy_score": 0.14,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "air_1",
+        "air_2",
+        "nav_1"
+      ]
+    },
+    "AUS": {
+      "active_personnel": 59000,
+      "reserve_personnel": 32000,
+      "armor_score": 0.2,
+      "artillery_score": 0.12,
+      "air_score": 0.22,
+      "navy_score": 0.16,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "arm_2",
+        "air_1",
+        "air_2"
+      ]
+    },
+    "MEX": {
+      "active_personnel": 277000,
+      "reserve_personnel": 81000,
+      "armor_score": 0.14,
+      "artillery_score": 0.12,
+      "air_score": 0.1,
+      "navy_score": 0.09,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "ARG": {
+      "active_personnel": 83000,
+      "reserve_personnel": 31000,
+      "armor_score": 0.18,
+      "artillery_score": 0.14,
+      "air_score": 0.1,
+      "navy_score": 0.09,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "ZAF": {
+      "active_personnel": 73000,
+      "reserve_personnel": 15000,
+      "armor_score": 0.2,
+      "artillery_score": 0.14,
+      "air_score": 0.12,
+      "navy_score": 0.08,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "SWE": {
+      "active_personnel": 24000,
+      "reserve_personnel": 32000,
+      "armor_score": 0.24,
+      "artillery_score": 0.16,
+      "air_score": 0.2,
+      "navy_score": 0.12,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_2",
+        "air_1",
+        "air_2",
+        "nav_1"
+      ]
+    },
+    "FIN": {
+      "active_personnel": 24000,
+      "reserve_personnel": 870000,
+      "armor_score": 0.24,
+      "artillery_score": 0.24,
+      "air_score": 0.16,
+      "navy_score": 0.06,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "arm_2",
+        "inf_2",
+        "air_1"
+      ]
+    },
+    "NOR": {
+      "active_personnel": 23000,
+      "reserve_personnel": 40000,
+      "armor_score": 0.2,
+      "artillery_score": 0.14,
+      "air_score": 0.2,
+      "navy_score": 0.14,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "air_1",
+        "air_2"
+      ]
+    },
+    "VAT": {
+      "active_personnel": 135,
+      "reserve_personnel": 0,
+      "armor_score": 0.0,
+      "artillery_score": 0.0,
+      "air_score": 0.0,
+      "navy_score": 0.0,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "MCO": {
+      "active_personnel": 260,
+      "reserve_personnel": 0,
+      "armor_score": 0.04,
+      "artillery_score": 0.02,
+      "air_score": 0.0,
+      "navy_score": 0.04,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "SMR": {
+      "active_personnel": 120,
+      "reserve_personnel": 0,
+      "armor_score": 0.0,
+      "artillery_score": 0.0,
+      "air_score": 0.0,
+      "navy_score": 0.0,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "AND": {
+      "active_personnel": 100,
+      "reserve_personnel": 0,
+      "armor_score": 0.0,
+      "artillery_score": 0.0,
+      "air_score": 0.0,
+      "navy_score": 0.0,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "LIE": {
+      "active_personnel": 100,
+      "reserve_personnel": 0,
+      "armor_score": 0.0,
+      "artillery_score": 0.0,
+      "air_score": 0.0,
+      "navy_score": 0.0,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "MLT": {
+      "active_personnel": 1900,
+      "reserve_personnel": 0,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.06,
+      "navy_score": 0.1,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "SGP": {
+      "active_personnel": 51000,
+      "reserve_personnel": 252000,
+      "armor_score": 0.26,
+      "artillery_score": 0.16,
+      "air_score": 0.24,
+      "navy_score": 0.14,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "arm_2",
+        "air_1",
+        "air_2",
+        "nav_1"
+      ]
+    },
+    "ABW": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "AFG": {
+      "active_personnel": 150000,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.12,
+      "air_score": 0.02,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "AGO": {
+      "active_personnel": 107000,
+      "reserve_personnel": 0,
+      "armor_score": 0.18,
+      "artillery_score": 0.16,
+      "air_score": 0.08,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "AIA": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "ALB": {
+      "active_personnel": 8000,
+      "reserve_personnel": 0,
+      "armor_score": 0.14,
+      "artillery_score": 0.12,
+      "air_score": 0.06,
+      "navy_score": 0.05,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "ALD": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "ARE": {
+      "active_personnel": 65000,
+      "reserve_personnel": 0,
+      "armor_score": 0.26,
+      "artillery_score": 0.16,
+      "air_score": 0.22,
+      "navy_score": 0.1,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "arm_2",
+        "air_1",
+        "air_2"
+      ]
+    },
+    "ARM": {
+      "active_personnel": 45000,
+      "reserve_personnel": 210000,
+      "armor_score": 0.2,
+      "artillery_score": 0.2,
+      "air_score": 0.08,
+      "navy_score": 0.0,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "fort_1"
+      ]
+    },
+    "ASM": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "ATC": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "ATF": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "ATG": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "AUT": {
+      "active_personnel": 23000,
+      "reserve_personnel": 125000,
+      "armor_score": 0.2,
+      "artillery_score": 0.14,
+      "air_score": 0.12,
+      "navy_score": 0.0,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "AZE": {
+      "active_personnel": 126000,
+      "reserve_personnel": 300000,
+      "armor_score": 0.24,
+      "artillery_score": 0.2,
+      "air_score": 0.12,
+      "navy_score": 0.03,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1",
+        "air_1"
+      ]
+    },
+    "BDI": {
+      "active_personnel": 30000,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.1,
+      "air_score": 0.02,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "BEL": {
+      "active_personnel": 25000,
+      "reserve_personnel": 6000,
+      "armor_score": 0.18,
+      "artillery_score": 0.12,
+      "air_score": 0.18,
+      "navy_score": 0.08,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "air_1"
+      ]
+    },
+    "BEN": {
+      "active_personnel": 7200,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.08,
+      "air_score": 0.03,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "BFA": {
+      "active_personnel": 11000,
+      "reserve_personnel": 0,
+      "armor_score": 0.12,
+      "artillery_score": 0.1,
+      "air_score": 0.04,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "BGD": {
+      "active_personnel": 163000,
+      "reserve_personnel": 65000,
+      "armor_score": 0.14,
+      "artillery_score": 0.14,
+      "air_score": 0.08,
+      "navy_score": 0.08,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "BGR": {
+      "active_personnel": 37000,
+      "reserve_personnel": 3000,
+      "armor_score": 0.22,
+      "artillery_score": 0.18,
+      "air_score": 0.1,
+      "navy_score": 0.05,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "BHR": {
+      "active_personnel": 8200,
+      "reserve_personnel": 0,
+      "armor_score": 0.22,
+      "artillery_score": 0.14,
+      "air_score": 0.18,
+      "navy_score": 0.1,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "air_1"
+      ]
+    },
+    "BHS": {
+      "active_personnel": 1600,
+      "reserve_personnel": 0,
+      "armor_score": 0.06,
+      "artillery_score": 0.04,
+      "air_score": 0.04,
+      "navy_score": 0.1,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "BIH": {
+      "active_personnel": 10000,
+      "reserve_personnel": 0,
+      "armor_score": 0.16,
+      "artillery_score": 0.14,
+      "air_score": 0.05,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "BLM": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "BLZ": {
+      "active_personnel": 1500,
+      "reserve_personnel": 0,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.03,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "BMU": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "BOL": {
+      "active_personnel": 34000,
+      "reserve_personnel": 0,
+      "armor_score": 0.14,
+      "artillery_score": 0.14,
+      "air_score": 0.06,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "BRB": {
+      "active_personnel": 600,
+      "reserve_personnel": 400,
+      "armor_score": 0.06,
+      "artillery_score": 0.04,
+      "air_score": 0.02,
+      "navy_score": 0.08,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "BRN": {
+      "active_personnel": 7200,
+      "reserve_personnel": 0,
+      "armor_score": 0.16,
+      "artillery_score": 0.1,
+      "air_score": 0.1,
+      "navy_score": 0.1,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "BTN": {
+      "active_personnel": 8000,
+      "reserve_personnel": 0,
+      "armor_score": 0.08,
+      "artillery_score": 0.08,
+      "air_score": 0.02,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "BWA": {
+      "active_personnel": 9000,
+      "reserve_personnel": 0,
+      "armor_score": 0.16,
+      "artillery_score": 0.12,
+      "air_score": 0.08,
+      "navy_score": 0.0,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "CAF": {
+      "active_personnel": 10000,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.1,
+      "air_score": 0.02,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "CHE": {
+      "active_personnel": 21000,
+      "reserve_personnel": 140000,
+      "armor_score": 0.24,
+      "artillery_score": 0.18,
+      "air_score": 0.18,
+      "navy_score": 0.0,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "fort_1",
+        "air_1"
+      ]
+    },
+    "CHL": {
+      "active_personnel": 80000,
+      "reserve_personnel": 40000,
+      "armor_score": 0.22,
+      "artillery_score": 0.15,
+      "air_score": 0.14,
+      "navy_score": 0.12,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "inf_1",
+        "arm_1",
+        "air_1",
+        "nav_1"
+      ]
+    },
+    "CIV": {
+      "active_personnel": 27000,
+      "reserve_personnel": 0,
+      "armor_score": 0.12,
+      "artillery_score": 0.12,
+      "air_score": 0.05,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "CMR": {
+      "active_personnel": 40000,
+      "reserve_personnel": 0,
+      "armor_score": 0.14,
+      "artillery_score": 0.12,
+      "air_score": 0.06,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "COD": {
+      "active_personnel": 134000,
+      "reserve_personnel": 0,
+      "armor_score": 0.12,
+      "artillery_score": 0.12,
+      "air_score": 0.04,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "COG": {
+      "active_personnel": 10000,
+      "reserve_personnel": 0,
+      "armor_score": 0.14,
+      "artillery_score": 0.12,
+      "air_score": 0.05,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "COK": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "COL": {
+      "active_personnel": 293000,
+      "reserve_personnel": 35000,
+      "armor_score": 0.14,
+      "artillery_score": 0.12,
+      "air_score": 0.11,
+      "navy_score": 0.08,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "air_1"
+      ]
+    },
+    "COM": {
+      "active_personnel": 3829,
+      "reserve_personnel": 6807,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "CPV": {
+      "active_personnel": 1200,
+      "reserve_personnel": 0,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.03,
+      "navy_score": 0.06,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "CRI": {
+      "active_personnel": 10000,
+      "reserve_personnel": 0,
+      "armor_score": 0.06,
+      "artillery_score": 0.04,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "CUB": {
+      "active_personnel": 49000,
+      "reserve_personnel": 39000,
+      "armor_score": 0.2,
+      "artillery_score": 0.18,
+      "air_score": 0.08,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "CUW": {
+      "active_personnel": 709,
+      "reserve_personnel": 1260,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "CYM": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "CYP": {
+      "active_personnel": 12000,
+      "reserve_personnel": 50000,
+      "armor_score": 0.2,
+      "artillery_score": 0.16,
+      "air_score": 0.08,
+      "navy_score": 0.04,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "CZE": {
+      "active_personnel": 28000,
+      "reserve_personnel": 4000,
+      "armor_score": 0.24,
+      "artillery_score": 0.16,
+      "air_score": 0.14,
+      "navy_score": 0.0,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "inf_1",
+        "arm_1",
+        "air_1"
+      ]
+    },
+    "DJI": {
+      "active_personnel": 10500,
+      "reserve_personnel": 0,
+      "armor_score": 0.12,
+      "artillery_score": 0.1,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "DMA": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "DNK": {
+      "active_personnel": 16000,
+      "reserve_personnel": 44000,
+      "armor_score": 0.2,
+      "artillery_score": 0.14,
+      "air_score": 0.18,
+      "navy_score": 0.14,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "air_1",
+        "nav_1"
+      ]
+    },
+    "DOM": {
+      "active_personnel": 56000,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.1,
+      "air_score": 0.06,
+      "navy_score": 0.06,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "DZA": {
+      "active_personnel": 130000,
+      "reserve_personnel": 150000,
+      "armor_score": 0.24,
+      "artillery_score": 0.18,
+      "air_score": 0.14,
+      "navy_score": 0.08,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1",
+        "arm_2",
+        "air_1"
+      ]
+    },
+    "ECU": {
+      "active_personnel": 41000,
+      "reserve_personnel": 118000,
+      "armor_score": 0.16,
+      "artillery_score": 0.14,
+      "air_score": 0.1,
+      "navy_score": 0.08,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "ERI": {
+      "active_personnel": 201000,
+      "reserve_personnel": 120000,
+      "armor_score": 0.12,
+      "artillery_score": 0.14,
+      "air_score": 0.04,
+      "navy_score": 0.02,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "EST": {
+      "active_personnel": 7700,
+      "reserve_personnel": 44000,
+      "armor_score": 0.18,
+      "artillery_score": 0.16,
+      "air_score": 0.06,
+      "navy_score": 0.04,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "ETH": {
+      "active_personnel": 162000,
+      "reserve_personnel": 50000,
+      "armor_score": 0.16,
+      "artillery_score": 0.16,
+      "air_score": 0.07,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "FJI": {
+      "active_personnel": 3500,
+      "reserve_personnel": 6000,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.02,
+      "navy_score": 0.06,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "FLK": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "FRO": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "FSM": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "GAB": {
+      "active_personnel": 4700,
+      "reserve_personnel": 0,
+      "armor_score": 0.14,
+      "artillery_score": 0.1,
+      "air_score": 0.06,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "GEO": {
+      "active_personnel": 37000,
+      "reserve_personnel": 20000,
+      "armor_score": 0.18,
+      "artillery_score": 0.18,
+      "air_score": 0.08,
+      "navy_score": 0.02,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "fort_1"
+      ]
+    },
+    "GGY": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "GHA": {
+      "active_personnel": 15500,
+      "reserve_personnel": 0,
+      "armor_score": 0.12,
+      "artillery_score": 0.1,
+      "air_score": 0.06,
+      "navy_score": 0.05,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "GIN": {
+      "active_personnel": 10000,
+      "reserve_personnel": 0,
+      "armor_score": 0.12,
+      "artillery_score": 0.1,
+      "air_score": 0.04,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "GMB": {
+      "active_personnel": 4000,
+      "reserve_personnel": 0,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.02,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "GNB": {
+      "active_personnel": 4400,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.08,
+      "air_score": 0.02,
+      "navy_score": 0.02,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "GNQ": {
+      "active_personnel": 1500,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.08,
+      "air_score": 0.06,
+      "navy_score": 0.06,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "GRC": {
+      "active_personnel": 142000,
+      "reserve_personnel": 220000,
+      "armor_score": 0.26,
+      "artillery_score": 0.18,
+      "air_score": 0.16,
+      "navy_score": 0.12,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "inf_1",
+        "arm_1",
+        "arm_2",
+        "air_1",
+        "nav_1"
+      ]
+    },
+    "GRD": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "GRL": {
+      "active_personnel": 677,
+      "reserve_personnel": 1204,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "GTM": {
+      "active_personnel": 21000,
+      "reserve_personnel": 64000,
+      "armor_score": 0.1,
+      "artillery_score": 0.1,
+      "air_score": 0.06,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "GUM": {
+      "active_personnel": 753,
+      "reserve_personnel": 1338,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "GUY": {
+      "active_personnel": 3400,
+      "reserve_personnel": 1000,
+      "armor_score": 0.08,
+      "artillery_score": 0.08,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "HKG": {
+      "active_personnel": 6000,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.06,
+      "air_score": 0.06,
+      "navy_score": 0.06,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "HMD": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "HND": {
+      "active_personnel": 16000,
+      "reserve_personnel": 60000,
+      "armor_score": 0.1,
+      "artillery_score": 0.1,
+      "air_score": 0.08,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "HRV": {
+      "active_personnel": 15000,
+      "reserve_personnel": 21000,
+      "armor_score": 0.2,
+      "artillery_score": 0.16,
+      "air_score": 0.12,
+      "navy_score": 0.06,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "HTI": {
+      "active_personnel": 5000,
+      "reserve_personnel": 0,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.02,
+      "navy_score": 0.02,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "HUN": {
+      "active_personnel": 41000,
+      "reserve_personnel": 20000,
+      "armor_score": 0.22,
+      "artillery_score": 0.16,
+      "air_score": 0.12,
+      "navy_score": 0.0,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "IDN": {
+      "active_personnel": 400000,
+      "reserve_personnel": 400000,
+      "armor_score": 0.16,
+      "artillery_score": 0.14,
+      "air_score": 0.1,
+      "navy_score": 0.12,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "nav_1",
+        "air_1"
+      ]
+    },
+    "IMN": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "IOA": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "IOT": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "IRL": {
+      "active_personnel": 8500,
+      "reserve_personnel": 4000,
+      "armor_score": 0.14,
+      "artillery_score": 0.1,
+      "air_score": 0.1,
+      "navy_score": 0.1,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "IRQ": {
+      "active_personnel": 193000,
+      "reserve_personnel": 50000,
+      "armor_score": 0.2,
+      "artillery_score": 0.16,
+      "air_score": 0.09,
+      "navy_score": 0.02,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "ISL": {
+      "active_personnel": 500,
+      "reserve_personnel": 0,
+      "armor_score": 0.04,
+      "artillery_score": 0.02,
+      "air_score": 0.04,
+      "navy_score": 0.1,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "JAM": {
+      "active_personnel": 6000,
+      "reserve_personnel": 1000,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.05,
+      "navy_score": 0.06,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "JEY": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "JOR": {
+      "active_personnel": 100000,
+      "reserve_personnel": 65000,
+      "armor_score": 0.22,
+      "artillery_score": 0.16,
+      "air_score": 0.12,
+      "navy_score": 0.02,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "KEN": {
+      "active_personnel": 24000,
+      "reserve_personnel": 0,
+      "armor_score": 0.16,
+      "artillery_score": 0.14,
+      "air_score": 0.08,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "KGZ": {
+      "active_personnel": 12000,
+      "reserve_personnel": 10000,
+      "armor_score": 0.18,
+      "artillery_score": 0.16,
+      "air_score": 0.06,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "KHM": {
+      "active_personnel": 124000,
+      "reserve_personnel": 0,
+      "armor_score": 0.12,
+      "artillery_score": 0.14,
+      "air_score": 0.04,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "KIR": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "KNA": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "KWT": {
+      "active_personnel": 17000,
+      "reserve_personnel": 24000,
+      "armor_score": 0.24,
+      "artillery_score": 0.14,
+      "air_score": 0.2,
+      "navy_score": 0.08,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "air_1"
+      ]
+    },
+    "LAO": {
+      "active_personnel": 29000,
+      "reserve_personnel": 100000,
+      "armor_score": 0.14,
+      "artillery_score": 0.14,
+      "air_score": 0.06,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "LBN": {
+      "active_personnel": 80000,
+      "reserve_personnel": 0,
+      "armor_score": 0.14,
+      "artillery_score": 0.14,
+      "air_score": 0.04,
+      "navy_score": 0.02,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "LBR": {
+      "active_personnel": 2100,
+      "reserve_personnel": 0,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.02,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "LBY": {
+      "active_personnel": 30000,
+      "reserve_personnel": 0,
+      "armor_score": 0.18,
+      "artillery_score": 0.16,
+      "air_score": 0.08,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "LCA": {
+      "active_personnel": 823,
+      "reserve_personnel": 1462,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "LKA": {
+      "active_personnel": 255000,
+      "reserve_personnel": 5500,
+      "armor_score": 0.12,
+      "artillery_score": 0.14,
+      "air_score": 0.06,
+      "navy_score": 0.08,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "LSO": {
+      "active_personnel": 2000,
+      "reserve_personnel": 0,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.02,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "LTU": {
+      "active_personnel": 23000,
+      "reserve_personnel": 28000,
+      "armor_score": 0.2,
+      "artillery_score": 0.16,
+      "air_score": 0.08,
+      "navy_score": 0.04,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "LUX": {
+      "active_personnel": 1000,
+      "reserve_personnel": 0,
+      "armor_score": 0.14,
+      "artillery_score": 0.08,
+      "air_score": 0.08,
+      "navy_score": 0.0,
+      "tech_tier_hint": 3,
+      "extra_techs": []
+    },
+    "LVA": {
+      "active_personnel": 17000,
+      "reserve_personnel": 11000,
+      "armor_score": 0.16,
+      "artillery_score": 0.14,
+      "air_score": 0.06,
+      "navy_score": 0.04,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "MAC": {
+      "active_personnel": 2882,
+      "reserve_personnel": 5124,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "MAF": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "MAR": {
+      "active_personnel": 195000,
+      "reserve_personnel": 150000,
+      "armor_score": 0.22,
+      "artillery_score": 0.16,
+      "air_score": 0.11,
+      "navy_score": 0.06,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1",
+        "air_1"
+      ]
+    },
+    "MDA": {
+      "active_personnel": 6500,
+      "reserve_personnel": 58000,
+      "armor_score": 0.16,
+      "artillery_score": 0.16,
+      "air_score": 0.04,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "MDG": {
+      "active_personnel": 13500,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.1,
+      "air_score": 0.03,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "MDV": {
+      "active_personnel": 3000,
+      "reserve_personnel": 0,
+      "armor_score": 0.06,
+      "artillery_score": 0.04,
+      "air_score": 0.04,
+      "navy_score": 0.1,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "MHL": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "MKD": {
+      "active_personnel": 8000,
+      "reserve_personnel": 5000,
+      "armor_score": 0.16,
+      "artillery_score": 0.14,
+      "air_score": 0.06,
+      "navy_score": 0.0,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "MLI": {
+      "active_personnel": 20000,
+      "reserve_personnel": 0,
+      "armor_score": 0.14,
+      "artillery_score": 0.12,
+      "air_score": 0.05,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "MMR": {
+      "active_personnel": 380000,
+      "reserve_personnel": 100000,
+      "armor_score": 0.14,
+      "artillery_score": 0.16,
+      "air_score": 0.08,
+      "navy_score": 0.05,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "MNE": {
+      "active_personnel": 2300,
+      "reserve_personnel": 0,
+      "armor_score": 0.12,
+      "artillery_score": 0.1,
+      "air_score": 0.06,
+      "navy_score": 0.06,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "MNG": {
+      "active_personnel": 10000,
+      "reserve_personnel": 137000,
+      "armor_score": 0.18,
+      "artillery_score": 0.16,
+      "air_score": 0.06,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "MNP": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "MOZ": {
+      "active_personnel": 11200,
+      "reserve_personnel": 0,
+      "armor_score": 0.12,
+      "artillery_score": 0.1,
+      "air_score": 0.04,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "MRT": {
+      "active_personnel": 15800,
+      "reserve_personnel": 0,
+      "armor_score": 0.12,
+      "artillery_score": 0.1,
+      "air_score": 0.04,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "MSR": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "MUS": {
+      "active_personnel": 2000,
+      "reserve_personnel": 0,
+      "armor_score": 0.06,
+      "artillery_score": 0.04,
+      "air_score": 0.04,
+      "navy_score": 0.08,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "MWI": {
+      "active_personnel": 10700,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.1,
+      "air_score": 0.03,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "MYS": {
+      "active_personnel": 113000,
+      "reserve_personnel": 51000,
+      "armor_score": 0.16,
+      "artillery_score": 0.14,
+      "air_score": 0.12,
+      "navy_score": 0.1,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "air_1",
+        "nav_1"
+      ]
+    },
+    "NAM": {
+      "active_personnel": 10000,
+      "reserve_personnel": 0,
+      "armor_score": 0.14,
+      "artillery_score": 0.12,
+      "air_score": 0.05,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "NCL": {
+      "active_personnel": 1295,
+      "reserve_personnel": 2302,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "NER": {
+      "active_personnel": 10000,
+      "reserve_personnel": 0,
+      "armor_score": 0.12,
+      "artillery_score": 0.1,
+      "air_score": 0.04,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "NFK": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "NGA": {
+      "active_personnel": 230000,
+      "reserve_personnel": 50000,
+      "armor_score": 0.16,
+      "artillery_score": 0.14,
+      "air_score": 0.09,
+      "navy_score": 0.07,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "NIC": {
+      "active_personnel": 12000,
+      "reserve_personnel": 0,
+      "armor_score": 0.14,
+      "artillery_score": 0.14,
+      "air_score": 0.04,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "NIU": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "NLD": {
+      "active_personnel": 41000,
+      "reserve_personnel": 7000,
+      "armor_score": 0.2,
+      "artillery_score": 0.14,
+      "air_score": 0.2,
+      "navy_score": 0.14,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "air_1",
+        "air_2",
+        "nav_1"
+      ]
+    },
+    "NPL": {
+      "active_personnel": 96000,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.12,
+      "air_score": 0.03,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "NRU": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "NZL": {
+      "active_personnel": 9000,
+      "reserve_personnel": 3000,
+      "armor_score": 0.16,
+      "artillery_score": 0.1,
+      "air_score": 0.16,
+      "navy_score": 0.16,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "air_1",
+        "nav_1"
+      ]
+    },
+    "OMN": {
+      "active_personnel": 42000,
+      "reserve_personnel": 0,
+      "armor_score": 0.2,
+      "artillery_score": 0.14,
+      "air_score": 0.16,
+      "navy_score": 0.1,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "arm_1",
+        "air_1"
+      ]
+    },
+    "PAK": {
+      "active_personnel": 654000,
+      "reserve_personnel": 550000,
+      "armor_score": 0.22,
+      "artillery_score": 0.18,
+      "air_score": 0.12,
+      "navy_score": 0.06,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "arm_2",
+        "air_1",
+        "inf_2"
+      ]
+    },
+    "PAN": {
+      "active_personnel": 20000,
+      "reserve_personnel": 0,
+      "armor_score": 0.08,
+      "artillery_score": 0.05,
+      "air_score": 0.05,
+      "navy_score": 0.06,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "PCN": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "PER": {
+      "active_personnel": 95000,
+      "reserve_personnel": 188000,
+      "armor_score": 0.18,
+      "artillery_score": 0.15,
+      "air_score": 0.1,
+      "navy_score": 0.09,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "PHL": {
+      "active_personnel": 150000,
+      "reserve_personnel": 131000,
+      "armor_score": 0.12,
+      "artillery_score": 0.12,
+      "air_score": 0.09,
+      "navy_score": 0.1,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "PLW": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "PNG": {
+      "active_personnel": 3600,
+      "reserve_personnel": 0,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.06,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "PRI": {
+      "active_personnel": 8000,
+      "reserve_personnel": 5000,
+      "armor_score": 0.1,
+      "artillery_score": 0.08,
+      "air_score": 0.06,
+      "navy_score": 0.04,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "PRT": {
+      "active_personnel": 27000,
+      "reserve_personnel": 211000,
+      "armor_score": 0.16,
+      "artillery_score": 0.12,
+      "air_score": 0.14,
+      "navy_score": 0.12,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "nav_1"
+      ]
+    },
+    "PRY": {
+      "active_personnel": 14000,
+      "reserve_personnel": 164000,
+      "armor_score": 0.12,
+      "artillery_score": 0.12,
+      "air_score": 0.06,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "PSX": {
+      "active_personnel": 32000,
+      "reserve_personnel": 15000,
+      "armor_score": 0.08,
+      "artillery_score": 0.12,
+      "air_score": 0.02,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "PYF": {
+      "active_personnel": 1257,
+      "reserve_personnel": 2234,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "QAT": {
+      "active_personnel": 16500,
+      "reserve_personnel": 0,
+      "armor_score": 0.22,
+      "artillery_score": 0.14,
+      "air_score": 0.24,
+      "navy_score": 0.08,
+      "tech_tier_hint": 3,
+      "extra_techs": [
+        "arm_1",
+        "air_1"
+      ]
+    },
+    "ROU": {
+      "active_personnel": 72000,
+      "reserve_personnel": 55000,
+      "armor_score": 0.22,
+      "artillery_score": 0.18,
+      "air_score": 0.12,
+      "navy_score": 0.06,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1",
+        "air_1"
+      ]
+    },
+    "RWA": {
+      "active_personnel": 33000,
+      "reserve_personnel": 0,
+      "armor_score": 0.14,
+      "artillery_score": 0.12,
+      "air_score": 0.06,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "SDN": {
+      "active_personnel": 104000,
+      "reserve_personnel": 85000,
+      "armor_score": 0.18,
+      "artillery_score": 0.16,
+      "air_score": 0.08,
+      "navy_score": 0.02,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "SDS": {
+      "active_personnel": 185000,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.1,
+      "air_score": 0.02,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "SEN": {
+      "active_personnel": 13600,
+      "reserve_personnel": 0,
+      "armor_score": 0.12,
+      "artillery_score": 0.1,
+      "air_score": 0.05,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "SGS": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "SHN": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "SLB": {
+      "active_personnel": 3014,
+      "reserve_personnel": 5359,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "SLE": {
+      "active_personnel": 8500,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.08,
+      "air_score": 0.02,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "SLV": {
+      "active_personnel": 24000,
+      "reserve_personnel": 10000,
+      "armor_score": 0.1,
+      "artillery_score": 0.1,
+      "air_score": 0.05,
+      "navy_score": 0.02,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "SOM": {
+      "active_personnel": 20000,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.1,
+      "air_score": 0.02,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "SPM": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "SRB": {
+      "active_personnel": 28000,
+      "reserve_personnel": 50000,
+      "armor_score": 0.24,
+      "artillery_score": 0.2,
+      "air_score": 0.12,
+      "navy_score": 0.0,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "STP": {
+      "active_personnel": 968,
+      "reserve_personnel": 1720,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "SUR": {
+      "active_personnel": 2000,
+      "reserve_personnel": 0,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "SVK": {
+      "active_personnel": 19000,
+      "reserve_personnel": 0,
+      "armor_score": 0.22,
+      "artillery_score": 0.18,
+      "air_score": 0.12,
+      "navy_score": 0.0,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "SVN": {
+      "active_personnel": 7300,
+      "reserve_personnel": 1500,
+      "armor_score": 0.18,
+      "artillery_score": 0.14,
+      "air_score": 0.08,
+      "navy_score": 0.03,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "SWZ": {
+      "active_personnel": 3000,
+      "reserve_personnel": 0,
+      "armor_score": 0.1,
+      "artillery_score": 0.08,
+      "air_score": 0.02,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "SXM": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "SYC": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "SYR": {
+      "active_personnel": 150000,
+      "reserve_personnel": 100000,
+      "armor_score": 0.22,
+      "artillery_score": 0.18,
+      "air_score": 0.07,
+      "navy_score": 0.02,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "TCA": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "TCD": {
+      "active_personnel": 33000,
+      "reserve_personnel": 0,
+      "armor_score": 0.16,
+      "artillery_score": 0.12,
+      "air_score": 0.06,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "TGO": {
+      "active_personnel": 8500,
+      "reserve_personnel": 0,
+      "armor_score": 0.12,
+      "artillery_score": 0.1,
+      "air_score": 0.04,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "THA": {
+      "active_personnel": 360000,
+      "reserve_personnel": 200000,
+      "armor_score": 0.18,
+      "artillery_score": 0.15,
+      "air_score": 0.12,
+      "navy_score": 0.09,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1",
+        "air_1"
+      ]
+    },
+    "TJK": {
+      "active_personnel": 10000,
+      "reserve_personnel": 20000,
+      "armor_score": 0.16,
+      "artillery_score": 0.16,
+      "air_score": 0.06,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "TKM": {
+      "active_personnel": 36000,
+      "reserve_personnel": 0,
+      "armor_score": 0.22,
+      "artillery_score": 0.18,
+      "air_score": 0.1,
+      "navy_score": 0.02,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "TLS": {
+      "active_personnel": 2200,
+      "reserve_personnel": 0,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.02,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "TON": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "TTO": {
+      "active_personnel": 4000,
+      "reserve_personnel": 0,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.05,
+      "navy_score": 0.08,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "TUN": {
+      "active_personnel": 35000,
+      "reserve_personnel": 0,
+      "armor_score": 0.16,
+      "artillery_score": 0.14,
+      "air_score": 0.08,
+      "navy_score": 0.06,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "TUV": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "TZA": {
+      "active_personnel": 27000,
+      "reserve_personnel": 80000,
+      "armor_score": 0.14,
+      "artillery_score": 0.12,
+      "air_score": 0.06,
+      "navy_score": 0.03,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "UGA": {
+      "active_personnel": 45000,
+      "reserve_personnel": 10000,
+      "armor_score": 0.14,
+      "artillery_score": 0.14,
+      "air_score": 0.06,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "URY": {
+      "active_personnel": 22000,
+      "reserve_personnel": 0,
+      "armor_score": 0.14,
+      "artillery_score": 0.12,
+      "air_score": 0.08,
+      "navy_score": 0.08,
+      "tech_tier_hint": 2,
+      "extra_techs": []
+    },
+    "UZB": {
+      "active_personnel": 55000,
+      "reserve_personnel": 20000,
+      "armor_score": 0.22,
+      "artillery_score": 0.18,
+      "air_score": 0.1,
+      "navy_score": 0.0,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "VCT": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "VEN": {
+      "active_personnel": 123000,
+      "reserve_personnel": 8000,
+      "armor_score": 0.18,
+      "artillery_score": 0.14,
+      "air_score": 0.1,
+      "navy_score": 0.07,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "inf_1",
+        "arm_1"
+      ]
+    },
+    "VGB": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "VIR": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "VNM": {
+      "active_personnel": 482000,
+      "reserve_personnel": 3000000,
+      "armor_score": 0.18,
+      "artillery_score": 0.18,
+      "air_score": 0.09,
+      "navy_score": 0.07,
+      "tech_tier_hint": 2,
+      "extra_techs": [
+        "arm_1",
+        "air_1"
+      ]
+    },
+    "VUT": {
+      "active_personnel": 1349,
+      "reserve_personnel": 2399,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "WLF": {
+      "active_personnel": 675,
+      "reserve_personnel": 1200,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "WSM": {
+      "active_personnel": 887,
+      "reserve_personnel": 1577,
+      "armor_score": 0.08,
+      "artillery_score": 0.06,
+      "air_score": 0.04,
+      "navy_score": 0.04,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "YEM": {
+      "active_personnel": 66000,
+      "reserve_personnel": 0,
+      "armor_score": 0.14,
+      "artillery_score": 0.16,
+      "air_score": 0.04,
+      "navy_score": 0.02,
+      "tech_tier_hint": 1,
+      "extra_techs": [
+        "inf_1"
+      ]
+    },
+    "ZMB": {
+      "active_personnel": 15000,
+      "reserve_personnel": 3000,
+      "armor_score": 0.14,
+      "artillery_score": 0.12,
+      "air_score": 0.06,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    },
+    "ZWE": {
+      "active_personnel": 29000,
+      "reserve_personnel": 0,
+      "armor_score": 0.14,
+      "artillery_score": 0.14,
+      "air_score": 0.06,
+      "navy_score": 0.0,
+      "tech_tier_hint": 1,
+      "extra_techs": []
+    }
+  }
+}

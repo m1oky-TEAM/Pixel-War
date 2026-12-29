@@ -403,14 +403,16 @@ func _populate_side_box(box: VBoxContainer, members: Array) -> void:
 		row.add_theme_constant_override("separation", 5)
 
 		var fl := TextureRect.new()
+		fl.custom_minimum_size = Vector2(26, 17)
+		fl.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		fl.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		fl.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		fl.texture = FlagGenerator.get_flag_texture(
 			str(p.get("flag_layout", "h_tri")), str(p.get("flag_c1", "#FFFFFF")),
 			str(p.get("flag_c2", "#0039A6")), str(p.get("flag_c3", "#D52B1E")),
-			str(p.get("flag_emblem", "none")), 26, 17, str(p.get("iso", ""))
+			str(p.get("flag_emblem", "none")), 96, 64, str(p.get("iso", "")),
+			bool(p.get("has_custom_flag", false))
 		)
-		fl.custom_minimum_size = Vector2(26, 17)
-		fl.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		fl.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		row.add_child(fl)
 
 		var nm := Label.new()
@@ -522,17 +524,21 @@ func refresh(force: bool = false) -> void:
 	var dt: Dictionary = cur_war.get("def_totals", {})
 	var caps: Array = cur_war.get("captured_cities", [])
 	var diags: Array = cur_war.get("front_analysis", [])
-	var detail_sig := "%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d" % [
+	var detail_sig := "%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d" % [
 		_selected_war_id,
 		int(cur_war.get("duration_days", 0)),
 		(cur_war.get("attackers", []) as Array).size(),
 		(cur_war.get("defenders", []) as Array).size(),
 		int(at.get("divisions", 0)), int(dt.get("divisions", 0)),
+		int(at.get("front_manpower", 0)), int(dt.get("front_manpower", 0)),
+		int(at.get("reserve_manpower", 0)), int(dt.get("reserve_manpower", 0)),
 		int(at.get("tanks", 0)), int(dt.get("tanks", 0)),
+		int(at.get("aviation", 0)), int(dt.get("aviation", 0)),
+		int(at.get("supply_pct", 100)), int(dt.get("supply_pct", 100)),
 		int(at.get("manpower_lost", 0)), int(dt.get("manpower_lost", 0)),
+		int(at.get("equipment_lost", 0)), int(dt.get("equipment_lost", 0)),
 		int(at.get("capitulation_pct", 0.0)), int(dt.get("capitulation_pct", 0.0)),
-		caps.size(), diags.size(),
-		1 if bool(cur_war.get("can_sign_peace", false)) else 0
+		(caps.size() * 100 + diags.size() * 2 + (1 if bool(cur_war.get("can_sign_peace", false)) else 0))
 	]
 	if not force and detail_sig == _last_detail_sig:
 		return
@@ -549,8 +555,10 @@ func refresh(force: bool = false) -> void:
 	_clear_box(_balance_box)
 	_add_balance_row("Активные дивизии", float(at.get("divisions", 0)), float(dt.get("divisions", 0)),
 		"%d див." % int(at.get("divisions", 0)), "%d див." % int(dt.get("divisions", 0)))
-	_add_balance_row("Живая сила на фронте", float(at.get("front_manpower", 0)), float(dt.get("front_manpower", 0)),
+	_add_balance_row("Действующая армия (на фронте)", float(at.get("front_manpower", 0)), float(dt.get("front_manpower", 0)),
 		IconLibrary.format_pop_short(int(at.get("front_manpower", 0))), IconLibrary.format_pop_short(int(dt.get("front_manpower", 0))))
+	_add_balance_row("Резерв (мобилиз. пул)", float(at.get("reserve_manpower", 0)), float(dt.get("reserve_manpower", 0)),
+		IconLibrary.format_pop_short(int(at.get("reserve_manpower", 0))), IconLibrary.format_pop_short(int(dt.get("reserve_manpower", 0))))
 	_add_balance_row("Бронетехника и танки", float(at.get("tanks", 0)), float(dt.get("tanks", 0)),
 		"%d див." % int(at.get("tanks", 0)), "%d див." % int(dt.get("tanks", 0)))
 	_add_balance_row("Авиация и БПЛА", float(at.get("aviation", 0)), float(dt.get("aviation", 0)),

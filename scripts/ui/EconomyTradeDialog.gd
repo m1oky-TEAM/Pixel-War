@@ -133,7 +133,7 @@ var _t5_sanctions_box: VBoxContainer = null
 var _t5_parallel_box: VBoxContainer = null
 
 const STRATEGIC_CORE_IDS := [
-	120, 121, 125, 124, 92, 127, 79, 122, 119, 123, 126,
+	120, 121, 123, 124, 92, 127, 79, 125, 122, 119, 126,
 	47, 78, 46, 26, 22, 13, 28, 24, 74, 29, 3, 27, 14, 94
 ]
 const PRECIOUS_IDS := [79, 47, 78, 46, 45, 77, 76, 44]
@@ -1704,14 +1704,30 @@ func _refresh_tab0_key_resources() -> void:
 		pc.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		pc.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(bg, brd, 3 if (is_sel or critical) else 1, 1, 1, 1, 1, 9, 6))
 		var days_s := ("хватит на %d дн." % days_left) if days_left >= 0 else "запас стабилен"
-		pc.tooltip_text = "%s\nДобыча: +%s/д\nКонтракты: %s%s/д\nСоюзная помощь: %s%s/д\nРасход армии: -%s/д\nРасход заводов: -%s/д\nИтого: %s%s/д\nСклад: %s / %s\nПрогноз: %s" % [
-			str(it.get("name_ru", "")), _fmt_qty(prod_r),
-			"+" if tr_r >= 0 else "", _fmt_qty(tr_r),
-			"+" if aid_r >= 0 else "", _fmt_qty(aid_r),
-			_fmt_qty(army_r), _fmt_qty(ind_r),
-			"+" if net_r >= 0 else "", _fmt_qty(net_r),
-			_fmt_qty(stock_r), _fmt_qty(cap_r), days_s,
-		]
+		if k == 123:
+			var fb_base := int(strip.get("food_base_prod", 0))
+			var fb_farm := int(strip.get("food_farm_prod", 0))
+			var fb_civ := int(strip.get("food_civ_cons", 0))
+			var fb_army := int(strip.get("food_army_cons", 0))
+			var fb_ind := int(strip.get("food_ind_cons", 0))
+			var farms_n := int(strip.get("farms_total", 0))
+			pc.tooltip_text = "%s\nБазовое / регионы: +%s/д\nАгрокомплексы (%d шт.): +%s/д\nИмпорт / Экспорт: %s%s/д\nСоюзная помощь: %s%s/д\nПотребление гражданских: -%s/д\nПотребление армии: -%s/д\nПереработка в товары (излишек): -%s/д\nИтого/день: %s%s/д\nСклад: %s / %s\nПрогноз: %s" % [
+				str(it.get("name_ru", "Продовольствие")), _fmt_qty(fb_base), farms_n, _fmt_qty(fb_farm),
+				"+" if tr_r >= 0 else "", _fmt_qty(tr_r),
+				"+" if aid_r >= 0 else "", _fmt_qty(aid_r),
+				_fmt_qty(fb_civ), _fmt_qty(fb_army), _fmt_qty(fb_ind),
+				"+" if net_r >= 0 else "", _fmt_qty(net_r),
+				_fmt_qty(stock_r), _fmt_qty(cap_r), days_s,
+			]
+		else:
+			pc.tooltip_text = "%s\nДобыча: +%s/д\nКонтракты: %s%s/д\nСоюзная помощь: %s%s/д\nРасход армии: -%s/д\nРасход заводов: -%s/д\nИтого: %s%s/д\nСклад: %s / %s\nПрогноз: %s" % [
+				str(it.get("name_ru", "")), _fmt_qty(prod_r),
+				"+" if tr_r >= 0 else "", _fmt_qty(tr_r),
+				"+" if aid_r >= 0 else "", _fmt_qty(aid_r),
+				_fmt_qty(army_r), _fmt_qty(ind_r),
+				"+" if net_r >= 0 else "", _fmt_qty(net_r),
+				_fmt_qty(stock_r), _fmt_qty(cap_r), days_s,
+			]
 		var k_cap := k
 		pc.gui_input.connect(func(ev: InputEvent):
 			if ev is InputEventMouseButton and (ev as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT and (ev as InputEventMouseButton).pressed:
