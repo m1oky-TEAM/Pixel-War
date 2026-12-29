@@ -1,20 +1,20 @@
 {
-  "version": "1.0.0",
+  "version": "0.5.0",
   "build_label": "Цифровой штаб",
-  "release_base_url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v1.0.0",
-  "manifest_url": "",
+  "release_base_url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0",
+  "manifest_url": "https://github.com/m1oky-TEAM/Pixel-War/releases/latest/download/release_manifest.json",
   "news_url": "",
   "engine": {
-    "version": "4.8.0-stable",
-    "archive_name": "Godot_v4.8-stable_win64.exe.zip",
-    "url": "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_win64.exe.zip",
+    "version": "4.5.1-stable",
+    "archive_name": "Godot_v4.5.1-stable_win64.exe.zip",
+    "url": "https://github.com/godotengine/godot/releases/download/4.5.1-stable/Godot_v4.5.1-stable_win64.exe.zip",
     "local_archive_path": "",
-    "sha256": "",
-    "size": 0,
-    "exe_relpath": "Godot_v4.8-stable_win64.exe"
+    "sha256": "defccc78669e644861b4247626b01ae362cd9f23975edf19c8bfd2eb1f6a1783",
+    "size": 76685794,
+    "exe_relpath": "Godot_v4.5.1-stable_win64.exe"
   },
   "game_pck": {
-    "path": "",
+    "path": "game.pck",
     "url": ""
   },
   "native_files": [
@@ -32,33 +32,30 @@
     "data/world_map/preview_political.png"
   ],
   "launcher": {
-    "version": "2.0.0",
+    "version": "2.1.0",
     "path": "Pixel-War-Launcher.exe"
   },
   "news": [
     {
-      "date": "2026-12-27",
+      "version": "0.5.0",
+      "date": "2026-12-29",
       "tag": "ЛАУНЧЕР",
-      "title": "Новый центр обновлений Цифровой штаб",
-      "summary": "Автозагрузка движка Godot 4, проверка целостности SHA-256, сворачивание в трей и быстрый старт."
+      "title": "Обновлённый центр запуска Pixel-War",
+      "summary": "Автозагрузка Godot, каналы Stable и Dev, проверка файлов по SHA-256, самообновление и работа в трее."
     },
     {
+      "version": "0.4.9",
+      "date": "2026-12-28",
+      "tag": "СЕТЬ",
+      "title": "Дельта-синхронизация дипломатии и аннексий",
+      "summary": "Аннексии, мирные договоры и территориальные сделки выполняются мгновенно без полной пересылки карты."
+    },
+    {
+      "version": "0.4.8",
       "date": "2026-12-27",
       "tag": "ИИ И МИР",
       "title": "Случайный seed и многофакторный геополитический ИИ",
-      "summary": "Уникальные партии при каждом запуске, честный учёт НАТО/ОДКБ и логистики, без шаблонных войн."
-    },
-    {
-      "date": "2026-12-27",
-      "tag": "МУЛЬТИПЛЕЕР",
-      "title": "Загрузка сохранений и своих карт в сетевом лобби",
-      "summary": "Выбирайте любой .pwsave прямо в комнате: игроки видят актуальные границы и занимают свои страны."
-    },
-    {
-      "date": "2026-12-27",
-      "tag": "ДИПЛОМАТИЯ",
-      "title": "Честная оценка территориальных сделок",
-      "summary": "Подробная разбивка по ВВП, заводам, недрам, портам и защите национальной территории."
+      "summary": "Уникальные партии при каждом запуске, учёт альянсов, логистики и честная оценка сделок."
     }
   ]
 }

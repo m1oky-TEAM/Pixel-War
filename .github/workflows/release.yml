@@ -1,0 +1,350 @@
+name: Build and Publish Pixel-War Release
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".gitignore"
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.5.0)"
+        required: true
+        type: string
+        default: "0.5.0"
+      channel:
+        description: "Release channel"
+        required: true
+        type: choice
+        default: "stable"
+        options:
+          - stable
+          - dev
+      changelog:
+        description: "Patch notes / changelog (one item per line)"
+        required: false
+        type: string
+        default: ""
+      launcher_version:
+        description: "Launcher semantic version (e.g. 2.1.0)"
+        required: false
+        type: string
+        default: "2.1.0"
+
+concurrency:
+  group: "release-${{ github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  GODOT_VERSION: "4.5.1-stable"
+  GODOT_CPP_BRANCH: "4.5"
+
+jobs:
+  release-windows:
+    name: Build Windows Artifacts & Publish Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
+
+      - name: Resolve release metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $cfg = Get-Content launcher_config.json -Raw | ConvertFrom-Json
+          $defaultLver = if ($cfg.launcher_version) { "$($cfg.launcher_version)" } else { "2.1.0" }
+          $autoStableOnMain = ("${{ vars.AUTO_RELEASE_STABLE_ON_MAIN }}" -eq "true")
+          $publishStable = $false
+          $publishDev = $false
+
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+            $ver = $tag -replace '^v', ''
+            $isDev = ($ver -match '-(dev|alpha|beta|rc)')
+            $channel = if ($isDev) { "dev" } else { "stable" }
+            $publishStable = -not $isDev
+            $publishDev = $isDev
+            $lver = $defaultLver
+            $changelog = (git log -n 5 --pretty=format:"- %s") -join "`n"
+          } elseif ("${{ github.event_name }}" -eq "push") {
+            $ver = "0.5.0-dev.${{ github.run_number }}"
+            $channel = "dev"
+            $tag = "dev-latest"
+            $publishDev = $true
+            $publishStable = $autoStableOnMain
+            $lver = $defaultLver
+            $changelog = (git log -n 5 --pretty=format:"- %s") -join "`n"
+          } else {
+            $ver = "${{ inputs.version }}".Trim() -replace '^v', ''
+            $channel = "${{ inputs.channel }}"
+            $tag = if ($channel -eq "dev") { "dev-latest" } else { "v$ver" }
+            $publishStable = ($channel -eq "stable")
+            $publishDev = ($channel -eq "dev")
+            $lver = "${{ inputs.launcher_version }}".Trim()
+            if (-not $lver) { $lver = $defaultLver }
+            $changelog = "${{ inputs.changelog }}"
+            if (-not $changelog.Trim()) {
+              $changelog = (git log -n 5 --pretty=format:"- %s") -join "`n"
+            }
+          }
+
+          $targetRepo = "${{ github.repository }}"
+          if ("${{ vars.PUBLIC_RELEASES_REPO }}") {
+            $targetRepo = "${{ vars.PUBLIC_RELEASES_REPO }}"
+          }
+          $stableTag = if ($publishStable -and $tag -eq "dev-latest") { "v0.5.0-b${{ github.run_number }}" } else { $tag }
+          $devBaseUrl = "https://github.com/$targetRepo/releases/download/dev-latest"
+          $stableBaseUrl = "https://github.com/$targetRepo/releases/download/$stableTag"
+
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "stable_tag=$stableTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "publish_stable=$(if ($publishStable) { 'true' } else { 'false' })" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "publish_dev=$(if ($publishDev) { 'true' } else { 'false' })" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "launcher_version=$lver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "dev_base_url=$devBaseUrl" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "stable_base_url=$stableBaseUrl" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "target_repo=$targetRepo" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          Set-Content -Path "$env:RUNNER_TEMP\changelog.txt" -Value $changelog -Encoding UTF8
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup MSVC Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Cache godot-cpp
+        uses: actions/cache@v4
+        with:
+          path: src_cpp/thirdparty/godot-cpp
+          key: godot-cpp-${{ env.GODOT_CPP_BRANCH }}-v1
+
+      - name: Fetch godot-cpp if missing
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "src_cpp/thirdparty/godot-cpp/CMakeLists.txt")) {
+            New-Item -ItemType Directory -Force -Path "src_cpp/thirdparty" | Out-Null
+            git clone --depth 1 --branch "${{ env.GODOT_CPP_BRANCH }}" --recursive https://github.com/godotengine/godot-cpp.git src_cpp/thirdparty/godot-cpp
+          }
+
+      - name: Build template_release GDExtension DLL
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            python -m pip install --quiet ninja
+          }
+          cmake -S src_cpp -B src_cpp/build_release -G Ninja -DCMAKE_BUILD_TYPE=Release -DGODOTCPP_TARGET=template_release
+          cmake --build src_cpp/build_release --parallel
+          if (-not (Test-Path "bin/libpixelwar_core.windows.template_release.x86_64.dll")) {
+            throw "Expected GDExtension DLL was not produced"
+          }
+
+      - name: Build Pixel-War-Launcher.exe with embedded icon
+        shell: pwsh
+        run: |
+          $lver = "${{ steps.meta.outputs.launcher_version }}"
+          $parts = $lver.Split(".")
+          $maj = $parts[0]
+          $min = if ($parts.Length -gt 1) { $parts[1] } else { "0" }
+          $pat = if ($parts.Length -gt 2) { $parts[2] } else { "0" }
+
+          rc.exe /nologo `
+            /DPW_LAUNCHER_VER_MAJOR=$maj `
+            /DPW_LAUNCHER_VER_MINOR=$min `
+            /DPW_LAUNCHER_VER_PATCH=$pat `
+            /DPW_LAUNCHER_VER_STR_RAW=$lver.0 `
+            /fo src_cpp/build_release/launcher.res `
+            src_cpp/launcher/launcher.rc
+
+          cl.exe /nologo /std:c++20 /O2 /W4 /EHsc /utf-8 /DUNICODE /D_UNICODE `
+            /DPW_LAUNCHER_VERSION_RAW=$lver `
+            src_cpp/launcher/launcher.cpp src_cpp/build_release/launcher.res `
+            /Fe:Pixel-War-Launcher.exe /Fo:src_cpp/build_release/launcher.obj `
+            /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib advapi32.lib comdlg32.lib shell32.lib winhttp.lib bcrypt.lib ole32.lib uuid.lib gdiplus.lib
+
+      - name: Download pinned Godot 4.5.1-stable runtime
+        id: godot
+        shell: pwsh
+        run: |
+          $gv = "${{ env.GODOT_VERSION }}"
+          $zipName = "Godot_v${gv}_win64.exe.zip"
+          $zipPath = Join-Path $env:RUNNER_TEMP $zipName
+          $godotDir = Join-Path $env:RUNNER_TEMP "godot_bin"
+
+          Invoke-WebRequest -Uri "https://github.com/godotengine/godot/releases/download/${gv}/${zipName}" -OutFile $zipPath
+
+          $sha = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+          $size = (Get-Item $zipPath).Length
+
+          Expand-Archive -Path $zipPath -DestinationPath $godotDir -Force
+          $godotConsole = Join-Path $godotDir "Godot_v${gv}_win64_console.exe"
+          if (-not (Test-Path $godotConsole)) {
+            $godotConsole = (Get-ChildItem $godotDir -Filter "Godot_*_win64_console.exe" | Select-Object -First 1).FullName
+          }
+
+          "godot_console=$godotConsole" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "engine_sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "engine_size=$size" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Run headless smoke test before stable release
+        if: ${{ steps.meta.outputs.publish_stable == 'true' }}
+        shell: pwsh
+        run: |
+          & "${{ steps.godot.outputs.godot_console }}" --headless --path . --import
+          & "${{ steps.godot.outputs.godot_console }}" --headless --path . --script tools/verify_pixel_war.gd
+
+      - name: Export game.pck and stage flat release artifacts
+        shell: pwsh
+        run: |
+          $stageBase = Join-Path $env:RUNNER_TEMP "release_stage"
+          $stageDev = Join-Path $env:RUNNER_TEMP "release_stage_dev"
+          $stageStable = Join-Path $env:RUNNER_TEMP "release_stage_stable"
+          New-Item -ItemType Directory -Force -Path $stageBase, $stageDev, $stageStable | Out-Null
+
+          & "${{ steps.godot.outputs.godot_console }}" --headless --path . --export-pack "Windows Desktop" (Join-Path $stageBase "game.pck")
+          if (-not (Test-Path (Join-Path $stageBase "game.pck"))) {
+            throw "Godot headless --export-pack failed to produce game.pck"
+          }
+
+          Copy-Item "bin/libpixelwar_core.windows.template_release.x86_64.dll" -Destination $stageBase -Force
+          Copy-Item "pixelwar_core.gdextension" -Destination $stageBase -Force
+          Copy-Item "Pixel-War-Launcher.exe" -Destination $stageBase -Force
+          Copy-Item "launcher_config.json" -Destination $stageBase -Force
+
+          if ("${{ steps.meta.outputs.publish_dev }}" -eq "true") {
+            Copy-Item (Join-Path $stageBase "*") -Destination $stageDev -Force
+            python tools/build_release_manifest.py `
+              --artifacts-dir $stageDev `
+              --version "${{ steps.meta.outputs.version }}" `
+              --channel dev `
+              --commit-sha "${{ github.sha }}" `
+              --build-number "${{ github.run_number }}" `
+              --base-url "${{ steps.meta.outputs.dev_base_url }}" `
+              --launcher-version "${{ steps.meta.outputs.launcher_version }}" `
+              --engine-version "${{ env.GODOT_VERSION }}" `
+              --engine-sha256 "${{ steps.godot.outputs.engine_sha256 }}" `
+              --engine-size "${{ steps.godot.outputs.engine_size }}" `
+              --changelog-file "$env:RUNNER_TEMP\changelog.txt" `
+              --output (Join-Path $stageDev "release_manifest.json")
+            python tools/build_release_manifest.py --validate-only (Join-Path $stageDev "release_manifest.json")
+          }
+
+          if ("${{ steps.meta.outputs.publish_stable }}" -eq "true") {
+            Copy-Item (Join-Path $stageBase "*") -Destination $stageStable -Force
+            python tools/build_release_manifest.py `
+              --artifacts-dir $stageStable `
+              --version "${{ steps.meta.outputs.version }}" `
+              --channel stable `
+              --commit-sha "${{ github.sha }}" `
+              --build-number "${{ github.run_number }}" `
+              --base-url "${{ steps.meta.outputs.stable_base_url }}" `
+              --launcher-version "${{ steps.meta.outputs.launcher_version }}" `
+              --engine-version "${{ env.GODOT_VERSION }}" `
+              --engine-sha256 "${{ steps.godot.outputs.engine_sha256 }}" `
+              --engine-size "${{ steps.godot.outputs.engine_size }}" `
+              --changelog-file "$env:RUNNER_TEMP\changelog.txt" `
+              --output (Join-Path $stageStable "release_manifest.json")
+            python tools/build_release_manifest.py --validate-only (Join-Path $stageStable "release_manifest.json")
+          }
+
+      - name: Move floating dev-latest tag to current commit (current repository)
+        if: ${{ vars.PUBLIC_RELEASES_REPO == '' && steps.meta.outputs.publish_dev == 'true' }}
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f dev-latest "${{ github.sha }}"
+          git push origin refs/tags/dev-latest --force
+
+      - name: Publish Dev Release (dev-latest, current repository)
+        if: ${{ vars.PUBLIC_RELEASES_REPO == '' && steps.meta.outputs.publish_dev == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: dev-latest
+          name: "Pixel-War Dev (${{ steps.meta.outputs.version }})"
+          prerelease: true
+          make_latest: false
+          body_path: ${{ runner.temp }}\changelog.txt
+          files: |
+            ${{ runner.temp }}\release_stage_dev\release_manifest.json
+            ${{ runner.temp }}\release_stage_dev\game.pck
+            ${{ runner.temp }}\release_stage_dev\libpixelwar_core.windows.template_release.x86_64.dll
+            ${{ runner.temp }}\release_stage_dev\pixelwar_core.gdextension
+            ${{ runner.temp }}\release_stage_dev\Pixel-War-Launcher.exe
+            ${{ runner.temp }}\release_stage_dev\launcher_config.json
+
+      - name: Publish Stable Release (current repository)
+        if: ${{ vars.PUBLIC_RELEASES_REPO == '' && steps.meta.outputs.publish_stable == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.stable_tag }}
+          name: "Pixel-War v${{ steps.meta.outputs.version }}"
+          prerelease: false
+          make_latest: true
+          body_path: ${{ runner.temp }}\changelog.txt
+          files: |
+            ${{ runner.temp }}\release_stage_stable\release_manifest.json
+            ${{ runner.temp }}\release_stage_stable\game.pck
+            ${{ runner.temp }}\release_stage_stable\libpixelwar_core.windows.template_release.x86_64.dll
+            ${{ runner.temp }}\release_stage_stable\pixelwar_core.gdextension
+            ${{ runner.temp }}\release_stage_stable\Pixel-War-Launcher.exe
+            ${{ runner.temp }}\release_stage_stable\launcher_config.json
+
+      # ========================================================================
+      # OPTIONAL: Private source repo -> Public releases repository
+      # Configure Repository Variable PUBLIC_RELEASES_REPO and Secret RELEASES_REPO_TOKEN
+      # ========================================================================
+      - name: Publish Dev Release (separate public releases repo)
+        if: ${{ vars.PUBLIC_RELEASES_REPO != '' && steps.meta.outputs.publish_dev == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ vars.PUBLIC_RELEASES_REPO }}
+          token: ${{ secrets.RELEASES_REPO_TOKEN }}
+          tag_name: dev-latest
+          name: "Pixel-War Dev (${{ steps.meta.outputs.version }})"
+          prerelease: true
+          make_latest: false
+          body_path: ${{ runner.temp }}\changelog.txt
+          files: |
+            ${{ runner.temp }}\release_stage_dev\release_manifest.json
+            ${{ runner.temp }}\release_stage_dev\game.pck
+            ${{ runner.temp }}\release_stage_dev\libpixelwar_core.windows.template_release.x86_64.dll
+            ${{ runner.temp }}\release_stage_dev\pixelwar_core.gdextension
+            ${{ runner.temp }}\release_stage_dev\Pixel-War-Launcher.exe
+            ${{ runner.temp }}\release_stage_dev\launcher_config.json
+
+      - name: Publish Stable Release (separate public releases repo)
+        if: ${{ vars.PUBLIC_RELEASES_REPO != '' && steps.meta.outputs.publish_stable == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ vars.PUBLIC_RELEASES_REPO }}
+          token: ${{ secrets.RELEASES_REPO_TOKEN }}
+          tag_name: ${{ steps.meta.outputs.stable_tag }}
+          name: "Pixel-War v${{ steps.meta.outputs.version }}"
+          prerelease: false
+          make_latest: true
+          body_path: ${{ runner.temp }}\changelog.txt
+          files: |
+            ${{ runner.temp }}\release_stage_stable\release_manifest.json
+            ${{ runner.temp }}\release_stage_stable\game.pck
+            ${{ runner.temp }}\release_stage_stable\libpixelwar_core.windows.template_release.x86_64.dll
+            ${{ runner.temp }}\release_stage_stable\pixelwar_core.gdextension
+            ${{ runner.temp }}\release_stage_stable\Pixel-War-Launcher.exe
+            ${{ runner.temp }}\release_stage_stable\launcher_config.json

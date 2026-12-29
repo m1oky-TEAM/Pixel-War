@@ -20,7 +20,7 @@ try {
         cmake --build src_cpp/build_release --parallel
 
         rc.exe /nologo /fo src_cpp/build_release/launcher.res src_cpp/launcher/launcher.rc
-        cl.exe /nologo /std:c++20 /O2 /EHsc /utf-8 /DUNICODE /D_UNICODE `
+        cl.exe /nologo /std:c++20 /O2 /W4 /EHsc /utf-8 /DUNICODE /D_UNICODE `
             src_cpp/launcher/launcher.cpp src_cpp/build_release/launcher.res `
             /Fe:Pixel-War-Launcher.exe /Fo:src_cpp/build_release/launcher.obj `
             /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib advapi32.lib comdlg32.lib shell32.lib winhttp.lib bcrypt.lib ole32.lib uuid.lib gdiplus.lib

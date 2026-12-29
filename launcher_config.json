@@ -1,0 +1,22 @@
+{
+  "config_version": 1,
+  "game_name": "Pixel-War",
+  "executable_name": "Pixel-War-Launcher.exe",
+  "default_channel": "stable",
+  "releases_manifest_url": {
+    "stable": "https://github.com/m1oky-TEAM/Pixel-War/releases/latest/download/release_manifest.json",
+    "dev": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/dev-latest/release_manifest.json"
+  },
+  "mirrors": [],
+  "local_override_file": "launcher_override.json",
+  "engine": {
+    "version": "4.5.1-stable",
+    "archive_name": "Godot_v4.5.1-stable_win64.exe.zip",
+    "url": "https://github.com/godotengine/godot/releases/download/4.5.1-stable/Godot_v4.5.1-stable_win64.exe.zip",
+    "sha256": "defccc78669e644861b4247626b01ae362cd9f23975edf19c8bfd2eb1f6a1783",
+    "size": 76685794,
+    "exe_relpath": "Godot_v4.5.1-stable_win64.exe"
+  },
+  "min_launcher_version": "2.1.0",
+  "launcher_version": "2.1.0"
+}

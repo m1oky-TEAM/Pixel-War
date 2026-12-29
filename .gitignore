@@ -24,9 +24,15 @@ bin/~*.pdb
 src_cpp/thirdparty/godot-cpp/
 
 # ==========================================
-# Local Saves, Logs & Machine-Specific Files
+# Local Saves, Logs, Launcher Runtime & Release Staging
 # ==========================================
 saves/*.pwsave
+saves/*.pwsave.meta
+user_data/
+cache/
+runtime/
+dist/
+launcher_override.json
 *.log
 *.tmp
 *.lnk
@@ -40,10 +46,6 @@ tools/map_data/*.zip
 # Python cache
 __pycache__/
 *.pyc
-
-# AI agent rules & scratch artifacts (keep out of Git)
-.agent/
-SKILL*.md
 
 # ==========================================
 # Explicitly Tracked Required Deliverables

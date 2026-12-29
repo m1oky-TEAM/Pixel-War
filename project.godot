@@ -14,7 +14,8 @@ config/name="Pixel-War"
 config/description="2D Real-Time Multiplayer Grand Strategy (Godot 4 + C++20 + ENet + Radmin VPN)"
 run/main_scene="res://scenes/Main.tscn"
 config/features=PackedStringArray("4.5", "GL Compatibility")
-config/icon="res://assets/ui/icon.png"
+config/icon="res://assets/branding/pixel-war_logo.png"
+config/windows_native_icon="res://assets/branding/pixel-war_logo.ico"
 
 [autoload]
 
