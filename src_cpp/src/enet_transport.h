@@ -41,13 +41,17 @@ struct QueuedNetPacket {
     uint8_t type = 0;
     uint32_t meta_u32 = 0;
     uint64_t meta_u64 = 0;
+    uint32_t sync_gen = 0;
+    uint32_t transfer_ms = 0;
     std::vector<uint8_t> data;
 };
 
 struct PeerSnapshotTx {
     uint32_t transfer_id = 0;
+    uint32_t sync_gen = 0;
     uint32_t match_id = 0;
     uint64_t snapshot_tick = 0;
+    uint64_t start_ms = 0;
     uint32_t crc32 = 0;
     uint16_t total_chunks = 0;
     uint16_t next_chunk = 0;
@@ -59,10 +63,15 @@ struct PeerSnapshotTx {
 
 struct SnapshotRxState {
     uint32_t transfer_id = 0;
+    uint32_t sync_gen = 0;
+    uint32_t min_valid_sync_gen = 0;
     uint32_t last_completed_transfer_id = 0;
+    uint32_t last_completed_sync_gen = 0;
     uint32_t match_id = 0;
     uint64_t snapshot_tick = 0;
+    uint64_t start_ms = 0;
     uint32_t total_size = 0;
+    uint32_t received_bytes = 0;
     uint32_t expected_crc32 = 0;
     uint16_t total_chunks = 0;
     uint16_t received_chunks = 0;
@@ -129,8 +138,13 @@ private:
     uint32_t last_max_rx_pkts_frame = 0;
     uint32_t max_pkt_bytes_sent = 0;
     uint64_t dropped_stale_deltas = 0;
+    uint64_t dropped_stale_snapshot_chunks = 0;
     uint64_t total_tx_packets = 0;
     uint64_t total_rx_packets = 0;
+    uint64_t total_tx_bytes = 0;
+    uint64_t total_rx_bytes = 0;
+    uint64_t total_ch_tx_bytes[PW_ENET_CHANNELS] = {0, 0, 0};
+    uint64_t total_ch_rx_bytes[PW_ENET_CHANNELS] = {0, 0, 0};
 
     static uint32_t compute_crc32(const uint8_t *data, size_t len);
     static uint64_t now_msec();
@@ -171,12 +185,15 @@ public:
     void send_reliable_to_ready_peers(int pkt_type, const PackedByteArray &payload);
     void send_reliable_state_to_peer(int peer_id, int pkt_type, const PackedByteArray &payload);
     int start_snapshot_transfer_to_peer(int peer_id, int match_id, int64_t snapshot_tick, const PackedByteArray &snapshot_bytes);
+    int start_snapshot_transfer_to_peer_ex(int peer_id, int match_id, int64_t snapshot_tick, int sync_gen, const PackedByteArray &snapshot_bytes);
     void broadcast_snapshot_transfer(int match_id, int64_t snapshot_tick, const PackedByteArray &snapshot_bytes);
     void cancel_peer_snapshot_transfer(int peer_id);
     void reset_client_snapshot_rx();
+    void set_client_min_sync_gen(int min_gen);
     bool is_peer_syncing(int peer_id) const;
     double get_peer_snapshot_progress(int peer_id) const;
     double get_client_snapshot_progress() const;
+    Dictionary get_client_snapshot_info() const;
 
     // Legacy compatibility wrappers (routed safely through Channel 1 chunker / Channel 2)
     void broadcast_state_delta(const PackedByteArray &delta_bytes);

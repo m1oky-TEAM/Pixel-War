@@ -203,6 +203,10 @@ func _load_preview_assets() -> void:
 		if pi.load_png_from_buffer(pf.get_buffer(pf.get_length())) == OK:
 			_preview_tex = ImageTexture.create_from_image(pi)
 		pf.close()
+	elif ResourceLoader.exists(prev_path):
+		var ptex := load(prev_path) as Texture2D
+		if ptex != null:
+			_preview_tex = ptex
 
 	# Load compact downscaled ownership ID map for instant mouse click -> country selection on preview map
 	var own_path := "res://data/world_map/ownership_init.png"
@@ -213,6 +217,15 @@ func _load_preview_assets() -> void:
 			oi.resize(960, 480, Image.INTERPOLATE_NEAREST)
 			_id_lookup_img = oi
 		of.close()
+	elif ResourceLoader.exists(own_path):
+		var otex := load(own_path) as Texture2D
+		if otex != null:
+			var oi := otex.get_image()
+			if oi != null:
+				if oi.is_compressed():
+					oi.decompress()
+				oi.resize(960, 480, Image.INTERPOLATE_NEAREST)
+				_id_lookup_img = oi
 
 
 func _make_style(bg: Color, border: Color, radius: int = 1, pad_x: float = 14.0, pad_y: float = 10.0) -> StyleBoxFlat:

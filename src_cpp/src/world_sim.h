@@ -1330,6 +1330,32 @@ private:
     std::unordered_set<uint32_t> net_dirty_set;
     std::unordered_set<int32_t> net_dirty_regions;
 
+    // Compact authoritative territory & border-change delta operations (replaces megabyte full resyncs!)
+    enum class NetTerrOpKind : uint8_t {
+        COUNTRY_ANNEX = 1,       // all cells owned by from_cid -> to_cid (+ clear captures)
+        REGIONS_TRANSFER = 2,    // all land cells in region_ids where (from_cid==0 || owner==from_cid) -> to_cid
+        POLYGON_TRANSFER = 3,    // deterministic point_in_polygon(from_cid -> to_cid, poly_x, poly_y)
+        CIRCLE_PAINT = 4,        // deterministic sandbox brush circle(to_cid, gx, gy, radius)
+        RESTORE_CORE_BORDERS = 5 // restore war borders between from_cid and to_cid via core_owner + rare exact overrides
+    };
+    struct NetTerritoryOp {
+        NetTerrOpKind kind = NetTerrOpKind::COUNTRY_ANNEX;
+        int32_t from_cid = 0;
+        int32_t to_cid = 0;
+        int32_t gx = 0;
+        int32_t gy = 0;
+        int32_t radius = 0;
+        std::vector<uint16_t> region_ids;
+        std::vector<float> poly_x;
+        std::vector<float> poly_y;
+        std::vector<std::pair<uint32_t, uint16_t>> exact_overrides;
+    };
+    std::vector<NetTerritoryOp> net_territory_ops;
+    std::unordered_set<uint64_t> net_teleported_units;
+    mutable uint64_t last_net_snap_raw_bytes = 0;
+    mutable uint64_t last_net_snap_comp_bytes = 0;
+    mutable bool last_net_snap_omitted_static_geo = false;
+
     std::unordered_map<int32_t, CountryData> countries;
     std::unordered_map<int32_t, RegionData> regions;
     DenseUnitStore<UnitData> units;
@@ -1657,8 +1683,12 @@ private:
     void recompute_supply_encirclements();
     void rebuild_country_neighbors();
     void init_country_cell_counts();
+    void mark_cell_dirty_local_only(uint32_t idx, bool region_changed = false);
     void mark_cell_dirty(uint32_t idx, bool region_changed = false);
     void mark_all_chunks_dirty(bool include_regions = false);
+    void enqueue_net_territory_op(NetTerritoryOp op);
+    void apply_net_territory_op_local(const NetTerritoryOp &op);
+    uint64_t compute_wars_alliances_sync_hash() const;
     void push_event(const std::string &cat, const std::string &msg, float x = 0.0f, float y = 0.0f,
                     int32_t actor = 0, int32_t target = 0, float fx = 0.0f, float fy = 0.0f, bool flag = false);
 
@@ -2041,6 +2071,11 @@ public:
     void apply_network_delta(const PackedByteArray &bytes);
     PackedByteArray serialize_world_bytes() const;
     bool deserialize_world_bytes(const PackedByteArray &compressed);
+    PackedByteArray serialize_net_snapshot_bytes(bool allow_omit_static_geo = true) const;
+    bool deserialize_net_snapshot_bytes(const PackedByteArray &compressed,
+                                        const String &regions_png_path = String("res://data/world_map/regions.png"),
+                                        const String &terrain_png_path = String("res://data/world_map/terrain.png"));
+    Dictionary get_last_snapshot_metrics() const;
     bool save_world_to_file(const String &path) const;
     bool save_world_to_file_ex(const String &path, const Dictionary &meta_dict) const;
     bool load_world_from_file(const String &path);

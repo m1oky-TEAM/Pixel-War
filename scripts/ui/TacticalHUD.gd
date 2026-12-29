@@ -279,6 +279,7 @@ var _net_diag_err_lbl: Label
 var _net_diag_queue_lbl: Label
 var _net_diag_tick_lbl: Label
 var _net_diag_sync_lbl: Label
+var _net_diag_snap_lbl: Label
 var _net_diag_cmd_lbl: Label
 var _net_diag_prog_bar: ProgressBar
 var _net_diag_resync_btn: Button
@@ -6281,6 +6282,7 @@ func _build_net_diagnostics_ui() -> void:
 	_net_diag_tick_lbl = add_row.call("Тик (разница):")
 	_net_diag_cmd_lbl = add_row.call("Отклик команд:")
 	_net_diag_sync_lbl = add_row.call("Статус:")
+	_net_diag_snap_lbl = add_row.call("Последний снимок:")
 
 	_net_diag_prog_bar = ProgressBar.new()
 	_net_diag_prog_bar.min_value = 0.0
@@ -6379,6 +6381,22 @@ func _refresh_net_diag() -> void:
 	_net_diag_cmd_lbl.text = ("%d мс" % GameBridge.mp_last_cmd_rtt_ms) if (not GameBridge.is_host and GameBridge.mp_last_cmd_rtt_ms > 0) else ("Хост" if GameBridge.is_host else "-")
 	_net_diag_sync_lbl.text = GameBridge.mp_sync_status
 	_net_diag_sync_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN if sync_ok else (DesignTokens.ACCENT_AMBER if GameBridge.mp_sync_status.begins_with("Синх") else DesignTokens.ACCENT_RED))
+	if _net_diag_snap_lbl != null:
+		var sd: Dictionary = GameBridge.mp_last_snapshot_diag
+		if sd.is_empty():
+			_net_diag_snap_lbl.text = "-"
+		else:
+			var s_gen := int(sd.get("sync_gen", 0))
+			var s_comp_kb := float(int(sd.get("compressed_bytes", 0))) / 1024.0
+			var s_tx_ms := int(sd.get("transfer_ms", 0))
+			var s_app_ms := float(sd.get("apply_ms", 0.0))
+			var s_rsn := str(sd.get("caller_reason", ""))
+			if s_rsn.length() > 16:
+				s_rsn = s_rsn.substr(0, 16)
+			if GameBridge.is_host:
+				_net_diag_snap_lbl.text = "#%d %.0f КБ (%.0f мс) %s" % [s_gen, s_comp_kb, float(sd.get("ser_ms", 0.0)), s_rsn]
+			else:
+				_net_diag_snap_lbl.text = "#%d %.0f КБ (%d+%.0f мс)" % [s_gen, s_comp_kb, s_tx_ms, s_app_ms]
 	var prog := float(st.get("snapshot_progress_pct", 100.0))
 	_net_diag_prog_bar.value = clampf(prog, 0.0, 100.0)
 

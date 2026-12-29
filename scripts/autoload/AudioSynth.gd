@@ -134,6 +134,10 @@ func _load_all_wavs() -> void:
 
 func _load_pcm16_wav(path: String) -> AudioStreamWAV:
 	if not FileAccess.file_exists(path):
+		if ResourceLoader.exists(path):
+			var res := load(path)
+			if res is AudioStreamWAV:
+				return res as AudioStreamWAV
 		return null
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:

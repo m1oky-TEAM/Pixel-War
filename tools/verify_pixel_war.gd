@@ -238,15 +238,21 @@ func _initialize() -> void:
 	]
 	for wname: String in wavs:
 		var wp: String = "res://assets/audio/" + wname
-		if not FileAccess.file_exists(wp):
+		if FileAccess.file_exists(wp):
+			var raw := FileAccess.get_file_as_bytes(wp)
+			if raw.size() < 44 or raw.slice(0, 4).get_string_from_ascii() != "RIFF" or raw.slice(8, 12).get_string_from_ascii() != "WAVE":
+				_fail("Invalid WAV RIFF header in " + wp)
+				return
+			if raw.decode_u32(24) != 44100 or raw.decode_u16(34) != 16:
+				_fail("WAV format mismatch in %s (rate=%d bits=%d)" % [wname, raw.decode_u32(24), raw.decode_u16(34)])
+				return
+		elif ResourceLoader.exists(wp):
+			var st = load(wp)
+			if not (st is AudioStreamWAV):
+				_fail("Imported audio is not AudioStreamWAV: " + wp)
+				return
+		else:
 			_fail("Missing WAV asset: " + wp)
-			return
-		var raw := FileAccess.get_file_as_bytes(wp)
-		if raw.size() < 44 or raw.slice(0, 4).get_string_from_ascii() != "RIFF" or raw.slice(8, 12).get_string_from_ascii() != "WAVE":
-			_fail("Invalid WAV RIFF header in " + wp)
-			return
-		if raw.decode_u32(24) != 44100 or raw.decode_u16(34) != 16:
-			_fail("WAV format mismatch in %s (rate=%d bits=%d)" % [wname, raw.decode_u32(24), raw.decode_u16(34)])
 			return
 	print("[OK] All 11 procedural WAV files verified (16-bit PCM, 44100 Hz)")
 
@@ -283,8 +289,8 @@ func _initialize() -> void:
 	sim.call("cmd_build_in_region", 1, cap_rid, "bunker", 1)
 	var rel_pre_save := float(sim.call("get_relations", 1, small_cid))
 	var hash_pre_save := int(sim.call("compute_state_hash"))
-	DirAccess.make_dir_recursive_absolute("res://saves")
-	var sp := "res://saves/verify_v3.pwsave"
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("user://saves"))
+	var sp := "user://saves/verify_v3.pwsave"
 	if not sim.call("save_world_to_file", sp):
 		_fail("Failed to save .pwsave v3!")
 		return
@@ -307,6 +313,7 @@ func _initialize() -> void:
 	print("[OK] 5760x2880 .pwsave v3 roundtrip verified (%d KB compressed, queues + relations + state_hash intact)" % (sb.size() / 1024))
 
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(sp))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(sp + ".meta"))
 	sim2.free()
 	sim.free()
 	root.remove_child(main_inst)

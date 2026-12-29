@@ -359,6 +359,10 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 		ti.load_png_from_buffer(tf.get_buffer(tf.get_length()))
 		tf.close()
 		terrain_tex = ImageTexture.create_from_image(ti)
+	elif custom_terrain_path != "" and ResourceLoader.exists(custom_terrain_path):
+		var ttex := load(custom_terrain_path) as Texture2D
+		if ttex != null:
+			terrain_tex = ttex
 	else:
 		var reg_rgba: PackedByteArray = GameBridge.sim.call("get_regions_rgba8")
 		var ti := Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -460,6 +464,64 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 	_vfx_tracers.clear()
 	_vfx_explosions.clear()
 	_vfx_wrecks.clear()
+
+
+func refresh_world_after_snapshot(custom_terrain_path: String = "", load_world_cities: bool = true) -> void:
+	var s := GameBridge.sim
+	if s == null or not s.call("is_initialized"):
+		return
+	var new_gs: Vector2i = s.call("get_grid_size")
+	var new_cg: Vector2i = s.call("get_chunk_grid")
+	if _chunk_own_texs.is_empty() or new_gs != grid_size or new_cg != chunk_grid:
+		bind_world_from_sim(custom_terrain_path, load_world_cities)
+		return
+
+	# Incremental dirty-only GPU upload (NEVER tears down 288 textures or reloads terrain.png / cities.json!)
+	var d_ids: PackedInt32Array = s.pop_dirty_chunks()
+	for i in range(d_ids.size()):
+		var cidx := d_ids[i]
+		if cidx < 0 or cidx >= _chunk_own_texs.size():
+			continue
+		var cx := cidx % chunk_grid.x
+		var cy := cidx / chunk_grid.x
+		var rect := _chunk_rects[cidx]
+		var own_bytes: PackedByteArray = s.get_ownership_chunk_rgba8(cx, cy)
+		_chunk_own_imgs[cidx].set_data(rect.size.x + 2, rect.size.y + 2, false, Image.FORMAT_RGBA8, own_bytes)
+		_chunk_own_texs[cidx].update(_chunk_own_imgs[cidx])
+
+	var r_ids: PackedInt32Array = s.pop_dirty_region_chunks()
+	for i in range(r_ids.size()):
+		var cidx := r_ids[i]
+		if cidx < 0 or cidx >= _chunk_reg_texs.size():
+			continue
+		var cx := cidx % chunk_grid.x
+		var cy := cidx / chunk_grid.x
+		var rect := _chunk_rects[cidx]
+		var reg_bytes: PackedByteArray = s.get_regions_chunk_rg8(cx, cy)
+		_chunk_reg_imgs[cidx].set_data(rect.size.x + 2, rect.size.y + 2, false, Image.FORMAT_RG8, reg_bytes)
+		_chunk_reg_texs[cidx].update(_chunk_reg_imgs[cidx])
+
+	if s.consume_palette_dirty() and palette_img != null and palette_tex != null:
+		var pal_bytes: PackedByteArray = s.get_country_palette_rgba8()
+		palette_img.set_data(256, 2, false, Image.FORMAT_RGBA8, pal_bytes)
+		palette_tex.update(palette_img)
+
+	var countries_once: Array = s.get_all_countries_summary()
+	_rebuild_flag_atlas_and_colors(countries_once)
+	if s.has_method("get_flag_atlas_version"):
+		_last_flag_atlas_ver = int(s.call("get_flag_atlas_version"))
+	if city_overlay != null:
+		city_overlay.load_country_labels(countries_once, map_scale)
+		city_overlay.queue_redraw()
+
+	_unit_vis.clear()
+	_units_by_id.clear()
+	_vfx_tracers.clear()
+	_vfx_explosions.clear()
+	_vfx_wrecks.clear()
+	_tactical_force_redraw = true
+	_refresh_live_caches()
+	tactical_overlay.queue_redraw()
 
 
 func _rebuild_flag_atlas_and_colors(countries_list: Array) -> void:

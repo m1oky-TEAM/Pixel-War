@@ -2112,13 +2112,28 @@ Dictionary PixelWarSim::execute_ultimatum_terms(UltimatumOffer &u) {
             }
         }
         if (!reg_set.empty()) {
+            std::vector<uint16_t> ult_rids;
+            ult_rids.reserve(reg_set.size());
+            for (int32_t rid : reg_set) {
+                if (rid > 0 && rid <= 65535) ult_rids.push_back(static_cast<uint16_t>(rid));
+            }
+            bool any_ult_cell = false;
             for (size_t idx = 0; idx < cell_owner.size(); ++idx) {
                 if (cell_owner[idx] == static_cast<uint16_t>(u.target_id) &&
                     reg_set.count(static_cast<int32_t>(cell_region[idx]))) {
                     cell_owner[idx] = static_cast<uint16_t>(u.actor_id);
                     clear_cell_capture(static_cast<uint32_t>(idx));
-                    mark_cell_dirty(static_cast<uint32_t>(idx), true);
+                    mark_cell_dirty_local_only(static_cast<uint32_t>(idx), true);
+                    any_ult_cell = true;
                 }
+            }
+            if (any_ult_cell && !ult_rids.empty()) {
+                NetTerritoryOp op;
+                op.kind = NetTerrOpKind::REGIONS_TRANSFER;
+                op.from_cid = u.target_id;
+                op.to_cid = u.actor_id;
+                op.region_ids = std::move(ult_rids);
+                enqueue_net_territory_op(std::move(op));
             }
             // Relocate target units standing on ceded land back to target capital so none get stranded
             for (UnitData &un : units.dense()) {
@@ -2132,6 +2147,8 @@ Dictionary PixelWarSim::execute_ultimatum_terms(UltimatumOffer &u) {
                         un.target_x = ct->cap_x;
                         un.target_y = ct->cap_y;
                         un.path_waypoints.clear();
+                        un.net_priority_until_tick = sim_tick + 30ULL;
+                        net_teleported_units.insert(un.id);
                     }
                 }
             }

@@ -32,6 +32,7 @@ var _sync_title_lbl: Label
 var _sync_detail_lbl: Label
 var _sync_bar: ProgressBar
 var _mp_bound_world: bool = false
+var _mp_bound_custom_map: bool = false
 
 
 func _ready() -> void:
@@ -356,6 +357,7 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 	var t_path := "" if GameBridge.mp_is_custom_map else "res://data/world_map/terrain.png"
 	map_ctrl.bind_world_from_sim(t_path, not GameBridge.mp_is_custom_map)
 	_mp_bound_world = true
+	_mp_bound_custom_map = GameBridge.mp_is_custom_map
 
 	if mp_mode == "host" and GameBridge.net != null:
 		GameBridge.net.call("start_server", "0.0.0.0", port, 8)
@@ -414,22 +416,44 @@ func _close_all_session_dialogs() -> void:
 		quick_help_dlg.close_dialog()
 
 
+func _show_sync_overlay(title_txt: String, detail_txt: String, reset_bar: bool = false) -> void:
+	if _sync_overlay == null:
+		return
+	var was_visible := _sync_overlay.visible
+	if title_txt != "":
+		_sync_title_lbl.text = title_txt
+	if detail_txt != "":
+		_sync_detail_lbl.text = detail_txt
+	if reset_bar and not was_visible:
+		_sync_bar.value = 0.0
+	if not was_visible:
+		_sync_overlay.visible = true
+		if _mp_bound_world:
+			GameBridge.mp_blocking_overlay_count += 1
+
+
 func _enter_synced_mp_world() -> void:
 	GameBridge.mp_world_ready_pending = false
 	_sync_overlay.visible = false
 	menu_lobby.visible = false
 	custom_editor.visible = false
-	_close_all_session_dialogs()
 	var t_path := "" if GameBridge.mp_is_custom_map else "res://data/world_map/terrain.png"
-	if not _mp_bound_world:
+	var first_bind := (not _mp_bound_world) or (_mp_bound_custom_map != GameBridge.mp_is_custom_map)
+	if first_bind:
+		_close_all_session_dialogs()
 		map_ctrl.visible = true
 		city_overlay.visible = true
 		map_ctrl.bind_world_from_sim(t_path, not GameBridge.mp_is_custom_map)
 		_mp_bound_world = true
+		_mp_bound_custom_map = GameBridge.mp_is_custom_map
+		map_ctrl.focus_on_country(GameBridge.player_country_id, true)
 	else:
-		# Reconnect / mid-match resync / mid-match save reload: force clean visual re-bind & focus!
-		map_ctrl.bind_world_from_sim(t_path, not GameBridge.mp_is_custom_map)
-	map_ctrl.focus_on_country(GameBridge.player_country_id, true)
+		# Same grid (mid-match save reload or rare emergency resync): incremental dirty-chunk refresh!
+		if GameBridge.mp_sync_reason == "Загрузка сохранения":
+			_close_all_session_dialogs()
+		map_ctrl.refresh_world_after_snapshot(t_path, not GameBridge.mp_is_custom_map)
+		if GameBridge.mp_sync_reason == "Загрузка сохранения":
+			map_ctrl.focus_on_country(GameBridge.player_country_id, true)
 	hud.visible = true
 	hud.refresh_hud()
 
@@ -441,21 +465,21 @@ func _on_mp_sync_progress(progress_pct: float, label_ru: String) -> void:
 		_sync_bar.value = clampf(progress_pct, 0.0, 100.0)
 		if label_ru != "":
 			_sync_detail_lbl.text = label_ru
-		if not _mp_bound_world and not menu_lobby.visible:
-			_sync_overlay.visible = true
+		if not _mp_bound_world and not menu_lobby.visible and not _sync_overlay.visible:
+			var r_title := GameBridge.mp_sync_reason.to_upper() if GameBridge.mp_sync_reason != "" else "ВХОД В ПАРТИЮ"
+			_show_sync_overlay(r_title, label_ru, false)
 
 
 func _on_mp_state_changed(new_state: int, status_ru: String) -> void:
 	if new_state == GameBridge.NetState.IN_GAME:
 		_sync_overlay.visible = false
 	elif new_state == GameBridge.NetState.READY_BARRIER and GameBridge.is_host:
-		_sync_title_lbl.text = "ОЖИДАНИЕ ИГРОКОВ"
-		_sync_detail_lbl.text = status_ru if status_ru != "" else "Ожидание подтверждения готовности..."
-		_sync_overlay.visible = true
+		var h_title := "ЗАГРУЗКА СОХРАНЕНИЯ" if GameBridge.mp_from_save else "ОЖИДАНИЕ ИГРОКОВ"
+		_show_sync_overlay(h_title, status_ru if status_ru != "" else "Ожидание подтверждения готовности...", false)
 	elif (new_state == GameBridge.NetState.LOADING_SNAPSHOT or new_state == GameBridge.NetState.RECONNECTING) and not GameBridge.is_host and not menu_lobby.visible and not GameBridge.mp_quiet_desync_mode:
-		_sync_title_lbl.text = "СИНХРОНИЗАЦИЯ СОХРАНЕНИЯ" if GameBridge.mp_from_save else "СИНХРОНИЗАЦИЯ ПАРТИИ"
-		_sync_detail_lbl.text = status_ru if status_ru != "" else "Загрузка мира с хоста..."
-		_sync_overlay.visible = true
+		var reason_txt := GameBridge.mp_sync_reason if GameBridge.mp_sync_reason != "" else ("Загрузка сохранения" if GameBridge.mp_from_save else "Вход в партию")
+		var detail_txt := status_ru if status_ru != "" else reason_txt
+		_show_sync_overlay(reason_txt.to_upper(), detail_txt, not _sync_overlay.visible)
 
 
 func _on_mp_match_ready_to_enter(_manifest: Dictionary) -> void:
@@ -516,6 +540,7 @@ func _on_return_to_menu() -> void:
 	GameBridge.game_speed = 0
 	GameBridge.reset_multiplayer_session()
 	_mp_bound_world = false
+	_mp_bound_custom_map = false
 	if _sync_overlay != null:
 		_sync_overlay.visible = false
 	hud.visible = false

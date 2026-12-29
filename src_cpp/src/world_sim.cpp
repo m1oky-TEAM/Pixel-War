@@ -3,6 +3,8 @@
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/image.hpp>
+#include <godot_cpp/classes/resource_loader.hpp>
+#include <godot_cpp/classes/texture2d.hpp>
 #include <godot_cpp/classes/json.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
@@ -195,14 +197,28 @@ PackedByteArray zstd_decompress_framed(const PackedByteArray &framed) {
 }
 
 Ref<Image> load_png_clean(const String &path) {
-    if (!FileAccess::file_exists(path)) return Ref<Image>();
-    Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
-    if (!f.is_valid()) return Ref<Image>();
-    PackedByteArray buf = f->get_buffer(f->get_length());
-    Ref<Image> img;
-    img.instantiate();
-    if (img->load_png_from_buffer(buf) != OK) return Ref<Image>();
-    return img;
+    if (FileAccess::file_exists(path)) {
+        Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
+        if (f.is_valid()) {
+            PackedByteArray buf = f->get_buffer(f->get_length());
+            Ref<Image> img;
+            img.instantiate();
+            if (img->load_png_from_buffer(buf) == OK) return img;
+        }
+    }
+    ResourceLoader *rl = ResourceLoader::get_singleton();
+    if (rl && rl->exists(path)) {
+        Ref<Resource> res = rl->load(path);
+        Ref<Texture2D> tex = res;
+        if (tex.is_valid()) {
+            Ref<Image> img = tex->get_image();
+            if (img.is_valid()) {
+                if (img->is_compressed()) img->decompress();
+                return img;
+            }
+        }
+    }
+    return Ref<Image>();
 }
 
 uint32_t parse_hex_color(const std::string &hex, uint32_t fallback = 0x4A90E2) {
@@ -544,6 +560,13 @@ void PixelWarSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("apply_network_delta", "bytes"), &PixelWarSim::apply_network_delta);
     ClassDB::bind_method(D_METHOD("serialize_world_bytes"), &PixelWarSim::serialize_world_bytes);
     ClassDB::bind_method(D_METHOD("deserialize_world_bytes", "compressed"), &PixelWarSim::deserialize_world_bytes);
+    ClassDB::bind_method(D_METHOD("serialize_net_snapshot_bytes", "allow_omit_static_geo"),
+                         &PixelWarSim::serialize_net_snapshot_bytes, DEFVAL(true));
+    ClassDB::bind_method(D_METHOD("deserialize_net_snapshot_bytes", "compressed", "regions_png_path", "terrain_png_path"),
+                         &PixelWarSim::deserialize_net_snapshot_bytes,
+                         DEFVAL(String("res://data/world_map/regions.png")),
+                         DEFVAL(String("res://data/world_map/terrain.png")));
+    ClassDB::bind_method(D_METHOD("get_last_snapshot_metrics"), &PixelWarSim::get_last_snapshot_metrics);
     ClassDB::bind_method(D_METHOD("save_world_to_file", "path"), &PixelWarSim::save_world_to_file);
     ClassDB::bind_method(D_METHOD("save_world_to_file_ex", "path", "meta_dict"), &PixelWarSim::save_world_to_file_ex);
     ClassDB::bind_method(D_METHOD("load_world_from_file", "path"), &PixelWarSim::load_world_from_file);
@@ -823,7 +846,7 @@ void PixelWarSim::mark_all_chunks_dirty(bool include_regions) {
     nav_version++;
 }
 
-void PixelWarSim::mark_cell_dirty(uint32_t idx, bool region_changed) {
+void PixelWarSim::mark_cell_dirty_local_only(uint32_t idx, bool region_changed) {
     map_dirty = true;
     if (grid_w > 0 && grid_h > 0 && chunk_cols > 0 && chunk_rows > 0) {
         int32_t x = static_cast<int32_t>(idx % static_cast<uint32_t>(grid_w));
@@ -853,6 +876,10 @@ void PixelWarSim::mark_cell_dirty(uint32_t idx, bool region_changed) {
         }
     }
     if (region_changed) regions_dirty = true;
+}
+
+void PixelWarSim::mark_cell_dirty(uint32_t idx, bool region_changed) {
+    mark_cell_dirty_local_only(idx, region_changed);
     if (net_dirty_set.insert(idx).second) {
         net_dirty_cells.push_back(idx);
     }
@@ -3296,6 +3323,8 @@ bool PixelWarSim::load_baked_world(const String &ownership_png_path, const Strin
     net_dirty_cells.clear();
     net_dirty_set.clear();
     net_dirty_regions.clear();
+    net_territory_ops.clear();
+    net_teleported_units.clear();
     sim_tick = 0;
     game_year = 2026;
     game_month = 1;
@@ -3535,6 +3564,8 @@ bool PixelWarSim::generate_procedural_world(int32_t seed, int32_t width, int32_t
     net_dirty_cells.clear();
     net_dirty_set.clear();
     net_dirty_regions.clear();
+    net_territory_ops.clear();
+    net_teleported_units.clear();
     sim_tick = 0;
     game_year = 2026;
     game_month = 1;
@@ -9883,6 +9914,8 @@ bool PixelWarSim::execute_diplomacy_action_authorized(int32_t actor_id, int32_t 
         }
         palette_dirty = true;
         invalidate_nav_diplomacy();
+        geo_net_version++;
+        geo_net_dirty = true;
         push_event("colony",
                    b.name + " " + ru_verb(b.name, "стал", "стала", "стало", "стали") + " колонией (" + a.name + ")",
                    b.cap_x, b.cap_y, actor_id, target_id);
@@ -9917,6 +9950,7 @@ bool PixelWarSim::execute_diplomacy_action_authorized(int32_t actor_id, int32_t 
             apply_union_cosmetic_name(actor_id, absorbed_iso, absorbed_base);
         }
 
+        bool any_annex_cell = false;
         for (size_t i = 0; i < cell_owner.size(); ++i) {
             if (cell_owner[i] == static_cast<uint16_t>(target_id)) {
                 cell_owner[i] = static_cast<uint16_t>(actor_id);
@@ -9924,8 +9958,16 @@ bool PixelWarSim::execute_diplomacy_action_authorized(int32_t actor_id, int32_t 
                 if (b.current_cells > 0) b.current_cells--;
                 active_captures.erase(static_cast<uint32_t>(i));
                 if (i < cell_capture_prog.size()) cell_capture_prog[i] = 0u;
-                mark_cell_dirty(static_cast<uint32_t>(i), true);
+                mark_cell_dirty_local_only(static_cast<uint32_t>(i), true);
+                any_annex_cell = true;
             }
+        }
+        if (any_annex_cell) {
+            NetTerritoryOp op;
+            op.kind = NetTerrOpKind::COUNTRY_ANNEX;
+            op.from_cid = target_id;
+            op.to_cid = actor_id;
+            enqueue_net_territory_op(std::move(op));
         }
         for (auto &rkv : regions) {
             if (rkv.second.owner_id == target_id) {
@@ -9956,10 +9998,17 @@ bool PixelWarSim::execute_diplomacy_action_authorized(int32_t actor_id, int32_t 
         }
         end_war_internal(actor_id, target_id);
         b.wars_with.clear();
+        init_country_cell_counts();
+        rebuild_region_cell_counts();
         recompute_country_aggregates();
         refresh_country_daily_income_preview(actor_id);
         neighbors_dirty = true;
         supply_dirty = true;
+        palette_dirty = true;
+        regions_version++;
+        flag_atlas_version++;
+        geo_net_version++;
+        geo_net_dirty = true;
         push_event("unification",
                    a.name + " и " + b.name + " объединились в единую державу",
                    a.cap_x, a.cap_y, actor_id, target_id);
@@ -10015,6 +10064,9 @@ bool PixelWarSim::cmd_set_government_and_laws(int32_t country_id, const String &
         c.tax_law = tax_law;
     }
     refresh_country_daily_income_preview(country_id);
+    palette_dirty = true;
+    geo_net_version++;
+    geo_net_dirty = true;
     return true;
 }
 
@@ -16516,6 +16568,8 @@ void PixelWarSim::ensure_country_capital_valid(int32_t cid) {
 }
 
 void PixelWarSim::restore_war_borders_between(int32_t a, int32_t b) {
+    bool any_cell_changed = false;
+    std::vector<std::pair<uint32_t, uint16_t>> non_core_overrides;
     // 1. Restore pixel-exact cell flips recorded in WarRecords
     for (auto &wkv : active_wars) {
         WarRecord &wr = wkv.second;
@@ -16531,7 +16585,15 @@ void PixelWarSim::restore_war_borders_between(int32_t a, int32_t b) {
                 if ((orig == static_cast<uint16_t>(a) && cur == static_cast<uint16_t>(b)) ||
                     (orig == static_cast<uint16_t>(b) && cur == static_cast<uint16_t>(a))) {
                     cell_owner[idx] = orig;
-                    mark_cell_dirty(idx, true);
+                    clear_cell_capture(idx);
+                    mark_cell_dirty_local_only(idx, true);
+                    any_cell_changed = true;
+                    uint16_t rid = cell_region[idx];
+                    const RegionData *rp = get_region_ptr(static_cast<int32_t>(rid));
+                    int32_t core = rp ? rp->core_owner_id : 0;
+                    if (core != a && core != b) {
+                        non_core_overrides.emplace_back(idx, orig);
+                    }
                 }
             }
         }
@@ -16541,14 +16603,27 @@ void PixelWarSim::restore_war_borders_between(int32_t a, int32_t b) {
         uint16_t cur = cell_owner[idx];
         if (cur != static_cast<uint16_t>(a) && cur != static_cast<uint16_t>(b)) continue;
         uint16_t rid = cell_region[idx];
-        if (rid > 0 && regions.count(rid)) {
-            int32_t core = regions[rid].core_owner_id;
-            if ((core == b && cur == static_cast<uint16_t>(a)) ||
-                (core == a && cur == static_cast<uint16_t>(b))) {
-                cell_owner[idx] = static_cast<uint16_t>(core);
-                mark_cell_dirty(static_cast<uint32_t>(idx), true);
+        if (rid > 0) {
+            const RegionData *rp = get_region_ptr(static_cast<int32_t>(rid));
+            if (rp) {
+                int32_t core = rp->core_owner_id;
+                if ((core == b && cur == static_cast<uint16_t>(a)) ||
+                    (core == a && cur == static_cast<uint16_t>(b))) {
+                    cell_owner[idx] = static_cast<uint16_t>(core);
+                    clear_cell_capture(static_cast<uint32_t>(idx));
+                    mark_cell_dirty_local_only(static_cast<uint32_t>(idx), true);
+                    any_cell_changed = true;
+                }
             }
         }
+    }
+    if (any_cell_changed) {
+        NetTerritoryOp op;
+        op.kind = NetTerrOpKind::RESTORE_CORE_BORDERS;
+        op.from_cid = a;
+        op.to_cid = b;
+        op.exact_overrides = std::move(non_core_overrides);
+        enqueue_net_territory_op(std::move(op));
     }
     // 3. Restore RegionData ownership back to core owners
     for (auto &rkv : regions) {
@@ -16556,6 +16631,7 @@ void PixelWarSim::restore_war_borders_between(int32_t a, int32_t b) {
         if ((reg.core_owner_id == b && reg.owner_id == a) ||
             (reg.core_owner_id == a && reg.owner_id == b)) {
             reg.owner_id = reg.core_owner_id;
+            net_dirty_regions.insert(reg.id);
         }
     }
 }
@@ -16599,6 +16675,8 @@ void PixelWarSim::relocate_stranded_units_after_border_change(int32_t a, int32_t
             u.group_goal_y = u.y;
             u.path_waypoints.clear();
             u.path_wp_idx = 0;
+            u.net_priority_until_tick = sim_tick + 30ULL;
+            net_teleported_units.insert(u.id);
         }
     }
 }
@@ -16994,6 +17072,8 @@ Dictionary PixelWarSim::cmd_sign_peace_treaty(int32_t actor_id, int32_t target_i
             if (mb.owner_id == target_id && cur_own == actor_id) {
                 mb.owner_id = actor_id;
                 mb.host_country_id = actor_id;
+                bases_version++;
+                bases_cache_dirty = true;
             }
         }
         init_country_cell_counts();
@@ -17012,23 +17092,36 @@ Dictionary PixelWarSim::cmd_sign_peace_treaty(int32_t actor_id, int32_t target_i
         msg = "Мирный договор: " + a.name + " присоединила занятые территории " + b.name + " и завершила войну.";
     } else if (ttype == "full_annex") {
         // Complete annexation of defeated state
+        bool any_annex_cell = false;
         for (size_t idx = 0; idx < cell_owner.size(); ++idx) {
             if (cell_owner[idx] == static_cast<uint16_t>(target_id)) {
                 cell_owner[idx] = static_cast<uint16_t>(actor_id);
-                mark_cell_dirty(static_cast<uint32_t>(idx), true);
+                clear_cell_capture(static_cast<uint32_t>(idx));
+                mark_cell_dirty_local_only(static_cast<uint32_t>(idx), true);
+                any_annex_cell = true;
             }
+        }
+        if (any_annex_cell) {
+            NetTerritoryOp op;
+            op.kind = NetTerrOpKind::COUNTRY_ANNEX;
+            op.from_cid = target_id;
+            op.to_cid = actor_id;
+            enqueue_net_territory_op(std::move(op));
         }
         for (auto &rkv : regions) {
             if (rkv.second.owner_id == target_id || rkv.second.core_owner_id == target_id) {
                 rkv.second.owner_id = actor_id;
                 rkv.second.core_owner_id = actor_id;
                 rkv.second.is_capital = false;
+                net_dirty_regions.insert(rkv.first);
             }
         }
         for (auto &bkv : military_bases) {
             if (bkv.second.owner_id == target_id || bkv.second.host_country_id == target_id) {
                 bkv.second.owner_id = actor_id;
                 bkv.second.host_country_id = actor_id;
+                bases_version++;
+                bases_cache_dirty = true;
             }
         }
         for (size_t ui = 0; ui < units.size();) {
@@ -17115,6 +17208,8 @@ Dictionary PixelWarSim::cmd_sign_peace_treaty(int32_t actor_id, int32_t target_i
             u.target_x = u.x;
             u.target_y = u.y;
             u.path_waypoints.clear();
+            u.net_priority_until_tick = sim_tick + 30ULL;
+            net_teleported_units.insert(u.id);
         }
         // Transfer up to 2 tech blueprints
         int32_t transferred_techs = 0;
@@ -17203,10 +17298,13 @@ Dictionary PixelWarSim::cmd_sign_peace_treaty(int32_t actor_id, int32_t target_i
     recompute_country_aggregates();
     rebuild_country_neighbors();
     recompute_supply_encirclements();
-    mark_all_chunks_dirty(true);
-    rebuild_nav_grid_full();
+    nav_full_rebuild = true;
+    nav_version++;
     regions_version++;
     palette_dirty = true;
+    flag_atlas_version++;
+    geo_net_version++;
+    geo_net_dirty = true;
 
     push_event("peace", msg, a.cap_x, a.cap_y, actor_id, target_id);
     res["ok"] = true;
@@ -17971,13 +18069,28 @@ Dictionary PixelWarSim::cmd_execute_territory_deal(const Dictionary &deal, bool 
             }
         }
         if (!reg_set.empty()) {
-            for (int32_t rid : reg_set) net_dirty_regions.insert(rid);
+            std::vector<uint16_t> transferred_rids;
+            transferred_rids.reserve(reg_set.size());
+            for (int32_t rid : reg_set) {
+                net_dirty_regions.insert(rid);
+                if (rid > 0 && rid <= 65535) transferred_rids.push_back(static_cast<uint16_t>(rid));
+            }
+            bool any_reg_cell = false;
             for (size_t idx = 0; idx < cell_owner.size(); ++idx) {
                 if (cell_owner[idx] == static_cast<uint16_t>(from_cid) && reg_set.count(static_cast<int32_t>(cell_region[idx]))) {
                     cell_owner[idx] = static_cast<uint16_t>(to_cid);
                     clear_cell_capture(static_cast<uint32_t>(idx));
-                    mark_cell_dirty(static_cast<uint32_t>(idx), true);
+                    mark_cell_dirty_local_only(static_cast<uint32_t>(idx), true);
+                    any_reg_cell = true;
                 }
+            }
+            if (any_reg_cell && !transferred_rids.empty()) {
+                NetTerritoryOp op;
+                op.kind = NetTerrOpKind::REGIONS_TRANSFER;
+                op.from_cid = from_cid;
+                op.to_cid = to_cid;
+                op.region_ids = std::move(transferred_rids);
+                enqueue_net_territory_op(std::move(op));
             }
         }
         auto polys = extract_polygons(poly_arr);
@@ -17994,6 +18107,7 @@ Dictionary PixelWarSim::cmd_execute_territory_deal(const Dictionary &deal, bool 
             int x1 = std::clamp(static_cast<int>(std::ceil(maxx)), 0, grid_w - 1);
             int y0 = std::clamp(static_cast<int>(std::floor(miny)), 0, grid_h - 1);
             int y1 = std::clamp(static_cast<int>(std::ceil(maxy)), 0, grid_h - 1);
+            bool any_poly_cell = false;
             for (int y = y0; y <= y1; ++y) {
                 for (int x = x0; x <= x1; ++x) {
                     uint32_t idx = static_cast<uint32_t>(y) * static_cast<uint32_t>(grid_w) + static_cast<uint32_t>(x);
@@ -18001,11 +18115,21 @@ Dictionary PixelWarSim::cmd_execute_territory_deal(const Dictionary &deal, bool 
                     if (point_in_polygon(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f, vx, vy)) {
                         cell_owner[idx] = static_cast<uint16_t>(to_cid);
                         clear_cell_capture(idx);
-                        mark_cell_dirty(idx, true);
+                        mark_cell_dirty_local_only(idx, true);
+                        any_poly_cell = true;
                         int32_t crid = static_cast<int32_t>(cell_region[idx]);
                         if (crid > 0) flipped_by_reg[crid]++;
                     }
                 }
+            }
+            if (any_poly_cell) {
+                NetTerritoryOp op;
+                op.kind = NetTerrOpKind::POLYGON_TRANSFER;
+                op.from_cid = from_cid;
+                op.to_cid = to_cid;
+                op.poly_x = vx;
+                op.poly_y = vy;
+                enqueue_net_territory_op(std::move(op));
             }
             // Align region ownership when city center OR majority (>= 55%) of region cells transferred!
             for (auto &rkv : regions) {
@@ -18079,6 +18203,8 @@ Dictionary PixelWarSim::cmd_execute_territory_deal(const Dictionary &deal, bool 
                         u.target_y = recv.cap_y;
                     }
                     u.path_waypoints.clear();
+                    u.net_priority_until_tick = sim_tick + 30ULL;
+                    net_teleported_units.insert(u.id);
                     need--;
                 }
             }
@@ -18110,10 +18236,13 @@ Dictionary PixelWarSim::cmd_execute_territory_deal(const Dictionary &deal, bool 
     recompute_country_aggregates();
     rebuild_country_neighbors();
     recompute_supply_encirclements();
-    mark_all_chunks_dirty(true);
-    rebuild_nav_grid_full();
+    nav_full_rebuild = true;
+    nav_version++;
     regions_version++;
     palette_dirty = true;
+    flag_atlas_version++;
+    geo_net_version++;
+    geo_net_dirty = true;
     adjust_relations_internal(proposer_id, target_id, 12.0);
 
     std::string ok_msg = "Территориальная сделка: " + a.name + " и " + b.name + " подписали соглашение об обмене.";
@@ -21656,9 +21785,17 @@ Dictionary PixelWarSim::cmd_sandbox_paint_region(int32_t actor_cid, int32_t targ
             if (cell_region[i] == static_cast<uint16_t>(rid) && cell_terrain[i] > 0u) {
                 cell_owner[i] = static_cast<uint16_t>(target_cid);
                 clear_cell_capture(static_cast<uint32_t>(i));
-                mark_cell_dirty(static_cast<uint32_t>(i), true);
+                mark_cell_dirty_local_only(static_cast<uint32_t>(i), true);
                 painted_cells++;
             }
+        }
+        if (painted_cells > 0 && rid > 0 && rid <= 65535) {
+            NetTerritoryOp op;
+            op.kind = NetTerrOpKind::REGIONS_TRANSFER;
+            op.from_cid = 0;
+            op.to_cid = target_cid;
+            op.region_ids.push_back(static_cast<uint16_t>(rid));
+            enqueue_net_territory_op(std::move(op));
         }
     } else {
         const int32_t rad = std::clamp<int32_t>(static_cast<int32_t>(std::round(radius_px)), 2, 64);
@@ -21675,11 +21812,20 @@ Dictionary PixelWarSim::cmd_sandbox_paint_region(int32_t actor_cid, int32_t targ
                 if (cell_owner[idx] != static_cast<uint16_t>(target_cid)) {
                     cell_owner[idx] = static_cast<uint16_t>(target_cid);
                     clear_cell_capture(static_cast<uint32_t>(idx));
-                    mark_cell_dirty(static_cast<uint32_t>(idx), true);
+                    mark_cell_dirty_local_only(static_cast<uint32_t>(idx), true);
                     painted_cells++;
                     if (cell_region[idx] > 0) touched_regions.insert(static_cast<int32_t>(cell_region[idx]));
                 }
             }
+        }
+        if (painted_cells > 0) {
+            NetTerritoryOp op;
+            op.kind = NetTerrOpKind::CIRCLE_PAINT;
+            op.to_cid = target_cid;
+            op.gx = gx;
+            op.gy = gy;
+            op.radius = rad;
+            enqueue_net_territory_op(std::move(op));
         }
         // Update region owner when center pixel was painted
         for (int32_t rid : touched_regions) {
