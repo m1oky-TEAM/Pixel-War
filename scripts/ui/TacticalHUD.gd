@@ -8,6 +8,7 @@ extends Control
 ## - Fixed 5-slot zero-allocation Event Ticker & smart dirty-checked tab refreshes.
 
 signal return_to_menu_requested()
+signal open_saves_browser_requested()
 
 var map_ctrl: WorldMapController
 var passport_dlg: CountryPassportDialog
@@ -113,6 +114,10 @@ var _speed_indicator: ColorRect
 var _speed_ind_tween: Tween = null
 var _qsave_btn: Button
 var _menu_btn: Button
+const SaveAsDialogScript := preload("res://scripts/ui/SaveAsDialog.gd")
+var _save_as_dlg: ColorRect
+var _pause_modal: ColorRect
+var _pause_info_lbl: Label
 var _base_tool_btn: Button
 var _deal_tool_btn: Button
 var _bot_tool_btns: Array = [] # Array of {"btn": Button, "wide": String, "short": String}
@@ -312,6 +317,7 @@ func _ready() -> void:
 	_build_net_diagnostics_ui()
 	GameBridge.state_updated.connect(refresh_hud)
 	GameBridge.country_context_changed.connect(_on_country_context_changed)
+	_build_pause_and_save_modals()
 	GameBridge.event_received.connect(_on_structured_event)
 	GameBridge.notification_received.connect(_on_legacy_notification)
 	GameBridge.mp_speed_changed.connect(_on_mp_speed_changed)
@@ -725,10 +731,13 @@ func _build_ui() -> void:
 	_menu_btn.text = "Меню"
 	_menu_btn.icon = IconLibrary.get_icon("menu")
 	_menu_btn.custom_minimum_size = Vector2(0, 26)
-	_menu_btn.tooltip_text = "Выход в главное меню"
+	_menu_btn.tooltip_text = "Меню партии [Esc]: сохранение, слоты, настройки, выход"
 	DesignTokens.style_button(_menu_btn, "recessed", 8, 2)
 	DesignTokens.apply_ui(_menu_btn, 12, "medium", DesignTokens.TEXT_PRIMARY)
-	_menu_btn.pressed.connect(func(): return_to_menu_requested.emit())
+	_menu_btn.pressed.connect(func():
+		_open_pause_menu()
+		AudioSynth.play_click()
+	)
 	tb.add_child(_menu_btn)
 
 	# ==================== PERMANENT 2ND TOP STRATEGIC RESOURCE STRIP (26 px) ====================
@@ -2843,6 +2852,29 @@ func _build_saves_net_tab() -> void:
 	sbtn.pressed.connect(func(): _save_game(_save_name_edit.text.strip_edges(), "manual"))
 	srow.add_child(sbtn)
 
+	var save_as_row := HBoxContainer.new()
+	save_as_row.add_theme_constant_override("separation", 6)
+	vb.add_child(save_as_row)
+	var save_as_btn := Button.new()
+	save_as_btn.text = "Сохранить как... / Новый слот"
+	save_as_btn.icon = IconLibrary.get_icon("save")
+	save_as_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.style_button(save_as_btn, "normal", 8, 5)
+	save_as_btn.pressed.connect(func():
+		open_save_as_dialog()
+		AudioSynth.play_click()
+	)
+	save_as_row.add_child(save_as_btn)
+	var browser_btn := Button.new()
+	browser_btn.text = "Все слоты"
+	browser_btn.icon = IconLibrary.get_icon("load")
+	DesignTokens.style_button(browser_btn, "recessed", 8, 5)
+	browser_btn.pressed.connect(func():
+		open_saves_browser_requested.emit()
+		AudioSynth.play_click()
+	)
+	save_as_row.add_child(browser_btn)
+
 	# Autosave interval selector (ring buffer 1..5)
 	var arow := HBoxContainer.new()
 	arow.add_theme_constant_override("separation", 6)
@@ -2923,6 +2955,171 @@ func _build_saves_net_tab() -> void:
 	vb.add_child(sync_btn)
 
 
+func _build_pause_and_save_modals() -> void:
+	_save_as_dlg = SaveAsDialogScript.new()
+	_save_as_dlg.save_completed.connect(func(res: Dictionary):
+		if bool(res.get("ok", false)):
+			var sname := str(res.get("slot_name", ""))
+			var gdate := str(res.get("game_date", ""))
+			_push_ticker_event("save", str(res.get("message", "Партия сохранена: %s" % sname)))
+			_show_toast(str(res.get("message", "Сохранено: %s (%s)" % [sname, gdate])), false)
+			if _save_name_edit != null:
+				_save_name_edit.text = GameBridge.build_default_save_slot_name()
+			_refresh_saves_list()
+		else:
+			_show_toast(str(res.get("message", "Ошибка сохранения партии.")), true)
+	)
+	add_child(_save_as_dlg)
+
+	_pause_modal = ColorRect.new()
+	_pause_modal.name = "PauseMenuModal"
+	_pause_modal.visible = false
+	_pause_modal.z_index = 35
+	_pause_modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_pause_modal.color = Color(0.0, 0.0, 0.0, 0.0)
+	DesignTokens.attach_glass_blur(_pause_modal, 0.68, 2.0, Color(0, 0, 0, 0), false)
+	add_child(_pause_modal)
+
+	var pcenter := CenterContainer.new()
+	pcenter.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_pause_modal.add_child(pcenter)
+
+	var pcard := PanelContainer.new()
+	pcard.custom_minimum_size = Vector2(360, 320)
+	pcard.add_theme_stylebox_override("panel", DesignTokens.make_flat(
+		DesignTokens.BG_ELEVATED, DesignTokens.ACCENT_AMBER, 1, 1, 22, 18, 10))
+	DesignTokens.attach_corner_ticks(pcard, DesignTokens.ACCENT_AMBER, 10.0, 1.5)
+	pcenter.add_child(pcard)
+
+	var pvb := VBoxContainer.new()
+	pvb.add_theme_constant_override("separation", 8)
+	pcard.add_child(pvb)
+
+	var ptitle := Label.new()
+	ptitle.text = "МЕНЮ ПАРТИИ"
+	ptitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	DesignTokens.apply_display(ptitle, 17, true, DesignTokens.ACCENT_AMBER)
+	pvb.add_child(ptitle)
+
+	_pause_info_lbl = Label.new()
+	_pause_info_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_pause_info_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	DesignTokens.apply_mono(_pause_info_lbl, 11, false, DesignTokens.TEXT_SECONDARY)
+	pvb.add_child(_pause_info_lbl)
+	pvb.add_child(HSeparator.new())
+
+	var p_resume := Button.new()
+	p_resume.text = "Продолжить"
+	p_resume.custom_minimum_size = Vector2(0, 38)
+	DesignTokens.style_chamfer_cta(p_resume, "amber", 8.0, 12, 6)
+	p_resume.pressed.connect(func():
+		_pause_modal.visible = false
+		AudioSynth.play_click()
+	)
+	pvb.add_child(p_resume)
+
+	var p_qsave := Button.new()
+	p_qsave.text = "Быстрое сохранение (%s)" % KeybindManager.get_badge("sys_quicksave")
+	p_qsave.icon = IconLibrary.get_icon("save")
+	p_qsave.custom_minimum_size = Vector2(0, 36)
+	DesignTokens.style_button(p_qsave, "normal", 10, 5)
+	p_qsave.pressed.connect(func():
+		_save_game("quicksave", "quick")
+		_pause_modal.visible = false
+	)
+	pvb.add_child(p_qsave)
+
+	var p_save_as := Button.new()
+	p_save_as.text = "Сохранить как... / Новый слот"
+	p_save_as.icon = IconLibrary.get_icon("save")
+	p_save_as.custom_minimum_size = Vector2(0, 36)
+	DesignTokens.style_button(p_save_as, "normal", 10, 5)
+	p_save_as.pressed.connect(func():
+		_pause_modal.visible = false
+		open_save_as_dialog()
+		AudioSynth.play_click()
+	)
+	pvb.add_child(p_save_as)
+
+	var p_saves := Button.new()
+	p_saves.text = "Сохранённые партии"
+	p_saves.icon = IconLibrary.get_icon("load")
+	p_saves.custom_minimum_size = Vector2(0, 36)
+	DesignTokens.style_button(p_saves, "normal", 10, 5)
+	p_saves.pressed.connect(func():
+		_pause_modal.visible = false
+		open_saves_browser_requested.emit()
+		AudioSynth.play_click()
+	)
+	pvb.add_child(p_saves)
+
+	var p_settings := Button.new()
+	p_settings.text = "Настройки и клавиши"
+	p_settings.icon = IconLibrary.get_icon("keyboard")
+	p_settings.custom_minimum_size = Vector2(0, 36)
+	DesignTokens.style_button(p_settings, "recessed", 10, 5)
+	p_settings.pressed.connect(func():
+		_pause_modal.visible = false
+		if settings_dlg != null:
+			settings_dlg.open_dialog()
+		AudioSynth.play_click()
+	)
+	pvb.add_child(p_settings)
+
+	var p_exit := Button.new()
+	p_exit.text = "Выйти в главное меню"
+	p_exit.icon = IconLibrary.get_icon("back")
+	p_exit.custom_minimum_size = Vector2(0, 36)
+	DesignTokens.style_button(p_exit, "danger", 10, 5)
+	p_exit.pressed.connect(func():
+		_pause_modal.visible = false
+		return_to_menu_requested.emit()
+	)
+	pvb.add_child(p_exit)
+
+
+func _open_pause_menu() -> void:
+	if _pause_modal == null:
+		return
+	var info := ""
+	if GameBridge.sim != null and GameBridge.sim.call("is_initialized"):
+		var ws: Dictionary = GameBridge.sim.call("get_world_summary")
+		var ci: Dictionary = GameBridge.sim.call("get_country_info", GameBridge.player_country_id)
+		var role_tag := "  [СЕТЬ: КЛИЕНТ]" if (GameBridge.is_multiplayer and not GameBridge.is_host) else ("  [СЕТЬ: ХОСТ]" if GameBridge.is_multiplayer else "")
+		info = "%s  |  %s%s" % [str(ci.get("name", "")), str(ws.get("date", "")), role_tag]
+	_pause_info_lbl.text = info
+	_pause_modal.visible = true
+
+
+func open_save_as_dialog() -> void:
+	if _save_as_dlg == null:
+		return
+	_save_as_dlg.open_dialog()
+
+
+func on_session_reloaded() -> void:
+	_last_flag_sig = ""
+	_last_regions_cid = -1
+	_laws_synced_cid = -1
+	_eco_queue_sig = ""
+	_tech_dirty_sig = ""
+	_aid_sig = ""
+	_bcard_preview_sig = ""
+	if _save_name_edit != null:
+		_save_name_edit.text = GameBridge.build_default_save_slot_name()
+	if _city_card_panel != null:
+		_city_card_panel.visible = false
+	if _stack_panel != null:
+		_stack_panel.visible = false
+	if _pause_modal != null:
+		_pause_modal.visible = false
+	if _save_as_dlg != null:
+		_save_as_dlg.visible = false
+	_force_refresh_active_tab()
+	_refresh_saves_list()
+	refresh_hud()
+
+
 func _save_game(slot_name: String, save_type: String = "manual") -> void:
 	if GameBridge.sim == null:
 		return
@@ -2932,14 +3129,24 @@ func _save_game(slot_name: String, save_type: String = "manual") -> void:
 	var res: Dictionary = GameBridge.save_game_atomic(target_name, save_type)
 	if bool(res.get("ok", false)):
 		var saved_slot := str(res.get("slot_name", target_name))
-		_push_ticker_event("save", "Партия сохранена: %s" % saved_slot)
-		_show_toast("Сохранено: %s" % saved_slot, false)
+		var gdate := str(res.get("game_date", ""))
+		var is_copy := bool(res.get("is_client_copy", false))
+		var toast_msg := ""
+		if is_copy:
+			toast_msg = str(res.get("message", "Сохранена локальная копия [КОПИЯ]: %s (%s)" % [saved_slot, gdate]))
+		elif save_type == "quick":
+			toast_msg = "Быстрое сохранение готово: %s" % gdate if gdate != "" else "Быстрое сохранение готово."
+		else:
+			toast_msg = "Сохранено: %s (%s)" % [saved_slot, gdate] if gdate != "" else "Сохранено: %s" % saved_slot
+		_push_ticker_event("save", toast_msg)
+		_show_toast(toast_msg, false)
 		AudioSynth.play_confirm()
 		if _save_name_edit != null and save_type == "manual":
 			_save_name_edit.text = GameBridge.build_default_save_slot_name()
 		_refresh_saves_list()
 	else:
 		_show_toast(str(res.get("message", "Ошибка сохранения партии.")), true)
+		AudioSynth.play_diplo_reject()
 
 
 func _load_game_in_session(path: String) -> void:
@@ -5301,6 +5508,12 @@ func _apply_map_layer_hotkey(layer_idx: int) -> void:
 
 func _handle_escape_lifo() -> bool:
 	# Strictly closes ONE topmost open layer/modal per Esc press!
+	if _save_as_dlg != null and _save_as_dlg.visible:
+		_save_as_dlg.close_dialog()
+		return true
+	if _pause_modal != null and _pause_modal.visible:
+		_pause_modal.visible = false
+		return true
 	if _inmatch_coop_modal != null and _inmatch_coop_modal.visible:
 		_inmatch_coop_modal.visible = false
 		return true
@@ -5375,6 +5588,9 @@ func _handle_escape_lifo() -> bool:
 		return true
 	if _ev_panel != null and _ev_panel.visible:
 		_set_event_feed_collapsed(true)
+		return true
+	if _pause_modal != null:
+		_open_pause_menu()
 		return true
 	return false
 

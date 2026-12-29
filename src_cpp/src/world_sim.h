@@ -1433,7 +1433,8 @@ private:
     bool dynamic_world_mode = true;
     uint64_t last_global_ai_war_tick = 0;
     bool is_custom_map_world = false;
-    std::string save_meta_players_json;
+    mutable std::string save_meta_players_json;
+    mutable std::string last_save_io_error;
     uint64_t cached_map_checksum = 0;
     std::string debug_build_hash_override;
 
@@ -2070,7 +2071,9 @@ public:
     PackedByteArray pop_network_delta();
     void apply_network_delta(const PackedByteArray &bytes);
     PackedByteArray serialize_world_bytes() const;
+    PackedByteArray serialize_world_bytes_with_players(const std::string *players_json_override) const;
     bool deserialize_world_bytes(const PackedByteArray &compressed);
+    bool deserialize_world_bytes_internal(const PackedByteArray &compressed, bool allow_rollback);
     PackedByteArray serialize_net_snapshot_bytes(bool allow_omit_static_geo = true) const;
     bool deserialize_net_snapshot_bytes(const PackedByteArray &compressed,
                                         const String &regions_png_path = String("res://data/world_map/regions.png"),
@@ -2080,7 +2083,10 @@ public:
     bool save_world_to_file_ex(const String &path, const Dictionary &meta_dict) const;
     bool load_world_from_file(const String &path);
     Dictionary inspect_save_file(const String &path, bool verify_crc = true) const;
+    String get_last_save_error() const { return String::utf8(last_save_io_error.c_str()); }
+    Dictionary validate_save_slot_name(const String &raw) const;
     String sanitize_save_slot_name(const String &raw) const;
+    bool atomic_rename_file(const String &src_path, const String &dst_path) const;
     bool is_custom_map() const { return is_custom_map_world; }
     void set_is_custom_map(bool v) { is_custom_map_world = v; }
     void set_save_meta_players_json(const String &j) { save_meta_players_json = j.utf8().get_data(); }

@@ -464,6 +464,14 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 	_vfx_tracers.clear()
 	_vfx_explosions.clear()
 	_vfx_wrecks.clear()
+	selected_unit_ids.clear()
+	_selected_unit_ids_packed = PackedInt64Array()
+	selected_unit_id = -1
+	_active_lassos.clear()
+	_reload_regions_cache()
+	_tactical_force_redraw = true
+	_refresh_live_caches()
+	tactical_overlay.queue_redraw()
 
 
 func refresh_world_after_snapshot(custom_terrain_path: String = "", load_world_cities: bool = true) -> void:
@@ -519,6 +527,11 @@ func refresh_world_after_snapshot(custom_terrain_path: String = "", load_world_c
 	_vfx_tracers.clear()
 	_vfx_explosions.clear()
 	_vfx_wrecks.clear()
+	selected_unit_ids.clear()
+	_selected_unit_ids_packed = PackedInt64Array()
+	selected_unit_id = -1
+	_active_lassos.clear()
+	_reload_regions_cache()
 	_tactical_force_redraw = true
 	_refresh_live_caches()
 	tactical_overlay.queue_redraw()

@@ -41,7 +41,7 @@ const DEFAULT_SCHEMA: Array = [
 	{"id": "ui_war_analyzer", "cat": "Окна и вкладки", "label": "Анализатор войны", "key": KEY_Y, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
 	{"id": "ui_settings", "cat": "Окна и вкладки", "label": "Настройки и управление", "key": KEY_O, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
 	{"id": "ui_event_log", "cat": "Окна и вкладки", "label": "Сводка штаба", "key": KEY_I, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
-	{"id": "ui_quick_help", "cat": "Окна и вкладки", "label": "Памятка новичкам", "key": KEY_F7, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
+	{"id": "ui_quick_help", "cat": "Окна и вкладки", "label": "Памятка новичкам", "key": KEY_F8, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
 	{"id": "ui_sandbox", "cat": "Окна и вкладки", "label": "Инструменты Песочницы", "key": KEY_F12, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
 
 	# --- Армия и удары ---
@@ -60,11 +60,11 @@ const DEFAULT_SCHEMA: Array = [
 	{"id": "layer_resources", "cat": "Слои карты", "label": "Слой: Ресурсы и нефть", "key": KEY_F2, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
 	{"id": "layer_trade", "cat": "Слои карты", "label": "Слой: Торговые пути", "key": KEY_F3, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
 	{"id": "layer_fallout", "cat": "Слои карты", "label": "Слой: Радиация", "key": KEY_F4, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
-	{"id": "layer_supply", "cat": "Слои карты", "label": "Слой: Снабжение и базы", "key": KEY_F5, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
-	{"id": "layer_diplomacy", "cat": "Слои карты", "label": "Слой: Дипломатия и блоки", "key": KEY_F6, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
+	{"id": "layer_supply", "cat": "Слои карты", "label": "Слой: Снабжение и базы", "key": KEY_F6, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
+	{"id": "layer_diplomacy", "cat": "Слои карты", "label": "Слой: Дипломатия и блоки", "key": KEY_F7, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
 
 	# --- Система ---
-	{"id": "sys_quicksave", "cat": "Система", "label": "Быстрое сохранение", "key": KEY_F8, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
+	{"id": "sys_quicksave", "cat": "Система", "label": "Быстрое сохранение", "key": KEY_F5, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
 	{"id": "sys_quickload", "cat": "Система", "label": "Быстрая загрузка", "key": KEY_F9, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
 	{"id": "sys_net_telemetry", "cat": "Система", "label": "Телеметрия сети (MP)", "key": KEY_F10, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},
 	{"id": "sys_fullscreen", "cat": "Система", "label": "Полный экран", "key": KEY_F11, "ctrl": false, "shift": false, "alt": false, "alt_key": 0},

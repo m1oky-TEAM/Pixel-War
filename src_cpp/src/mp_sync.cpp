@@ -371,7 +371,7 @@ String PixelWarSim::get_core_build_hash() const {
     if (cached_hash.empty()) {
         uint64_t h = 14695981039346656037ULL;
         h = fnv_mix(h, static_cast<uint64_t>(PW_NET_PROTOCOL_VERSION));
-        h = fnv_mix(h, static_cast<uint64_t>(10u)); // PWSV_VERSION = 10
+        h = fnv_mix(h, static_cast<uint64_t>(11u)); // PWSV_VERSION = 11
         h = fnv_mix(h, static_cast<uint64_t>(COMMODITY_COUNT));
         h = fnv_mix(h, static_cast<uint64_t>(sizeof(CountryEcoProfile)));
         h = fnv_mix(h, static_cast<uint64_t>(sizeof(RelationModifier)));
@@ -4375,7 +4375,7 @@ bool PixelWarSim::deserialize_net_snapshot_bytes(const PackedByteArray &compress
         cell_region = std::move(reg_raw);
         cell_terrain.resize(total);
         for (size_t i = 0; i < total; ++i) {
-            if (cell_owner[i] == 0u) {
+            if (cell_region[i] == 0u) {
                 cell_terrain[i] = 0u;
             } else {
                 uint8_t ter = ter_alpha[i];
@@ -4854,11 +4854,17 @@ bool PixelWarSim::deserialize_net_snapshot_bytes(const PackedByteArray &compress
     next_diplo_prop_id = 1;
     if (r.pos < r.size) {
         if (!deserialize_geo_economy_v10(r.data, r.size, r.pos)) {
-            init_geo_economy_for_world(true);
+            UtilityFunctions::printerr("PixelWarSim: PWSN geo-economy/extension deserialization failed.");
+            return false;
         }
     } else {
-        init_geo_economy_for_world(true);
+        UtilityFunctions::printerr("PixelWarSim: PWSN snapshot missing geo-economy block.");
+        return false;
     }
+    // Recompute aggregates & diplo matrix AFTER SBX1/OOB1/EXT1 restored sandbox, OOB standing divisions, and truces!
+    recompute_country_aggregates();
+    rebuild_country_neighbors();
+    rebuild_active_wars_dense();
     recompute_supply_encirclements();
     if (ai_country_states.size() < country_by_id.size()) {
         init_ai_doctrines_from_seed();

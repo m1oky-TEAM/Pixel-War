@@ -148,6 +148,12 @@ var _rename_modal_err: Label
 var _rename_target_path: String = ""
 var _del_modal: Control
 var _del_modal_lbl: Label
+var _saves_opened_from_game: bool = false
+var _save_new_slot_btn: Button
+var _save_error_banner: PanelContainer
+var _save_error_lbl: Label
+const SaveAsDialogScript := preload("res://scripts/ui/SaveAsDialog.gd")
+var _save_as_dlg: ColorRect
 var _del_target_path: String = ""
 
 var _poll_timer: float = 0.0
@@ -1218,7 +1224,11 @@ func _build_saves_screen() -> void:
 	DesignTokens.style_button(back_b, "recessed", 10, 5)
 	back_b.pressed.connect(func():
 		AudioSynth.play_click()
-		_show_screen("start")
+		if _saves_opened_from_game:
+			_saves_opened_from_game = false
+			visible = false
+		else:
+			_show_screen("start")
 	)
 	hdr.add_child(back_b)
 
@@ -1227,6 +1237,18 @@ func _build_saves_screen() -> void:
 	DesignTokens.apply_display(title, 18, true, DesignTokens.ACCENT_AMBER)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(title)
+
+	_save_new_slot_btn = Button.new()
+	_save_new_slot_btn.text = "+ Новое сохранение"
+	_save_new_slot_btn.icon = IconLibrary.get_icon("save")
+	_save_new_slot_btn.visible = false
+	DesignTokens.style_button(_save_new_slot_btn, "amber", 10, 5)
+	_save_new_slot_btn.pressed.connect(func():
+		AudioSynth.play_click()
+		if _save_as_dlg != null:
+			_save_as_dlg.open_dialog()
+	)
+	hdr.add_child(_save_new_slot_btn)
 
 	var dir_b := Button.new()
 	dir_b.text = "Открыть папку"
@@ -1281,6 +1303,16 @@ func _build_saves_screen() -> void:
 		fbar.add_child(fb)
 		_save_filter_btns[fk] = fb
 	_update_save_filter_styles()
+
+	_save_error_banner = PanelContainer.new()
+	_save_error_banner.visible = false
+	_save_error_banner.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(
+		DesignTokens.BG_RED_DIM, DesignTokens.ACCENT_RED, 3, 1, 1, 1, 1, 10, 6))
+	vb.add_child(_save_error_banner)
+	_save_error_lbl = Label.new()
+	_save_error_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	DesignTokens.apply_ui(_save_error_lbl, 12, "medium", DesignTokens.ACCENT_RED)
+	_save_error_banner.add_child(_save_error_lbl)
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -1475,7 +1507,7 @@ func _open_country_select(mp_mode: String, host_ip: String, save_path: String) -
 		_launch_btn.text = "Загрузить и начать"
 		var main_cid := int(insp.get("main_country_id", 0))
 		if main_cid > 0 and _country_meta_by_id.has(main_cid):
-			_select_country(main_cid)
+			_select_country(main_cid, false)
 	else:
 		_apply_lobby_country_source({})
 		var fresh := GameBridge.generate_fresh_world_seed()
@@ -1719,7 +1751,7 @@ func _enter_host_lobby(save_path: String) -> void:
 			_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED)
 		else:
 			_selected_country_id = GameBridge.player_country_id
-			_select_country(_selected_country_id)
+			_select_country(_selected_country_id, false)
 	else:
 		_apply_lobby_country_source({})
 		var fresh := GameBridge.generate_fresh_world_seed()
@@ -1922,6 +1954,56 @@ func _on_handshake_accepted(_assigned_peer_id: int, room_name: String, in_match:
 	AudioSynth.play_confirm()
 
 
+func reset_to_start_screen() -> void:
+	_saves_opened_from_game = false
+	_mp_lobby_active = false
+	_pending_save_path = ""
+	_pending_mp_mode = "solo"
+	_active_save_source_meta.clear()
+	if _save_new_slot_btn != null:
+		_save_new_slot_btn.visible = false
+	if _save_error_banner != null:
+		_save_error_banner.visible = false
+	if _save_as_dlg != null:
+		_save_as_dlg.visible = false
+	if _mp_save_modal != null:
+		_mp_save_modal.visible = false
+	if _rename_modal != null:
+		_rename_modal.visible = false
+	if _del_modal != null:
+		_del_modal.visible = false
+	if _coop_modal != null:
+		_coop_modal.visible = false
+	_show_screen("start")
+
+
+func show_save_error(reason: String) -> void:
+	visible = true
+	if _saves_opened_from_game or _screen_saves.visible:
+		_show_screen("saves")
+		if _save_error_banner != null and _save_error_lbl != null:
+			_save_error_lbl.text = reason
+			_save_error_banner.visible = true
+	elif _screen_mp.visible or _mp_lobby_active:
+		show_mp_error(reason)
+	else:
+		_show_screen("saves")
+		if _save_error_banner != null and _save_error_lbl != null:
+			_save_error_lbl.text = reason
+			_save_error_banner.visible = true
+
+
+func open_saves_overlay_from_game() -> void:
+	_saves_opened_from_game = true
+	if _save_new_slot_btn != null:
+		_save_new_slot_btn.visible = (GameBridge.sim != null and bool(GameBridge.sim.call("is_initialized")))
+	if _save_error_banner != null:
+		_save_error_banner.visible = false
+	_refresh_save_list()
+	_show_screen("saves")
+	visible = true
+
+
 func show_mp_error(reason: String) -> void:
 	_mp_lobby_active = false
 	_show_screen("mp")
@@ -1977,7 +2059,7 @@ func _on_mp_roster_changed() -> void:
 			if my_cid > 0 and my_cid != _selected_country_id:
 				_selected_country_id = my_cid
 				if _country_meta_by_id.has(my_cid):
-					_select_country(my_cid)
+					_select_country(my_cid, false)
 	_update_coop_button_visibility()
 	_refresh_sandbox_mode_ui()
 	_rebuild_mp_roster()
@@ -2050,12 +2132,25 @@ func _apply_lobby_country_source(save_meta: Dictionary) -> void:
 	if _mp_save_banner_panel != null:
 		if not save_meta.is_empty():
 			var map_ru := "Своя карта" if is_custom else "Современный мир"
-			_mp_save_banner_lbl.text = "СЕЙВ: %s  |  %s\nСтран: %d  |  Войн: %d  |  %s" % [
-				str(save_meta.get("slot_name", "")),
-				str(save_meta.get("game_date", "--")),
+			var slot_nm := str(save_meta.get("slot_name", ""))
+			var gdate := str(save_meta.get("game_date", "--"))
+			var saved_ts := str(save_meta.get("saved_at_str", ""))
+			var pl_parts: Array[String] = []
+			for pl in save_meta.get("players", []):
+				if pl is Dictionary:
+					var pn := str(pl.get("nick", "Игрок"))
+					var pcn := str(pl.get("country_name", ""))
+					pl_parts.append("%s → %s" % [pn, pcn] if pcn != "" else pn)
+			var pl_line := ("\nИгроки: " + ", ".join(pl_parts)) if not pl_parts.is_empty() else ""
+			_mp_save_banner_lbl.text = "ЗАГРУЗКА ПАРТИИ ИЗ «%s» (%s)\nСохранено: %s  |  Стран: %d  |  Войн: %d  |  Seed: %d  |  %s%s" % [
+				slot_nm,
+				gdate,
+				saved_ts if saved_ts != "" else "--",
 				int(save_meta.get("alive_countries_count", _meta_countries.size())),
 				int(save_meta.get("wars_count", 0)),
+				int(save_meta.get("world_seed", 0)),
 				map_ru,
+				pl_line,
 			]
 			_mp_save_banner_panel.visible = true
 		else:
@@ -2079,7 +2174,7 @@ func _apply_lobby_country_source(save_meta: Dictionary) -> void:
 			fallback_cid = GameBridge.player_country_id
 		_selected_country_id = fallback_cid
 	if _country_meta_by_id.has(_selected_country_id):
-		_select_country(_selected_country_id)
+		_select_country(_selected_country_id, false)
 
 
 func _on_lobby_coop_request(req: Dictionary) -> void:
@@ -2237,7 +2332,62 @@ func _rebuild_mp_roster() -> void:
 		rl.add_theme_font_size_override("font_size", 11)
 		rl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN if all_ready else DesignTokens.ACCENT_AMBER)
 		row.add_child(rl)
-		_mp_roster_box.add_child(row)
+
+		# Host-only manual country reassign selector on a clean compact second row (never squeezes player name!)
+		if _pending_mp_mode == "host_lobby" and plist.size() == 1:
+			var tpid := int(plist[0].get("id", 0))
+			if tpid > 0:
+				var item_vb := VBoxContainer.new()
+				item_vb.add_theme_constant_override("separation", 3)
+				item_vb.add_child(row)
+
+				var reassign_row := HBoxContainer.new()
+				reassign_row.add_theme_constant_override("separation", 6)
+				var r_lbl := Label.new()
+				r_lbl.text = "Пересадить:"
+				DesignTokens.apply_ui(r_lbl, 10, "regular", DesignTokens.TEXT_SECONDARY)
+				reassign_row.add_child(r_lbl)
+
+				var reassign_opt := OptionButton.new()
+				reassign_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				reassign_opt.custom_minimum_size = Vector2(0, 24)
+				reassign_opt.clip_text = true
+				reassign_opt.fit_to_longest_item = false
+				reassign_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+				reassign_opt.tooltip_text = "Пересадить игрока на другую страну"
+				DesignTokens.apply_ui(reassign_opt, 10, "regular", DesignTokens.TEXT_PRIMARY)
+				var sel_idx := 0
+				var opt_i := 0
+				for cm in _meta_countries:
+					var mcid := int(cm.get("id", 0))
+					var occupied := GameBridge.mp_country_owners.has(mcid) and int(GameBridge.mp_country_owners[mcid]) != tpid
+					if occupied:
+						continue
+					reassign_opt.add_item(str(cm.get("name", "")), mcid)
+					if mcid == cid:
+						sel_idx = opt_i
+					opt_i += 1
+				if opt_i > 0:
+					reassign_opt.selected = sel_idx
+					var cap_tpid := tpid
+					reassign_opt.item_selected.connect(func(idx: int):
+						var ncid := reassign_opt.get_item_id(idx)
+						var ncname := reassign_opt.get_item_text(idx)
+						var rres := GameBridge.host_reassign_player_country(cap_tpid, ncid, ncname)
+						if not bool(rres.get("ok", false)):
+							_mp_status_lbl.text = str(rres.get("message", "Не удалось пересадить игрока."))
+							_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED)
+							AudioSynth.play_diplo_reject()
+						else:
+							AudioSynth.play_click()
+					)
+					reassign_row.add_child(reassign_opt)
+					item_vb.add_child(reassign_row)
+				_mp_roster_box.add_child(item_vb)
+			else:
+				_mp_roster_box.add_child(row)
+		else:
+			_mp_roster_box.add_child(row)
 
 	if _pending_mp_mode == "host_lobby":
 		_launch_btn.text = "Начать партию (%d/8)" % maxi(1, GameBridge.mp_players.size())
@@ -2318,7 +2468,7 @@ func _apply_country_filters() -> void:
 		_select_count_lbl.text = "Показано: %d из %d государств" % [shown, _meta_countries.size()]
 
 
-func _select_country(cid: int) -> void:
+func _select_country(cid: int, sync_to_net: bool = true) -> void:
 	if not _country_meta_by_id.has(cid):
 		return
 	_inspected_country_id = cid
@@ -2349,7 +2499,9 @@ func _select_country(cid: int) -> void:
 	_pill_pop.text = IconLibrary.format_int(pop)
 	var gdp := float(c.get("gdp", 0.0))
 	_pill_gdp.text = "$%s млрд" % (("%.1f" % gdp) if gdp < 10.0 else IconLibrary.format_int(int(gdp)))
-	var divs := 6 if gdp > 1500.0 else (3 if gdp > 400.0 else (2 if gdp > 80.0 else 1))
+	var divs := int(c.get("units_count", -1))
+	if divs < 0:
+		divs = 6 if gdp > 1500.0 else (3 if gdp > 400.0 else (2 if gdp > 80.0 else 1))
 	_pill_army.text = "%d див." % divs
 	var al := int(c.get("alliance_id", 0))
 	_pill_bloc.text = "ОДКБ" if al == 1 else ("НАТО" if al == 2 else "Вне блоков")
@@ -2364,7 +2516,7 @@ func _select_country(cid: int) -> void:
 	if _map_canvas != null:
 		_map_canvas.queue_redraw()
 	if _mp_lobby_active:
-		if not occupied_by_other:
+		if sync_to_net and not occupied_by_other:
 			_sync_local_lobby_selection()
 		_update_coop_button_visibility()
 
@@ -2803,6 +2955,18 @@ func _build_save_management_modals() -> void:
 	)
 	drow.add_child(dok)
 
+	# 4. In-Overlay "Save As / New Slot" modal (used when СОХРАНЁННЫЕ ПАРТИИ is opened from active game)
+	_save_as_dlg = SaveAsDialogScript.new()
+	_save_as_dlg.z_index = 28
+	_save_as_dlg.save_completed.connect(func(res: Dictionary):
+		if bool(res.get("ok", false)):
+			_selected_save_path = str(res.get("path", ""))
+			_refresh_save_list()
+			if _save_error_banner != null:
+				_save_error_banner.visible = false
+	)
+	add_child(_save_as_dlg)
+
 
 func _open_rename_modal(path: String, cur_name: String) -> void:
 	_rename_target_path = path
@@ -2979,7 +3143,8 @@ func _refresh_save_list() -> void:
 			fl.texture = FlagGenerator.get_flag_texture(
 				str(mf.get("layout", "h_tri")), str(mf.get("c1", "#FFFFFF")),
 				str(mf.get("c2", "#0039A6")), str(mf.get("c3", "#D52B1E")),
-				str(mf.get("emblem", "none")), 46, 30, str(sv.get("main_country_iso", ""))
+				str(mf.get("emblem", "none")), 46, 30, str(sv.get("main_country_iso", "")),
+				bool(mf.get("has_custom_flag", false))
 			)
 		else:
 			fl.texture = IconLibrary.get_icon("save")
@@ -3015,7 +3180,7 @@ func _refresh_save_list() -> void:
 		nl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		hdr_r.add_child(nl)
 
-		var type_ru := "АВТО" if stype in ["auto", "mp_auto"] else ("СЕТЕВАЯ" if stype == "mp" else ("БЫСТРОЕ" if stype == "quick" else ("СВОЯ КАРТА" if (is_custom or stype == "custom_map") else "РУЧНОЕ")))
+		var type_ru := "АВТО" if stype in ["auto", "mp_auto"] else ("СЕТЕВАЯ" if stype == "mp" else ("БЫСТРОЕ" if stype == "quick" else ("КОПИЯ" if stype == "client_copy" else ("СВОЯ КАРТА" if (is_custom or stype == "custom_map") else "ОБЫЧНОЕ"))))
 		var tl := Label.new()
 		tl.text = "[%s]" % type_ru
 		tl.mouse_filter = Control.MOUSE_FILTER_IGNORE

@@ -48,13 +48,25 @@ struct GeoBinR {
     template <typename T>
     T pod() {
         T v{};
-        if (pos + sizeof(T) > size) { ok = false; return v; }
+        if (!ok || pos + sizeof(T) > size) { ok = false; return v; }
         std::memcpy(&v, data + pos, sizeof(T));
         pos += sizeof(T);
         return v;
     }
+    bool peek_u32(uint32_t &out) const {
+        if (!ok || pos + sizeof(uint32_t) > size) return false;
+        std::memcpy(&out, data + pos, sizeof(uint32_t));
+        return true;
+    }
+    bool check_count(uint32_t n, uint32_t limit) {
+        if (!ok || n > limit) {
+            ok = false;
+            return false;
+        }
+        return true;
+    }
     void bytes(void *dst, size_t n) {
-        if (pos + n > size) { ok = false; return; }
+        if (!ok || pos + n > size) { ok = false; return; }
         if (n > 0) std::memcpy(dst, data + pos, n);
         pos += n;
     }
@@ -2736,6 +2748,115 @@ void PixelWarSim::serialize_geo_economy_v10(std::vector<uint8_t> &out_buf) const
         w.pod(e.daily_food_army_cons);
         w.pod(e.daily_food_ind_cons);
     }
+
+    // PWSV v11+ Lossless Extended State Tail ("EXT1", length-prefixed for strict framing & forward safety)
+    constexpr uint32_t kExt1Magic = 0x45585431u; // "EXT1"
+    constexpr uint32_t kExt1Version = 1u;
+    constexpr uint32_t kExt1EndSentinel = 0x31545845u; // "1TXE"
+    std::vector<uint8_t> ext_buf;
+    ext_buf.reserve(65536);
+    GeoBinW ew{ext_buf};
+    ew.pod(kExt1Version);
+
+    // 1. Extended country fields & exact war_started_tick map
+    ew.pod(static_cast<uint32_t>(sorted_cids.size()));
+    for (int32_t cid : sorted_cids) {
+        const CountryData &c = countries.at(cid);
+        ew.pod(c.id);
+        ew.pod(c.political_power);
+        ew.pod(c.daily_income);
+        ew.pod(c.cached_maritime_trade_income);
+        ew.pod(c.cached_active_trade_routes);
+        ew.pod(c.nuke_retaliation_cooldown);
+        std::vector<std::pair<int32_t, uint64_t>> wst;
+        wst.reserve(c.war_started_tick.size());
+        for (const auto &wkv : c.war_started_tick) wst.emplace_back(wkv.first, wkv.second);
+        std::sort(wst.begin(), wst.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+        ew.pod(static_cast<uint32_t>(wst.size()));
+        for (const auto &wkv : wst) {
+            ew.pod(wkv.first);
+            ew.pod(wkv.second);
+        }
+    }
+
+    // 2. Extended unit fields (orders, combat flags, amphibious/air state)
+    ew.pod(static_cast<uint32_t>(units.size()));
+    for (const UnitData &u : units.dense()) {
+        ew.pod(u.id);
+        ew.pod(u.max_org);
+        ew.pod(u.fire_cooldown);
+        ew.pod(u.disengage_ticks);
+        ew.pod(u.in_combat);
+        ew.pod(u.encircled);
+        ew.pod(u.hold_position);
+        ew.pod(u.air_orbit_phase);
+        ew.pod(u.pending_amphib_x);
+        ew.pod(u.pending_amphib_y);
+    }
+
+    // 3. Queue surrogate flags
+    ew.pod(static_cast<uint32_t>(unit_production_queue.size()));
+    for (const auto &ord : unit_production_queue) {
+        ew.pod(ord.id);
+        ew.pod(ord.surrogate_built);
+    }
+    ew.pod(static_cast<uint32_t>(spawn_release_queue.size()));
+    for (const auto &ord : spawn_release_queue) {
+        ew.pod(ord.id);
+        ew.pod(ord.surrogate_built);
+    }
+
+    // 4. Pairwise peace truces & spawn cooldowns (sorted for deterministic serialization)
+    std::vector<std::pair<uint64_t, uint64_t>> sorted_truces(truce_until_tick.begin(), truce_until_tick.end());
+    std::sort(sorted_truces.begin(), sorted_truces.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    ew.pod(static_cast<uint32_t>(sorted_truces.size()));
+    for (const auto &kv : sorted_truces) {
+        ew.pod(kv.first);
+        ew.pod(kv.second);
+    }
+    std::vector<std::pair<int32_t, int32_t>> sorted_scd(spawn_source_cooldown.begin(), spawn_source_cooldown.end());
+    std::sort(sorted_scd.begin(), sorted_scd.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    ew.pod(static_cast<uint32_t>(sorted_scd.size()));
+    for (const auto &kv : sorted_scd) {
+        ew.pod(kv.first);
+        ew.pod(kv.second);
+    }
+
+    // 5. Simulation scheduler cursors & world traded volume
+    ew.pod(eco_ai_rr_cursor);
+    ew.pod(repath_rr_cursor);
+    ew.pod(human_repath_rr_cursor);
+    ew.pod(war_ai_rr_cursor);
+    ew.bytes(world_market.global_traded_vol.data(), sizeof(int64_t) * COMMODITY_COUNT);
+
+    // 6. Active CountryEcoProfile extended daily rates & fuel deficit flags
+    uint32_t ext_ecnt = 0;
+    for (const auto &e : country_eco) if (e.active) ext_ecnt++;
+    ew.pod(ext_ecnt);
+    for (const auto &e : country_eco) {
+        if (!e.active) continue;
+        ew.pod(e.country_id);
+        ew.pod(e.capital_controls);
+        ew.pod(e.fuel_deficit_active);
+        ew.pod(e.fuel_speed_pen_pct);
+        ew.pod(e.fuel_combat_pen_pct);
+        ew.pod(e.fuel_air_grounded);
+        ew.pod(e.ai_last_trade_day);
+        ew.pod(e.ai_last_loan_day);
+        ew.pod(e.ai_last_aid_req_day);
+        ew.bytes(e.daily_prod.data(), sizeof(int64_t) * COMMODITY_COUNT);
+        ew.bytes(e.daily_cons.data(), sizeof(int64_t) * COMMODITY_COUNT);
+        ew.bytes(e.daily_net.data(), sizeof(int64_t) * COMMODITY_COUNT);
+        ew.bytes(e.daily_army_cons.data(), sizeof(int64_t) * COMMODITY_COUNT);
+        ew.bytes(e.daily_ind_cons.data(), sizeof(int64_t) * COMMODITY_COUNT);
+        ew.bytes(e.last_trade_comm_net.data(), sizeof(int64_t) * COMMODITY_COUNT);
+        ew.bytes(e.last_aid_comm_net.data(), sizeof(int64_t) * COMMODITY_COUNT);
+    }
+    ew.pod(kExt1EndSentinel);
+
+    w.pod(kExt1Magic);
+    w.pod(static_cast<uint32_t>(ext_buf.size()));
+    w.bytes(ext_buf.data(), ext_buf.size());
 }
 
 bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, size_t &pos) {
@@ -2771,8 +2892,10 @@ bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, 
     const size_t csz = std::max<size_t>(1, country_by_id.size());
     country_eco.assign(csz, CountryEcoProfile{});
     uint32_t ecnt = r.pod<uint32_t>();
+    if (!r.check_count(ecnt, 4096u)) return false;
     for (uint32_t i = 0; i < ecnt && r.ok; ++i) {
         int32_t cid = r.pod<int32_t>();
+        if (!r.ok || cid <= 0 || cid > 8192) { r.ok = false; return false; }
         CountryEcoProfile e;
         e.country_id = cid;
         e.active = true;
@@ -2811,182 +2934,166 @@ bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, 
         r.bytes(e.export_ban.data(), COMMODITY_COUNT);
         r.bytes(e.deficit_flags.data(), COMMODITY_COUNT);
         uint32_t ptn = r.pod<uint32_t>();
-        if (r.ok && ptn < 1024) {
-            e.partner_tariffs.reserve(ptn);
-            for (uint32_t j = 0; j < ptn && r.ok; ++j) {
-                int32_t pid = r.pod<int32_t>();
-                int32_t tbps = r.pod<int32_t>();
-                e.partner_tariffs.emplace_back(pid, tbps);
-            }
+        if (!r.check_count(ptn, 1024u)) return false;
+        e.partner_tariffs.reserve(ptn);
+        for (uint32_t j = 0; j < ptn && r.ok; ++j) {
+            int32_t pid = r.pod<int32_t>();
+            int32_t tbps = r.pod<int32_t>();
+            e.partner_tariffs.emplace_back(pid, tbps);
         }
         e.transit_closed_for = r.i32_vec();
-        if (cid > 0) {
-            if (static_cast<size_t>(cid) >= country_eco.size()) country_eco.resize(static_cast<size_t>(cid) + 1);
-            country_eco[static_cast<size_t>(cid)] = std::move(e);
-        }
+        if (!r.ok) return false;
+        if (static_cast<size_t>(cid) >= country_eco.size()) country_eco.resize(static_cast<size_t>(cid) + 1);
+        country_eco[static_cast<size_t>(cid)] = std::move(e);
     }
 
     trade_offers.clear();
     uint32_t ofn = r.pod<uint32_t>();
-    if (r.ok && ofn < 16384) {
-        trade_offers.reserve(ofn);
-        for (uint32_t i = 0; i < ofn && r.ok; ++i) {
-            TradeOffer of;
-            of.id = r.pod<int32_t>(); of.proposer_id = r.pod<int32_t>(); of.target_id = r.pod<int32_t>();
-            of.seller_id = r.pod<int32_t>(); of.buyer_id = r.pod<int32_t>(); of.last_editor_id = r.pod<int32_t>();
-            of.round = r.pod<int32_t>(); of.kind = r.pod<TradeDealKind>(); of.commodity_id = r.pod<uint16_t>();
-            of.qty_per_day = r.pod<int64_t>(); of.is_one_shot = r.pod<bool>();
-            of.barter_commodity_id = r.pod<uint16_t>(); of.barter_qty = r.pod<int64_t>();
-            of.arms_unit_type = r.str(); of.arms_unit_count = r.pod<int32_t>();
-            of.unit_price_cents = r.pod<int64_t>(); of.duration_days = r.pod<int32_t>();
-            of.pay_mode = r.pod<TradePayMode>(); of.clearing_network_id = r.pod<int32_t>();
-            of.incoterm = r.pod<TradeIncoterm>(); of.parallel_broker_id = r.pod<int32_t>();
-            of.status = r.pod<OfferStatus>(); of.created_day = r.pod<int32_t>(); of.expires_day = r.pod<int32_t>();
-            trade_offers.push_back(std::move(of));
-        }
+    if (!r.check_count(ofn, 16384u)) return false;
+    trade_offers.reserve(ofn);
+    for (uint32_t i = 0; i < ofn && r.ok; ++i) {
+        TradeOffer of;
+        of.id = r.pod<int32_t>(); of.proposer_id = r.pod<int32_t>(); of.target_id = r.pod<int32_t>();
+        of.seller_id = r.pod<int32_t>(); of.buyer_id = r.pod<int32_t>(); of.last_editor_id = r.pod<int32_t>();
+        of.round = r.pod<int32_t>(); of.kind = r.pod<TradeDealKind>(); of.commodity_id = r.pod<uint16_t>();
+        of.qty_per_day = r.pod<int64_t>(); of.is_one_shot = r.pod<bool>();
+        of.barter_commodity_id = r.pod<uint16_t>(); of.barter_qty = r.pod<int64_t>();
+        of.arms_unit_type = r.str(); of.arms_unit_count = r.pod<int32_t>();
+        of.unit_price_cents = r.pod<int64_t>(); of.duration_days = r.pod<int32_t>();
+        of.pay_mode = r.pod<TradePayMode>(); of.clearing_network_id = r.pod<int32_t>();
+        of.incoterm = r.pod<TradeIncoterm>(); of.parallel_broker_id = r.pod<int32_t>();
+        of.status = r.pod<OfferStatus>(); of.created_day = r.pod<int32_t>(); of.expires_day = r.pod<int32_t>();
+        trade_offers.push_back(std::move(of));
     }
 
     trade_contracts.clear();
     uint32_t tcn = r.pod<uint32_t>();
-    if (r.ok && tcn < 16384) {
-        trade_contracts.reserve(tcn);
-        for (uint32_t i = 0; i < tcn && r.ok; ++i) {
-            TradeContract tc;
-            tc.id = r.pod<int32_t>(); tc.seller_id = r.pod<int32_t>(); tc.buyer_id = r.pod<int32_t>();
-            tc.kind = r.pod<TradeDealKind>(); tc.commodity_id = r.pod<uint16_t>();
-            tc.qty_per_day = r.pod<int64_t>(); tc.barter_commodity_id = r.pod<uint16_t>();
-            tc.barter_qty = r.pod<int64_t>(); tc.unit_price_cents = r.pod<int64_t>();
-            tc.days_remaining = r.pod<int32_t>(); tc.pay_mode = r.pod<TradePayMode>();
-            tc.clearing_network_id = r.pod<int32_t>(); tc.incoterm = r.pod<TradeIncoterm>();
-            tc.parallel_broker_id = r.pod<int32_t>(); tc.route_mode = r.pod<uint8_t>();
-            tc.maritime_route_id = r.pod<int32_t>(); tc.transit_countries = r.i32_vec();
-            uint32_t wpn = r.pod<uint32_t>();
-            if (r.ok && wpn < 1024) {
-                tc.corridor_waypoints.reserve(wpn);
-                for (uint32_t j = 0; j < wpn && r.ok; ++j) {
-                    float wx = r.pod<float>(); float wy = r.pod<float>();
-                    tc.corridor_waypoints.emplace_back(wx, wy);
-                }
-            }
-            tc.cargo_in_transit_qty = r.pod<int64_t>(); tc.prepaid_escrow_cents = r.pod<int64_t>();
-            tc.active = r.pod<bool>(); tc.paused_blocked = r.pod<bool>(); tc.block_reason = r.str();
-            tc.total_delivered_qty = r.pod<int64_t>(); tc.total_paid_cents = r.pod<int64_t>();
-            tc.gray_detection_heat = r.pod<int32_t>();
-            trade_contracts.push_back(std::move(tc));
+    if (!r.check_count(tcn, 16384u)) return false;
+    trade_contracts.reserve(tcn);
+    for (uint32_t i = 0; i < tcn && r.ok; ++i) {
+        TradeContract tc;
+        tc.id = r.pod<int32_t>(); tc.seller_id = r.pod<int32_t>(); tc.buyer_id = r.pod<int32_t>();
+        tc.kind = r.pod<TradeDealKind>(); tc.commodity_id = r.pod<uint16_t>();
+        tc.qty_per_day = r.pod<int64_t>(); tc.barter_commodity_id = r.pod<uint16_t>();
+        tc.barter_qty = r.pod<int64_t>(); tc.unit_price_cents = r.pod<int64_t>();
+        tc.days_remaining = r.pod<int32_t>(); tc.pay_mode = r.pod<TradePayMode>();
+        tc.clearing_network_id = r.pod<int32_t>(); tc.incoterm = r.pod<TradeIncoterm>();
+        tc.parallel_broker_id = r.pod<int32_t>(); tc.route_mode = r.pod<uint8_t>();
+        tc.maritime_route_id = r.pod<int32_t>(); tc.transit_countries = r.i32_vec();
+        uint32_t wpn = r.pod<uint32_t>();
+        if (!r.check_count(wpn, 1024u)) return false;
+        tc.corridor_waypoints.reserve(wpn);
+        for (uint32_t j = 0; j < wpn && r.ok; ++j) {
+            float wx = r.pod<float>(); float wy = r.pod<float>();
+            tc.corridor_waypoints.emplace_back(wx, wy);
         }
+        tc.cargo_in_transit_qty = r.pod<int64_t>(); tc.prepaid_escrow_cents = r.pod<int64_t>();
+        tc.active = r.pod<bool>(); tc.paused_blocked = r.pod<bool>(); tc.block_reason = r.str();
+        tc.total_delivered_qty = r.pod<int64_t>(); tc.total_paid_cents = r.pod<int64_t>();
+        tc.gray_detection_heat = r.pod<int32_t>();
+        trade_contracts.push_back(std::move(tc));
     }
 
     customs_unions.clear();
     uint32_t cun = r.pod<uint32_t>();
-    if (r.ok && cun < 1024) {
-        for (uint32_t i = 0; i < cun && r.ok; ++i) {
-            CustomsUnion cu;
-            cu.id = r.pod<int32_t>(); cu.name = r.str(); cu.leader_id = r.pod<int32_t>();
-            cu.external_tariff_bps = r.pod<int32_t>(); cu.members = r.i32_vec();
-            customs_unions.push_back(std::move(cu));
-        }
+    if (!r.check_count(cun, 1024u)) return false;
+    for (uint32_t i = 0; i < cun && r.ok; ++i) {
+        CustomsUnion cu;
+        cu.id = r.pod<int32_t>(); cu.name = r.str(); cu.leader_id = r.pod<int32_t>();
+        cu.external_tariff_bps = r.pod<int32_t>(); cu.members = r.i32_vec();
+        customs_unions.push_back(std::move(cu));
     }
 
     loan_contracts.clear();
     uint32_t lnn = r.pod<uint32_t>();
-    if (r.ok && lnn < 16384) {
-        loan_contracts.resize(lnn);
-        for (uint32_t i = 0; i < lnn && r.ok; ++i) loan_contracts[i] = r.pod<LoanContract>();
-    }
+    if (!r.check_count(lnn, 16384u)) return false;
+    loan_contracts.resize(lnn);
+    for (uint32_t i = 0; i < lnn && r.ok; ++i) loan_contracts[i] = r.pod<LoanContract>();
     foreign_deposits.clear();
     uint32_t fdn = r.pod<uint32_t>();
-    if (r.ok && fdn < 16384) {
-        foreign_deposits.resize(fdn);
-        for (uint32_t i = 0; i < fdn && r.ok; ++i) foreign_deposits[i] = r.pod<ForeignReserveDeposit>();
-    }
+    if (!r.check_count(fdn, 16384u)) return false;
+    foreign_deposits.resize(fdn);
+    for (uint32_t i = 0; i < fdn && r.ok; ++i) foreign_deposits[i] = r.pod<ForeignReserveDeposit>();
     frozen_assets.clear();
     uint32_t fan = r.pod<uint32_t>();
-    if (r.ok && fan < 16384) {
-        frozen_assets.reserve(fan);
-        for (uint32_t i = 0; i < fan && r.ok; ++i) {
-            FrozenAsset fa;
-            fa.id = r.pod<int32_t>(); fa.owner_id = r.pod<int32_t>(); fa.custodian_id = r.pod<int32_t>();
-            fa.asset_kind = r.pod<FrozenAssetKind>(); fa.principal_amount = r.pod<int64_t>();
-            fa.accrued_yield_cents = r.pod<int64_t>(); fa.origin_fund_id = r.pod<int32_t>();
-            fa.yield_beneficiary_cid = r.pod<int32_t>(); fa.yield_target_fund_id = r.pod<int32_t>();
-            fa.status = r.pod<FrozenAssetStatus>(); fa.frozen_day = r.pod<int32_t>(); fa.reason = r.str();
-            frozen_assets.push_back(std::move(fa));
-        }
+    if (!r.check_count(fan, 16384u)) return false;
+    frozen_assets.reserve(fan);
+    for (uint32_t i = 0; i < fan && r.ok; ++i) {
+        FrozenAsset fa;
+        fa.id = r.pod<int32_t>(); fa.owner_id = r.pod<int32_t>(); fa.custodian_id = r.pod<int32_t>();
+        fa.asset_kind = r.pod<FrozenAssetKind>(); fa.principal_amount = r.pod<int64_t>();
+        fa.accrued_yield_cents = r.pod<int64_t>(); fa.origin_fund_id = r.pod<int32_t>();
+        fa.yield_beneficiary_cid = r.pod<int32_t>(); fa.yield_target_fund_id = r.pod<int32_t>();
+        fa.status = r.pod<FrozenAssetStatus>(); fa.frozen_day = r.pod<int32_t>(); fa.reason = r.str();
+        frozen_assets.push_back(std::move(fa));
     }
     economic_funds.clear();
     uint32_t fnn = r.pod<uint32_t>();
-    if (r.ok && fnn < 4096) {
-        economic_funds.reserve(fnn);
-        for (uint32_t i = 0; i < fnn && r.ok; ++i) {
-            EconomicFund fn;
-            fn.id = r.pod<int32_t>(); fn.name = r.str(); fn.kind = r.pod<FundKind>();
-            fn.owner_id = r.pod<int32_t>(); fn.alliance_id = r.pod<int32_t>();
-            fn.strategy = r.pod<FundStrategy>(); fn.custodian_hub_id = r.pod<int32_t>();
-            fn.cash_cents = r.pod<int64_t>(); fn.gold_qty = r.pod<int64_t>();
-            fn.auto_contrib_bps = r.pod<int32_t>(); fn.voting_mode = r.pod<uint8_t>();
-            uint32_t msn = r.pod<uint32_t>();
-            if (r.ok && msn < 1024) {
-                fn.members.resize(msn);
-                for (uint32_t j = 0; j < msn && r.ok; ++j) fn.members[j] = r.pod<FundMemberShare>();
-            }
-            uint32_t prn = r.pod<uint32_t>();
-            if (r.ok && prn < 1024) {
-                fn.proposals.reserve(prn);
-                for (uint32_t j = 0; j < prn && r.ok; ++j) {
-                    FundTrancheProposal pr;
-                    pr.id = r.pod<int32_t>(); pr.proposer_id = r.pod<int32_t>(); pr.recipient_id = r.pod<int32_t>();
-                    pr.tranche_kind = r.pod<uint8_t>(); pr.amount_cents = r.pod<int64_t>();
-                    pr.created_day = r.pod<int32_t>(); pr.expires_day = r.pod<int32_t>();
-                    pr.votes_for = r.i32_vec(); pr.votes_against = r.i32_vec();
-                    pr.executed = r.pod<bool>(); pr.rejected = r.pod<bool>();
-                    fn.proposals.push_back(std::move(pr));
-                }
-            }
-            economic_funds.push_back(std::move(fn));
+    if (!r.check_count(fnn, 4096u)) return false;
+    economic_funds.reserve(fnn);
+    for (uint32_t i = 0; i < fnn && r.ok; ++i) {
+        EconomicFund fn;
+        fn.id = r.pod<int32_t>(); fn.name = r.str(); fn.kind = r.pod<FundKind>();
+        fn.owner_id = r.pod<int32_t>(); fn.alliance_id = r.pod<int32_t>();
+        fn.strategy = r.pod<FundStrategy>(); fn.custodian_hub_id = r.pod<int32_t>();
+        fn.cash_cents = r.pod<int64_t>(); fn.gold_qty = r.pod<int64_t>();
+        fn.auto_contrib_bps = r.pod<int32_t>(); fn.voting_mode = r.pod<uint8_t>();
+        uint32_t msn = r.pod<uint32_t>();
+        if (!r.check_count(msn, 1024u)) return false;
+        fn.members.resize(msn);
+        for (uint32_t j = 0; j < msn && r.ok; ++j) fn.members[j] = r.pod<FundMemberShare>();
+        uint32_t prn = r.pod<uint32_t>();
+        if (!r.check_count(prn, 1024u)) return false;
+        fn.proposals.reserve(prn);
+        for (uint32_t j = 0; j < prn && r.ok; ++j) {
+            FundTrancheProposal pr;
+            pr.id = r.pod<int32_t>(); pr.proposer_id = r.pod<int32_t>(); pr.recipient_id = r.pod<int32_t>();
+            pr.tranche_kind = r.pod<uint8_t>(); pr.amount_cents = r.pod<int64_t>();
+            pr.created_day = r.pod<int32_t>(); pr.expires_day = r.pod<int32_t>();
+            pr.votes_for = r.i32_vec(); pr.votes_against = r.i32_vec();
+            pr.executed = r.pod<bool>(); pr.rejected = r.pod<bool>();
+            fn.proposals.push_back(std::move(pr));
         }
+        economic_funds.push_back(std::move(fn));
     }
     sanction_packages.clear();
     uint32_t spn = r.pod<uint32_t>();
-    if (r.ok && spn < 16384) {
-        sanction_packages.resize(spn);
-        for (uint32_t i = 0; i < spn && r.ok; ++i) sanction_packages[i] = r.pod<SanctionPackage>();
-    }
+    if (!r.check_count(spn, 16384u)) return false;
+    sanction_packages.resize(spn);
+    for (uint32_t i = 0; i < spn && r.ok; ++i) sanction_packages[i] = r.pod<SanctionPackage>();
 
     diplo_action_ledger.clear();
     uint32_t dln = r.pod<uint32_t>();
-    if (r.ok && dln <= MAX_DIPLO_LEDGER * 2) {
-        diplo_action_ledger.resize(dln);
-        for (uint32_t i = 0; i < dln && r.ok; ++i) diplo_action_ledger[i] = r.pod<DiplomacyActionRecord>();
-    }
+    if (!r.check_count(dln, static_cast<uint32_t>(MAX_DIPLO_LEDGER * 2))) return false;
+    diplo_action_ledger.resize(dln);
+    for (uint32_t i = 0; i < dln && r.ok; ++i) diplo_action_ledger[i] = r.pod<DiplomacyActionRecord>();
     relation_modifiers.clear();
     uint32_t rmn = r.pod<uint32_t>();
-    if (r.ok && rmn <= MAX_RELATION_MODS * 2) {
-        relation_modifiers.resize(rmn);
-        for (uint32_t i = 0; i < rmn && r.ok; ++i) relation_modifiers[i] = r.pod<RelationModifier>();
-    }
+    if (!r.check_count(rmn, static_cast<uint32_t>(MAX_RELATION_MODS * 2))) return false;
+    relation_modifiers.resize(rmn);
+    for (uint32_t i = 0; i < rmn && r.ok; ++i) relation_modifiers[i] = r.pod<RelationModifier>();
     aid_requests.clear();
     uint32_t arn = r.pod<uint32_t>();
-    if (r.ok && arn < 8192) {
-        aid_requests.reserve(arn);
-        for (uint32_t i = 0; i < arn && r.ok; ++i) {
-            AidRequest ar;
-            ar.id = r.pod<int32_t>(); ar.requester_id = r.pod<int32_t>(); ar.recipient_id = r.pod<int32_t>();
-            ar.aggressor_id = r.pod<int32_t>(); ar.urgency = r.pod<AidUrgency>(); ar.wanted_flags = r.pod<uint32_t>();
-            ar.wanted_commodity_id = r.pod<uint16_t>(); ar.wanted_commodity_qty = r.pod<int64_t>();
-            ar.wanted_money_cents = r.pod<int64_t>(); ar.wanted_divisions = r.pod<int32_t>();
-            ar.created_day = r.pod<int32_t>(); ar.expires_day = r.pod<int32_t>();
-            ar.status = r.pod<AidStatus>(); ar.reason_ru = r.str();
-            aid_requests.push_back(std::move(ar));
-        }
+    if (!r.check_count(arn, 8192u)) return false;
+    aid_requests.reserve(arn);
+    for (uint32_t i = 0; i < arn && r.ok; ++i) {
+        AidRequest ar;
+        ar.id = r.pod<int32_t>(); ar.requester_id = r.pod<int32_t>(); ar.recipient_id = r.pod<int32_t>();
+        ar.aggressor_id = r.pod<int32_t>(); ar.urgency = r.pod<AidUrgency>(); ar.wanted_flags = r.pod<uint32_t>();
+        ar.wanted_commodity_id = r.pod<uint16_t>(); ar.wanted_commodity_qty = r.pod<int64_t>();
+        ar.wanted_money_cents = r.pod<int64_t>(); ar.wanted_divisions = r.pod<int32_t>();
+        ar.created_day = r.pod<int32_t>(); ar.expires_day = r.pod<int32_t>();
+        ar.status = r.pod<AidStatus>(); ar.reason_ru = r.str();
+        aid_requests.push_back(std::move(ar));
     }
     security_guarantees.clear();
     uint32_t sgn = r.pod<uint32_t>();
-    if (r.ok && sgn < 8192) {
-        security_guarantees.resize(sgn);
-        for (uint32_t i = 0; i < sgn && r.ok; ++i) security_guarantees[i] = r.pod<SecurityGuarantee>();
-    }
+    if (!r.check_count(sgn, 8192u)) return false;
+    security_guarantees.resize(sgn);
+    for (uint32_t i = 0; i < sgn && r.ok; ++i) security_guarantees[i] = r.pod<SecurityGuarantee>();
 
     uint32_t u10n = r.pod<uint32_t>();
+    if (!r.check_count(u10n, 200000u)) return false;
     for (uint32_t i = 0; i < u10n && r.ok; ++i) {
         uint64_t uid = r.pod<uint64_t>();
         int32_t eo = r.pod<int32_t>();
@@ -3000,236 +3107,385 @@ bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, 
             up->surrogate_built = sb;
         }
     }
+    if (!r.ok) return false;
+
     active_ultimatums.clear();
     ultimatum_cooldown_until_day.clear();
     fear_memory_bonus.clear();
     next_ultimatum_id = 1;
-    if (r.ok && r.pos + sizeof(uint32_t) <= size) {
-        uint32_t magic = r.pod<uint32_t>();
-        if (r.ok && magic == 0x554C5431u) {
-            next_ultimatum_id = r.pod<int32_t>();
-            uint32_t un = r.pod<uint32_t>();
-            if (r.ok && un < 4096) {
-                active_ultimatums.reserve(un);
-                for (uint32_t i = 0; i < un && r.ok; ++i) {
-                    UltimatumOffer u;
-                    u.id = r.pod<int32_t>(); u.actor_id = r.pod<int32_t>(); u.target_id = r.pod<int32_t>();
-                    u.demand_flags = r.pod<uint32_t>(); u.demand_money_cents = r.pod<int64_t>();
-                    u.demand_commodity_id = r.pod<uint16_t>(); u.demand_commodity_qty = r.pod<int64_t>();
-                    u.demand_region_ids = r.i32_vec();
-                    u.fear_at_issue = r.pod<int32_t>(); u.demand_weight = r.pod<int32_t>();
-                    u.created_day = r.pod<int32_t>(); u.expires_day = r.pod<int32_t>();
-                    u.status = r.pod<UltimatumStatus>(); u.summary_ru = r.str();
-                    active_ultimatums.push_back(std::move(u));
-                }
-            }
-            uint32_t cdn = r.pod<uint32_t>();
-            if (r.ok && cdn < 16384) {
-                for (uint32_t i = 0; i < cdn && r.ok; ++i) {
-                    uint64_t k = r.pod<uint64_t>();
-                    int32_t v = r.pod<int32_t>();
-                    ultimatum_cooldown_until_day[k] = v;
-                }
-            }
-            uint32_t fbn = r.pod<uint32_t>();
-            if (r.ok && fbn < 16384) {
-                for (uint32_t i = 0; i < fbn && r.ok; ++i) {
-                    uint64_t k = r.pod<uint64_t>();
-                    int32_t v = r.pod<int32_t>();
-                    fear_memory_bonus[k] = v;
-                }
-            }
+    uint32_t peek_m = 0;
+    if (r.peek_u32(peek_m) && peek_m == 0x554C5431u) {
+        (void)r.pod<uint32_t>();
+        next_ultimatum_id = r.pod<int32_t>();
+        uint32_t un = r.pod<uint32_t>();
+        if (!r.check_count(un, 4096u)) return false;
+        active_ultimatums.reserve(un);
+        for (uint32_t i = 0; i < un && r.ok; ++i) {
+            UltimatumOffer u;
+            u.id = r.pod<int32_t>(); u.actor_id = r.pod<int32_t>(); u.target_id = r.pod<int32_t>();
+            u.demand_flags = r.pod<uint32_t>(); u.demand_money_cents = r.pod<int64_t>();
+            u.demand_commodity_id = r.pod<uint16_t>(); u.demand_commodity_qty = r.pod<int64_t>();
+            u.demand_region_ids = r.i32_vec();
+            u.fear_at_issue = r.pod<int32_t>(); u.demand_weight = r.pod<int32_t>();
+            u.created_day = r.pod<int32_t>(); u.expires_day = r.pod<int32_t>();
+            u.status = r.pod<UltimatumStatus>(); u.summary_ru = r.str();
+            active_ultimatums.push_back(std::move(u));
         }
+        uint32_t cdn = r.pod<uint32_t>();
+        if (!r.check_count(cdn, 16384u)) return false;
+        for (uint32_t i = 0; i < cdn && r.ok; ++i) {
+            uint64_t k = r.pod<uint64_t>();
+            int32_t v = r.pod<int32_t>();
+            ultimatum_cooldown_until_day[k] = v;
+        }
+        uint32_t fbn = r.pod<uint32_t>();
+        if (!r.check_count(fbn, 16384u)) return false;
+        for (uint32_t i = 0; i < fbn && r.ok; ++i) {
+            uint64_t k = r.pod<uint64_t>();
+            int32_t v = r.pod<int32_t>();
+            fear_memory_bonus[k] = v;
+        }
+        if (!r.ok) return false;
     }
+
     transfer_offers.clear();
     next_transfer_offer_id = 1;
     for (auto &ckv : countries) ckv.second.research_queue.clear();
-    if (r.ok && r.pos + sizeof(uint32_t) <= size) {
-        uint32_t magic2 = r.pod<uint32_t>();
-        if (r.ok && magic2 == 0x54524631u) {
-            next_transfer_offer_id = r.pod<int32_t>();
-            uint32_t tfn = r.pod<uint32_t>();
-            if (r.ok && tfn < 4096) {
-                transfer_offers.reserve(tfn);
-                for (uint32_t i = 0; i < tfn && r.ok; ++i) {
-                    TransferOffer tf;
-                    tf.id = r.pod<int32_t>(); tf.sender_id = r.pod<int32_t>(); tf.recipient_id = r.pod<int32_t>();
-                    tf.linked_aid_req_id = r.pod<int32_t>();
-                    tf.kind = r.pod<TransferKind>(); tf.mode = r.pod<TransferMode>();
-                    tf.commodity_id = r.pod<uint16_t>(); tf.commodity_qty = r.pod<int64_t>();
-                    tf.equip_unit_type = r.str(); tf.equip_count = r.pod<int32_t>(); tf.money_cents = r.pod<int64_t>();
-                    tf.is_daily = r.pod<bool>(); tf.duration_days = r.pod<int32_t>();
-                    tf.loan_term_days = r.pod<int32_t>(); tf.loan_rate_bps = r.pod<int32_t>(); tf.loan_grace_days = r.pod<int32_t>();
-                    tf.barter_commodity_id = r.pod<uint16_t>(); tf.barter_qty = r.pod<int64_t>(); tf.barter_money_cents = r.pod<int64_t>();
-                    tf.created_day = r.pod<int32_t>(); tf.expires_day = r.pod<int32_t>();
-                    tf.status = r.pod<TransferStatus>(); tf.note_ru = r.str();
-                    transfer_offers.push_back(std::move(tf));
-                }
-            }
-            uint32_t rqn = r.pod<uint32_t>();
-            if (r.ok && rqn < 4096) {
-                for (uint32_t i = 0; i < rqn && r.ok; ++i) {
-                    int32_t cid_q = r.pod<int32_t>();
-                    uint16_t qsz = r.pod<uint16_t>();
-                    std::vector<std::string> qv;
-                    for (uint16_t j = 0; j < qsz && r.ok; ++j) qv.push_back(r.str());
-                    if (r.ok && countries.count(cid_q)) {
-                        countries[cid_q].research_queue = std::move(qv);
-                    }
-                }
+    if (r.peek_u32(peek_m) && peek_m == 0x54524631u) {
+        (void)r.pod<uint32_t>();
+        next_transfer_offer_id = r.pod<int32_t>();
+        uint32_t tfn = r.pod<uint32_t>();
+        if (!r.check_count(tfn, 4096u)) return false;
+        transfer_offers.reserve(tfn);
+        for (uint32_t i = 0; i < tfn && r.ok; ++i) {
+            TransferOffer tf;
+            tf.id = r.pod<int32_t>(); tf.sender_id = r.pod<int32_t>(); tf.recipient_id = r.pod<int32_t>();
+            tf.linked_aid_req_id = r.pod<int32_t>();
+            tf.kind = r.pod<TransferKind>(); tf.mode = r.pod<TransferMode>();
+            tf.commodity_id = r.pod<uint16_t>(); tf.commodity_qty = r.pod<int64_t>();
+            tf.equip_unit_type = r.str(); tf.equip_count = r.pod<int32_t>(); tf.money_cents = r.pod<int64_t>();
+            tf.is_daily = r.pod<bool>(); tf.duration_days = r.pod<int32_t>();
+            tf.loan_term_days = r.pod<int32_t>(); tf.loan_rate_bps = r.pod<int32_t>(); tf.loan_grace_days = r.pod<int32_t>();
+            tf.barter_commodity_id = r.pod<uint16_t>(); tf.barter_qty = r.pod<int64_t>(); tf.barter_money_cents = r.pod<int64_t>();
+            tf.created_day = r.pod<int32_t>(); tf.expires_day = r.pod<int32_t>();
+            tf.status = r.pod<TransferStatus>(); tf.note_ru = r.str();
+            transfer_offers.push_back(std::move(tf));
+        }
+        uint32_t rqn = r.pod<uint32_t>();
+        if (!r.check_count(rqn, 4096u)) return false;
+        for (uint32_t i = 0; i < rqn && r.ok; ++i) {
+            int32_t cid_q = r.pod<int32_t>();
+            uint16_t qsz = r.pod<uint16_t>();
+            if (!r.check_count(qsz, 64u)) return false;
+            std::vector<std::string> qv;
+            qv.reserve(qsz);
+            for (uint16_t j = 0; j < qsz && r.ok; ++j) qv.push_back(r.str());
+            if (r.ok && countries.count(cid_q)) {
+                countries[cid_q].research_queue = std::move(qv);
             }
         }
+        if (!r.ok) return false;
     }
-    if (r.ok && r.pos + sizeof(uint32_t) <= size) {
-        uint32_t magic3 = r.pod<uint32_t>();
-        if (r.ok && magic3 == 0x41493153u) {
-            active_random_seed = r.pod<int32_t>();
-            dynamic_world_mode = r.pod<bool>();
-            last_global_ai_war_tick = r.pod<uint64_t>();
-            is_custom_map_world = r.pod<bool>();
-            human_country_id = r.pod<int32_t>();
-            std::string rng_str = r.str();
-            if (r.ok && !rng_str.empty()) {
-                std::istringstream iss(rng_str);
-                iss >> rng;
-                if (iss.fail()) {
-                    rng.seed(static_cast<uint32_t>(active_random_seed));
-                }
-            } else {
+
+    if (r.peek_u32(peek_m) && peek_m == 0x41493153u) {
+        (void)r.pod<uint32_t>();
+        active_random_seed = r.pod<int32_t>();
+        dynamic_world_mode = r.pod<bool>();
+        last_global_ai_war_tick = r.pod<uint64_t>();
+        is_custom_map_world = r.pod<bool>();
+        human_country_id = r.pod<int32_t>();
+        std::string rng_str = r.str();
+        if (r.ok && !rng_str.empty()) {
+            std::istringstream iss(rng_str);
+            iss >> rng;
+            if (iss.fail()) {
                 rng.seed(static_cast<uint32_t>(active_random_seed));
             }
-            save_meta_players_json = r.str();
-            uint32_t ain = r.pod<uint32_t>();
-            if (r.ok && ain <= 8192u) {
-                ai_country_states.assign(ain, CountryAiState{});
-                for (uint32_t i = 0; i < ain && r.ok; ++i) {
-                    CountryAiState &st = ai_country_states[i];
-                    st.doctrine = r.pod<uint8_t>();
-                    st.trait_ambition = r.pod<uint8_t>();
-                    st.trait_caution = r.pod<uint8_t>();
-                    st.trait_trade = r.pod<uint8_t>();
-                    st.trait_diplomacy = r.pod<uint8_t>();
-                    st.last_diplo_day = r.pod<int32_t>();
-                    st.last_war_eval_day = r.pod<int32_t>();
-                    st.last_peace_eval_day = r.pod<int32_t>();
-                    st.rival_cid = r.pod<int32_t>();
-                    st.threat_cid = r.pod<int32_t>();
-                    st.primary_enemy_id = r.pod<int32_t>();
-                    st.last_mob_day = r.pod<int32_t>();
-                    st.war_cells_anchor = r.pod<uint32_t>();
-                    st.war_cells_anchor_day = r.pod<int32_t>();
-                }
-            }
+        } else if (r.ok) {
+            rng.seed(static_cast<uint32_t>(active_random_seed));
         }
+        save_meta_players_json = r.str();
+        uint32_t ain = r.pod<uint32_t>();
+        if (!r.check_count(ain, 8192u)) return false;
+        ai_country_states.assign(ain, CountryAiState{});
+        for (uint32_t i = 0; i < ain && r.ok; ++i) {
+            CountryAiState &st = ai_country_states[i];
+            st.doctrine = r.pod<uint8_t>();
+            st.trait_ambition = r.pod<uint8_t>();
+            st.trait_caution = r.pod<uint8_t>();
+            st.trait_trade = r.pod<uint8_t>();
+            st.trait_diplomacy = r.pod<uint8_t>();
+            st.last_diplo_day = r.pod<int32_t>();
+            st.last_war_eval_day = r.pod<int32_t>();
+            st.last_peace_eval_day = r.pod<int32_t>();
+            st.rival_cid = r.pod<int32_t>();
+            st.threat_cid = r.pod<int32_t>();
+            st.primary_enemy_id = r.pod<int32_t>();
+            st.last_mob_day = r.pod<int32_t>();
+            st.war_cells_anchor = r.pod<uint32_t>();
+            st.war_cells_anchor_day = r.pod<int32_t>();
+        }
+        if (!r.ok) return false;
     }
+
     pending_diplo_proposals.clear();
     next_diplo_prop_id = 1;
-    if (r.ok && r.pos + sizeof(uint32_t) <= size) {
-        uint32_t magic4 = r.pod<uint32_t>();
-        if (r.ok && magic4 == 0x44505231u) {
-            next_diplo_prop_id = r.pod<int32_t>();
-            uint32_t dpn = r.pod<uint32_t>();
-            if (r.ok && dpn < 4096u) {
-                pending_diplo_proposals.reserve(dpn);
-                for (uint32_t i = 0; i < dpn && r.ok; ++i) {
-                    PendingDiploProposal pr;
-                    pr.id = r.pod<int32_t>();
-                    pr.actor_id = r.pod<int32_t>();
-                    pr.target_id = r.pod<int32_t>();
-                    pr.action_type = r.str();
-                    pr.extra = r.str();
-                    pr.summary_ru = r.str();
-                    pr.created_day = r.pod<int32_t>();
-                    pr.expires_day = r.pod<int32_t>();
-                    pr.status = r.pod<uint8_t>();
-                    pending_diplo_proposals.push_back(std::move(pr));
-                }
-            }
+    if (r.peek_u32(peek_m) && peek_m == 0x44505231u) {
+        (void)r.pod<uint32_t>();
+        next_diplo_prop_id = r.pod<int32_t>();
+        uint32_t dpn = r.pod<uint32_t>();
+        if (!r.check_count(dpn, 4096u)) return false;
+        pending_diplo_proposals.reserve(dpn);
+        for (uint32_t i = 0; i < dpn && r.ok; ++i) {
+            PendingDiploProposal pr;
+            pr.id = r.pod<int32_t>();
+            pr.actor_id = r.pod<int32_t>();
+            pr.target_id = r.pod<int32_t>();
+            pr.action_type = r.str();
+            pr.extra = r.str();
+            pr.summary_ru = r.str();
+            pr.created_day = r.pod<int32_t>();
+            pr.expires_day = r.pod<int32_t>();
+            pr.status = r.pod<uint8_t>();
+            pending_diplo_proposals.push_back(std::move(pr));
         }
+        if (!r.ok) return false;
     }
+
     sandbox = SandboxSettings{};
     sandbox_start_mult_applied = false;
-    if (r.ok && r.pos + sizeof(uint32_t) <= size) {
-        uint32_t magic5 = r.pod<uint32_t>();
-        if (r.ok && magic5 == 0x53425831u) {
-            sandbox.enabled = r.pod<bool>();
-            sandbox.mp_permission = r.pod<uint8_t>();
-            sandbox.forbid_tools_in_combat = r.pod<bool>();
-            sandbox.infinite_treasury = r.pod<bool>();
-            sandbox.start_economy_mult = r.pod<float>();
-            sandbox.infinite_resources = r.pod<bool>();
-            sandbox.disable_famine = r.pod<bool>();
-            sandbox.disable_inflation_defaults = r.pod<bool>();
-            sandbox.instant_build = r.pod<bool>();
-            sandbox.instant_train = r.pod<bool>();
-            sandbox.unlimited_supply_cap = r.pod<bool>();
-            sandbox.infinite_manpower = r.pod<bool>();
-            sandbox.free_army_upkeep = r.pod<bool>();
-            sandbox.research_speed_mult = r.pod<float>();
-            sandbox.unlock_all_techs = r.pod<bool>();
-            sandbox.infinite_nukes = r.pod<bool>();
-            sandbox.bypass_nuke_reqs = r.pod<bool>();
-            sandbox.disable_abm_intercept = r.pod<bool>();
-            sandbox.fallout_mode = r.pod<uint8_t>();
-            sandbox.passive_ai = r.pod<bool>();
-            sandbox.disable_infamy_sanctions = r.pod<bool>();
-            sandbox.disable_diplo_cooldowns = r.pod<bool>();
-            sandbox.allow_country_switch = r.pod<bool>();
-            sandbox_start_mult_applied = r.pod<bool>();
-        }
+    if (r.peek_u32(peek_m) && peek_m == 0x53425831u) {
+        (void)r.pod<uint32_t>();
+        sandbox.enabled = r.pod<bool>();
+        sandbox.mp_permission = r.pod<uint8_t>();
+        sandbox.forbid_tools_in_combat = r.pod<bool>();
+        sandbox.infinite_treasury = r.pod<bool>();
+        sandbox.start_economy_mult = r.pod<float>();
+        sandbox.infinite_resources = r.pod<bool>();
+        sandbox.disable_famine = r.pod<bool>();
+        sandbox.disable_inflation_defaults = r.pod<bool>();
+        sandbox.instant_build = r.pod<bool>();
+        sandbox.instant_train = r.pod<bool>();
+        sandbox.unlimited_supply_cap = r.pod<bool>();
+        sandbox.infinite_manpower = r.pod<bool>();
+        sandbox.free_army_upkeep = r.pod<bool>();
+        sandbox.research_speed_mult = r.pod<float>();
+        sandbox.unlock_all_techs = r.pod<bool>();
+        sandbox.infinite_nukes = r.pod<bool>();
+        sandbox.bypass_nuke_reqs = r.pod<bool>();
+        sandbox.disable_abm_intercept = r.pod<bool>();
+        sandbox.fallout_mode = r.pod<uint8_t>();
+        sandbox.passive_ai = r.pod<bool>();
+        sandbox.disable_infamy_sanctions = r.pod<bool>();
+        sandbox.disable_diplo_cooldowns = r.pod<bool>();
+        sandbox.allow_country_switch = r.pod<bool>();
+        sandbox_start_mult_applied = r.pod<bool>();
+        if (!r.ok) return false;
     }
-    if (r.ok && r.pos + sizeof(uint32_t) <= size) {
-        uint32_t magic6 = r.pod<uint32_t>();
-        if (r.ok && magic6 == 0x4F4F4231u) {
-            uint32_t cn = r.pod<uint32_t>();
-            if (r.ok && cn < 4096u) {
-                for (uint32_t i = 0; i < cn && r.ok; ++i) {
-                    int32_t cid = r.pod<int32_t>();
-                    bool hcf = r.pod<bool>();
-                    std::string ctag = r.str();
-                    std::string bname = r.str();
-                    int32_t cmcd = r.pod<int32_t>();
-                    int32_t oobd = r.pod<int32_t>();
-                    if (r.ok && countries.count(cid)) {
-                        CountryData &c = countries[cid];
-                        c.has_custom_flag = hcf;
-                        c.cosmetic_tag = std::move(ctag);
-                        c.base_name = bname.empty() ? c.name : std::move(bname);
-                        c.capital_move_cooldown_days = cmcd;
-                        c.oob_standing_divisions = oobd;
-                    }
+
+    if (r.peek_u32(peek_m) && peek_m == 0x4F4F4231u) {
+        (void)r.pod<uint32_t>();
+        uint32_t cn = r.pod<uint32_t>();
+        if (!r.check_count(cn, 4096u)) return false;
+        for (uint32_t i = 0; i < cn && r.ok; ++i) {
+            int32_t cid = r.pod<int32_t>();
+            bool hcf = r.pod<bool>();
+            std::string ctag = r.str();
+            std::string bname = r.str();
+            int32_t cmcd = r.pod<int32_t>();
+            int32_t oobd = r.pod<int32_t>();
+            if (r.ok && countries.count(cid)) {
+                CountryData &c = countries[cid];
+                c.has_custom_flag = hcf;
+                c.cosmetic_tag = std::move(ctag);
+                c.base_name = bname.empty() ? c.name : std::move(bname);
+                c.capital_move_cooldown_days = cmcd;
+                c.oob_standing_divisions = oobd;
+            }
+        }
+        uint32_t un = r.pod<uint32_t>();
+        if (!r.check_count(un, 200000u)) return false;
+        for (uint32_t i = 0; i < un && r.ok; ++i) {
+            uint64_t uid = r.pod<uint64_t>();
+            int32_t pcnt = r.pod<int32_t>();
+            if (r.ok) {
+                if (UnitData *up = units.find_ptr(uid)) up->personnel_count = pcnt;
+            }
+        }
+        uint32_t en = r.pod<uint32_t>();
+        if (!r.check_count(en, 8192u)) return false;
+        for (uint32_t i = 0; i < en && r.ok; ++i) {
+            bool act = r.pod<bool>();
+            if (!act) continue;
+            int64_t fb = r.pod<int64_t>();
+            int64_t ff = r.pod<int64_t>();
+            int64_t fc = r.pod<int64_t>();
+            int64_t fa = r.pod<int64_t>();
+            int64_t fi = r.pod<int64_t>();
+            if (r.ok && i < country_eco.size() && country_eco[i].active) {
+                country_eco[i].daily_food_base_prod = fb;
+                country_eco[i].daily_food_farm_prod = ff;
+                country_eco[i].daily_food_civ_cons = fc;
+                country_eco[i].daily_food_army_cons = fa;
+                country_eco[i].daily_food_ind_cons = fi;
+            }
+        }
+        if (!r.ok) return false;
+        flag_atlas_version++;
+    }
+
+    truce_until_tick.clear();
+    spawn_source_cooldown.clear();
+    if (r.peek_u32(peek_m) && peek_m == 0x45585431u) {
+        (void)r.pod<uint32_t>();
+        const uint32_t ext_len = r.pod<uint32_t>();
+        if (!r.ok || r.pos + static_cast<size_t>(ext_len) > size) { r.ok = false; return false; }
+        const size_t ext_end = r.pos + static_cast<size_t>(ext_len);
+        const uint32_t ext_ver = r.pod<uint32_t>();
+        if (!r.ok || ext_ver != 1u) { r.ok = false; return false; }
+
+        uint32_t c_ext_n = r.pod<uint32_t>();
+        if (!r.check_count(c_ext_n, 4096u)) return false;
+        for (uint32_t i = 0; i < c_ext_n && r.ok; ++i) {
+            int32_t cid = r.pod<int32_t>();
+            double pp = r.pod<double>();
+            double dinc = r.pod<double>();
+            double mti = r.pod<double>();
+            int32_t atr = r.pod<int32_t>();
+            uint64_t nrc = r.pod<uint64_t>();
+            uint32_t wst_n = r.pod<uint32_t>();
+            if (!r.check_count(wst_n, 4096u)) return false;
+            std::unordered_map<int32_t, uint64_t> wst;
+            wst.reserve(wst_n);
+            for (uint32_t j = 0; j < wst_n && r.ok; ++j) {
+                int32_t eid = r.pod<int32_t>();
+                uint64_t stk = r.pod<uint64_t>();
+                wst[eid] = stk;
+            }
+            if (r.ok && countries.count(cid)) {
+                CountryData &c = countries[cid];
+                c.political_power = pp;
+                c.daily_income = dinc;
+                c.cached_maritime_trade_income = mti;
+                c.cached_active_trade_routes = atr;
+                c.nuke_retaliation_cooldown = nrc;
+                c.war_started_tick = std::move(wst);
+            }
+        }
+
+        uint32_t u_ext_n = r.pod<uint32_t>();
+        if (!r.check_count(u_ext_n, 200000u)) return false;
+        for (uint32_t i = 0; i < u_ext_n && r.ok; ++i) {
+            uint64_t uid = r.pod<uint64_t>();
+            float morg = r.pod<float>();
+            float fcd = r.pod<float>();
+            int32_t dticks = r.pod<int32_t>();
+            bool inc = r.pod<bool>();
+            bool enc = r.pod<bool>();
+            bool hold = r.pod<bool>();
+            float aop = r.pod<float>();
+            float pax = r.pod<float>();
+            float pay = r.pod<float>();
+            if (r.ok) {
+                if (UnitData *up = units.find_ptr(uid)) {
+                    up->max_org = morg;
+                    up->fire_cooldown = fcd;
+                    up->disengage_ticks = dticks;
+                    up->in_combat = inc;
+                    up->encircled = enc;
+                    up->hold_position = hold;
+                    up->air_orbit_phase = aop;
+                    up->pending_amphib_x = pax;
+                    up->pending_amphib_y = pay;
                 }
             }
-            uint32_t un = r.pod<uint32_t>();
-            if (r.ok && un < 100000u) {
-                for (uint32_t i = 0; i < un && r.ok; ++i) {
-                    uint64_t uid = r.pod<uint64_t>();
-                    int32_t pcnt = r.pod<int32_t>();
-                    if (r.ok) {
-                        if (UnitData *up = units.find_ptr(uid)) up->personnel_count = pcnt;
-                    }
-                }
+        }
+
+        uint32_t upq_n = r.pod<uint32_t>();
+        if (!r.check_count(upq_n, 32768u)) return false;
+        for (uint32_t i = 0; i < upq_n && r.ok; ++i) {
+            int32_t oid = r.pod<int32_t>();
+            bool surr = r.pod<bool>();
+            for (auto &ord : unit_production_queue) {
+                if (ord.id == oid) { ord.surrogate_built = surr; break; }
             }
-            uint32_t en = r.pod<uint32_t>();
-            if (r.ok && en < 4096u) {
-                for (uint32_t i = 0; i < en && r.ok; ++i) {
-                    bool act = r.pod<bool>();
-                    if (!act) continue;
-                    int64_t fb = r.pod<int64_t>();
-                    int64_t ff = r.pod<int64_t>();
-                    int64_t fc = r.pod<int64_t>();
-                    int64_t fa = r.pod<int64_t>();
-                    int64_t fi = r.pod<int64_t>();
-                    if (r.ok && i < country_eco.size() && country_eco[i].active) {
-                        country_eco[i].daily_food_base_prod = fb;
-                        country_eco[i].daily_food_farm_prod = ff;
-                        country_eco[i].daily_food_civ_cons = fc;
-                        country_eco[i].daily_food_army_cons = fa;
-                        country_eco[i].daily_food_ind_cons = fi;
-                    }
-                }
+        }
+
+        uint32_t srq_n = r.pod<uint32_t>();
+        if (!r.check_count(srq_n, 32768u)) return false;
+        for (uint32_t i = 0; i < srq_n && r.ok; ++i) {
+            uint64_t oid = r.pod<uint64_t>();
+            bool surr = r.pod<bool>();
+            for (auto &ord : spawn_release_queue) {
+                if (ord.id == oid) { ord.surrogate_built = surr; break; }
             }
-            flag_atlas_version++;
+        }
+
+        uint32_t tr_n = r.pod<uint32_t>();
+        if (!r.check_count(tr_n, 65536u)) return false;
+        for (uint32_t i = 0; i < tr_n && r.ok; ++i) {
+            uint64_t pk = r.pod<uint64_t>();
+            uint64_t ut = r.pod<uint64_t>();
+            truce_until_tick[pk] = ut;
+        }
+
+        uint32_t scd_n = r.pod<uint32_t>();
+        if (!r.check_count(scd_n, 32768u)) return false;
+        for (uint32_t i = 0; i < scd_n && r.ok; ++i) {
+            int32_t sid = r.pod<int32_t>();
+            int32_t cd = r.pod<int32_t>();
+            spawn_source_cooldown[sid] = cd;
+        }
+
+        eco_ai_rr_cursor = r.pod<uint32_t>();
+        repath_rr_cursor = r.pod<uint32_t>();
+        human_repath_rr_cursor = r.pod<uint32_t>();
+        war_ai_rr_cursor = r.pod<uint32_t>();
+        r.bytes(world_market.global_traded_vol.data(), sizeof(int64_t) * COMMODITY_COUNT);
+
+        uint32_t ee_n = r.pod<uint32_t>();
+        if (!r.check_count(ee_n, 4096u)) return false;
+        for (uint32_t i = 0; i < ee_n && r.ok; ++i) {
+            int32_t cid = r.pod<int32_t>();
+            bool cc = r.pod<bool>();
+            bool fda = r.pod<bool>();
+            int32_t fsp = r.pod<int32_t>();
+            int32_t fcp = r.pod<int32_t>();
+            bool fag = r.pod<bool>();
+            int32_t alt = r.pod<int32_t>();
+            int32_t all = r.pod<int32_t>();
+            int32_t ala = r.pod<int32_t>();
+            std::array<int64_t, COMMODITY_COUNT> dp{}, dc{}, dn{}, dac{}, dic{}, ltc{}, lac{};
+            r.bytes(dp.data(), sizeof(int64_t) * COMMODITY_COUNT);
+            r.bytes(dc.data(), sizeof(int64_t) * COMMODITY_COUNT);
+            r.bytes(dn.data(), sizeof(int64_t) * COMMODITY_COUNT);
+            r.bytes(dac.data(), sizeof(int64_t) * COMMODITY_COUNT);
+            r.bytes(dic.data(), sizeof(int64_t) * COMMODITY_COUNT);
+            r.bytes(ltc.data(), sizeof(int64_t) * COMMODITY_COUNT);
+            r.bytes(lac.data(), sizeof(int64_t) * COMMODITY_COUNT);
+            if (r.ok && cid > 0 && static_cast<size_t>(cid) < country_eco.size() && country_eco[static_cast<size_t>(cid)].active) {
+                CountryEcoProfile &e = country_eco[static_cast<size_t>(cid)];
+                e.capital_controls = cc;
+                e.fuel_deficit_active = fda;
+                e.fuel_speed_pen_pct = fsp;
+                e.fuel_combat_pen_pct = fcp;
+                e.fuel_air_grounded = fag;
+                e.ai_last_trade_day = alt;
+                e.ai_last_loan_day = all;
+                e.ai_last_aid_req_day = ala;
+                e.daily_prod = dp;
+                e.daily_cons = dc;
+                e.daily_net = dn;
+                e.daily_army_cons = dac;
+                e.daily_ind_cons = dic;
+                e.last_trade_comm_net = ltc;
+                e.last_aid_comm_net = lac;
+            }
+        }
+        uint32_t end_sent = r.pod<uint32_t>();
+        if (!r.ok || end_sent != 0x31545845u || r.pos != ext_end) {
+            r.ok = false;
+            return false;
         }
     }
     resolve_formables_for_loaded_world();

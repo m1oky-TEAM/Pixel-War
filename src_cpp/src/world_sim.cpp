@@ -3,6 +3,7 @@
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/image.hpp>
+#include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
 #include <godot_cpp/classes/texture2d.hpp>
 #include <godot_cpp/classes/json.hpp>
@@ -10,21 +11,27 @@
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <queue>
 #include <random>
 #include <sstream>
+#include <system_error>
 
 namespace godot {
 
 namespace {
 
 constexpr uint32_t PWSV_MAGIC = 0x56535750u; // "PWSV"
-constexpr uint32_t PWSV_VERSION = 10u;
+constexpr uint32_t PWSV_VERSION = 11u;
+constexpr uint32_t PWCF_MAGIC = 0x46435750u; // "PWCF" (Pixel-War Checked File container)
+constexpr uint32_t PWCF_VERSION = 1u;
+constexpr size_t PWCF_HDR_SIZE = 56u;
 
 std::string format_date_ru(int32_t day, int32_t month, int32_t year) {
     char buf[32];
@@ -571,7 +578,10 @@ void PixelWarSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("save_world_to_file_ex", "path", "meta_dict"), &PixelWarSim::save_world_to_file_ex);
     ClassDB::bind_method(D_METHOD("load_world_from_file", "path"), &PixelWarSim::load_world_from_file);
     ClassDB::bind_method(D_METHOD("inspect_save_file", "path", "verify_crc"), &PixelWarSim::inspect_save_file, DEFVAL(true));
+    ClassDB::bind_method(D_METHOD("get_last_save_error"), &PixelWarSim::get_last_save_error);
+    ClassDB::bind_method(D_METHOD("validate_save_slot_name", "raw"), &PixelWarSim::validate_save_slot_name);
     ClassDB::bind_method(D_METHOD("sanitize_save_slot_name", "raw"), &PixelWarSim::sanitize_save_slot_name);
+    ClassDB::bind_method(D_METHOD("atomic_rename_file", "src_path", "dst_path"), &PixelWarSim::atomic_rename_file);
     ClassDB::bind_method(D_METHOD("is_custom_map"), &PixelWarSim::is_custom_map);
     ClassDB::bind_method(D_METHOD("set_is_custom_map", "v"), &PixelWarSim::set_is_custom_map);
     ClassDB::bind_method(D_METHOD("set_save_meta_players_json", "j"), &PixelWarSim::set_save_meta_players_json);
@@ -15395,11 +15405,15 @@ Dictionary PixelWarSim::get_world_summary() const {
         }
     }
     d["date"] = String::utf8(date_buf);
+    d["year"] = game_year;
+    d["month"] = game_month;
+    d["day"] = game_day;
     d["tick"] = static_cast<int64_t>(sim_tick);
     d["difficulty"] = difficulty;
     d["alive_countries"] = alive_cnt;
     d["world_population"] = world_pop;
     d["active_wars"] = war_pairs / 2;
+    d["wars_count"] = war_pairs / 2;
     d["unit_count"] = static_cast<int>(units.size());
     return d;
 }
@@ -19846,7 +19860,256 @@ void PixelWarSim::apply_network_delta(const PackedByteArray &bytes) {
     }
 }
 
+namespace {
+
+uint32_t pw_save_crc32(const uint8_t *data, size_t len) {
+    static const std::array<uint32_t, 256> kTable = []() {
+        std::array<uint32_t, 256> t{};
+        for (uint32_t i = 0; i < 256u; ++i) {
+            uint32_t c = i;
+            for (int b = 0; b < 8; ++b) {
+                c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            }
+            t[i] = c;
+        }
+        return t;
+    }();
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        crc = kTable[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
+    }
+    return ~crc;
+}
+
+std::array<uint8_t, 32> pw_save_sha256(const uint8_t *data, size_t len) {
+    static constexpr uint32_t kK[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+    };
+    auto rotr = [](uint32_t x, uint32_t n) -> uint32_t { return (x >> n) | (x << (32u - n)); };
+    uint32_t h[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+    };
+    auto process_block = [&](const uint8_t blk[64]) {
+        uint32_t w[64];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = (static_cast<uint32_t>(blk[i * 4]) << 24) |
+                   (static_cast<uint32_t>(blk[i * 4 + 1]) << 16) |
+                   (static_cast<uint32_t>(blk[i * 4 + 2]) << 8) |
+                   static_cast<uint32_t>(blk[i * 4 + 3]);
+        }
+        for (int i = 16; i < 64; ++i) {
+            uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (int i = 0; i < 64; ++i) {
+            uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+            uint32_t ch = (e & f) ^ ((~e) & g);
+            uint32_t t1 = hh + S1 + ch + kK[i] + w[i];
+            uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+            uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            uint32_t t2 = S0 + maj;
+            hh = g; g = f; f = e; e = d + t1;
+            d = c; c = b; b = a; a = t1 + t2;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    };
+
+    size_t offset = 0;
+    while (offset + 64 <= len) {
+        process_block(data + offset);
+        offset += 64;
+    }
+    uint8_t tail[128] = {};
+    size_t rem = len - offset;
+    if (rem > 0) std::memcpy(tail, data + offset, rem);
+    tail[rem] = 0x80u;
+    size_t total_tail = (rem < 56) ? 64 : 128;
+    uint64_t bit_len = static_cast<uint64_t>(len) * 8ULL;
+    for (int i = 0; i < 8; ++i) {
+        tail[total_tail - 1 - i] = static_cast<uint8_t>((bit_len >> (i * 8)) & 0xFFu);
+    }
+    process_block(tail);
+    if (total_tail == 128) process_block(tail + 64);
+
+    std::array<uint8_t, 32> out{};
+    for (int i = 0; i < 8; ++i) {
+        out[i * 4]     = static_cast<uint8_t>((h[i] >> 24) & 0xFFu);
+        out[i * 4 + 1] = static_cast<uint8_t>((h[i] >> 16) & 0xFFu);
+        out[i * 4 + 2] = static_cast<uint8_t>((h[i] >> 8) & 0xFFu);
+        out[i * 4 + 3] = static_cast<uint8_t>(h[i] & 0xFFu);
+    }
+    return out;
+}
+
+std::string pw_sha256_hex(const std::array<uint8_t, 32> &dig) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string s(64, '0');
+    for (size_t i = 0; i < 32; ++i) {
+        s[i * 2] = kHex[(dig[i] >> 4) & 0x0Fu];
+        s[i * 2 + 1] = kHex[dig[i] & 0x0Fu];
+    }
+    return s;
+}
+
+PackedByteArray pwcf_pack_world(const uint8_t *raw_ptr, size_t raw_size, std::array<uint8_t, 32> *out_raw_sha = nullptr) {
+    if (!raw_ptr || raw_size == 0 || raw_size > (256u * 1024u * 1024u)) return PackedByteArray();
+    const uint32_t raw_crc = pw_save_crc32(raw_ptr, raw_size);
+    const std::array<uint8_t, 32> raw_sha = pw_save_sha256(raw_ptr, raw_size);
+    if (out_raw_sha) *out_raw_sha = raw_sha;
+
+    PackedByteArray raw_pba;
+    raw_pba.resize(static_cast<int64_t>(raw_size));
+    std::memcpy(raw_pba.ptrw(), raw_ptr, raw_size);
+    PackedByteArray comp = raw_pba.compress(FileAccess::COMPRESSION_ZSTD);
+    if (comp.is_empty()) return PackedByteArray();
+
+    const uint32_t comp_sz = static_cast<uint32_t>(comp.size());
+    const uint32_t comp_crc = pw_save_crc32(comp.ptr(), static_cast<size_t>(comp.size()));
+    const uint32_t raw_sz = static_cast<uint32_t>(raw_size);
+
+    PackedByteArray out;
+    out.resize(static_cast<int64_t>(PWCF_HDR_SIZE + comp.size()));
+    uint8_t *p = out.ptrw();
+    std::memcpy(p + 0,  &PWCF_MAGIC, 4);
+    std::memcpy(p + 4,  &PWCF_VERSION, 4);
+    std::memcpy(p + 8,  &raw_sz, 4);
+    std::memcpy(p + 12, &comp_sz, 4);
+    std::memcpy(p + 16, &comp_crc, 4);
+    std::memcpy(p + 20, &raw_crc, 4);
+    std::memcpy(p + 24, raw_sha.data(), 32);
+    std::memcpy(p + PWCF_HDR_SIZE, comp.ptr(), static_cast<size_t>(comp.size()));
+    return out;
+}
+
+bool pwcf_verify_header_fast(const PackedByteArray &bytes, std::string &err_out, bool *out_is_pwcf = nullptr) {
+    if (out_is_pwcf) *out_is_pwcf = false;
+    if (bytes.size() < 16) {
+        err_out = "Файл сохранения слишком мал или пуст (< 16 байт).";
+        return false;
+    }
+    uint32_t magic = 0;
+    std::memcpy(&magic, bytes.ptr(), 4);
+    if (magic != PWCF_MAGIC) return true; // Legacy v3..v10 framing
+    if (out_is_pwcf) *out_is_pwcf = true;
+    if (static_cast<size_t>(bytes.size()) < PWCF_HDR_SIZE) {
+        err_out = "Заголовок контейнера PWCF повреждён (неполная запись).";
+        return false;
+    }
+    const uint8_t *p = bytes.ptr();
+    uint32_t cver = 0, raw_sz = 0, comp_sz = 0, comp_crc = 0;
+    std::memcpy(&cver,     p + 4,  4);
+    std::memcpy(&raw_sz,   p + 8,  4);
+    std::memcpy(&comp_sz,  p + 12, 4);
+    std::memcpy(&comp_crc, p + 16, 4);
+    if (cver != PWCF_VERSION) {
+        err_out = "Неподдерживаемая версия контейнера сохранения (PWCF v" + std::to_string(cver) + ").";
+        return false;
+    }
+    if (raw_sz < 44u || raw_sz > (256u * 1024u * 1024u) ||
+        PWCF_HDR_SIZE + static_cast<size_t>(comp_sz) != static_cast<size_t>(bytes.size())) {
+        err_out = "Размер файла сохранения не совпадает с заголовком PWCF (файл обрезан или повреждён).";
+        return false;
+    }
+    const uint32_t got_crc = pw_save_crc32(p + PWCF_HDR_SIZE, static_cast<size_t>(comp_sz));
+    if (got_crc != comp_crc) {
+        err_out = "Контрольная сумма CRC32 архива сохранения не совпадает (файл повреждён).";
+        return false;
+    }
+    return true;
+}
+
+bool pwcf_unpack_world(const PackedByteArray &bytes, PackedByteArray &out_raw, std::string &err_out, bool *out_was_pwcf = nullptr) {
+    out_raw.clear();
+    bool is_pwcf = false;
+    if (!pwcf_verify_header_fast(bytes, err_out, &is_pwcf)) return false;
+    if (out_was_pwcf) *out_was_pwcf = is_pwcf;
+
+    if (is_pwcf) {
+        const uint8_t *p = bytes.ptr();
+        uint32_t raw_sz = 0, raw_crc = 0;
+        std::array<uint8_t, 32> exp_sha{};
+        std::memcpy(&raw_sz,  p + 8,  4);
+        std::memcpy(&raw_crc, p + 20, 4);
+        std::memcpy(exp_sha.data(), p + 24, 32);
+
+        PackedByteArray body = bytes.slice(static_cast<int64_t>(PWCF_HDR_SIZE));
+        out_raw = body.decompress(static_cast<int64_t>(raw_sz), FileAccess::COMPRESSION_ZSTD);
+        if (static_cast<size_t>(out_raw.size()) != static_cast<size_t>(raw_sz)) {
+            out_raw.clear();
+            err_out = "Ошибка распаковки ZSTD (архив сохранения повреждён).";
+            return false;
+        }
+        const uint32_t got_raw_crc = pw_save_crc32(out_raw.ptr(), static_cast<size_t>(out_raw.size()));
+        if (got_raw_crc != raw_crc) {
+            out_raw.clear();
+            err_out = "Контрольная сумма CRC32 содержимого сохранения не совпадает (файл повреждён).";
+            return false;
+        }
+        const std::array<uint8_t, 32> got_sha = pw_save_sha256(out_raw.ptr(), static_cast<size_t>(out_raw.size()));
+        if (got_sha != exp_sha) {
+            out_raw.clear();
+            err_out = "Контрольная сумма SHA-256 содержимого сохранения не совпадает (файл повреждён).";
+            return false;
+        }
+        return true;
+    }
+
+    // Legacy v3..v10 framing (uint32 orig_size + ZSTD stream)
+    out_raw = zstd_decompress_framed(bytes);
+    if (out_raw.size() < 44) {
+        out_raw.clear();
+        err_out = "Повреждённый архив сохранения (ошибка распаковки ZSTD или неизвестный формат).";
+        return false;
+    }
+    return true;
+}
+
+std::filesystem::path pw_globalize_fs_path(const String &path) {
+    String abs = path;
+    if (abs.begins_with("user://") || abs.begins_with("res://")) {
+        if (ProjectSettings *ps = ProjectSettings::get_singleton()) {
+            abs = ps->globalize_path(abs);
+        }
+    }
+    CharString utf8 = abs.utf8();
+    const char *raw = utf8.get_data();
+    size_t len = raw ? std::strlen(raw) : 0;
+    std::u8string u8(reinterpret_cast<const char8_t *>(raw ? raw : ""), len);
+    return std::filesystem::path(u8);
+}
+
+std::string format_unix_ru(int64_t ts) {
+    if (ts <= 0) return "";
+    std::time_t tt = static_cast<std::time_t>(ts);
+    std::tm tm_v{};
+#ifdef _WIN32
+    localtime_s(&tm_v, &tt);
+#else
+    localtime_r(&tt, &tm_v);
+#endif
+    char buf[32];
+    std::strftime(buf, sizeof(buf), "%d.%m.%Y %H:%M", &tm_v);
+    return std::string(buf);
+}
+
+} // namespace
+
 PackedByteArray PixelWarSim::serialize_world_bytes() const {
+    return serialize_world_bytes_with_players(nullptr);
+}
+
+PackedByteArray PixelWarSim::serialize_world_bytes_with_players(const std::string *players_json_override) const {
     BinWriter w;
     w.write_pod(PWSV_MAGIC);
     w.write_pod(PWSV_VERSION);
@@ -20281,42 +20544,126 @@ PackedByteArray PixelWarSim::serialize_world_bytes() const {
         w.write_pod(u.landing_y);
     }
 
+    // Scope-override save_meta_players_json so the embedded binary manifest ALWAYS matches saved MatchManifest!
+    struct PlayersJsonGuard {
+        std::string &slot;
+        std::string saved;
+        bool active = false;
+        PlayersJsonGuard(std::string &s, const std::string *ovr) : slot(s) {
+            if (ovr) {
+                saved = s;
+                s = *ovr;
+                active = true;
+            }
+        }
+        ~PlayersJsonGuard() {
+            if (active) slot = std::move(saved);
+        }
+    } players_guard(save_meta_players_json, players_json_override);
+
     serialize_geo_economy_v10(w.buf);
 
-    return zstd_compress_framed(w.buf.data(), w.buf.size());
+    return pwcf_pack_world(w.buf.data(), w.buf.size());
 }
 
 bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
-    if (compressed.is_empty()) return false;
-    PackedByteArray raw = zstd_decompress_framed(compressed);
-    if (raw.is_empty()) return false;
+    return deserialize_world_bytes_internal(compressed, true);
+}
 
+bool PixelWarSim::deserialize_world_bytes_internal(const PackedByteArray &compressed, bool allow_rollback) {
+    last_save_io_error.clear();
+    if (compressed.is_empty()) {
+        last_save_io_error = "Данные сохранения пусты.";
+        return false;
+    }
+
+    // 1. Validate container CRC32 + SHA-256 & decompress BEFORE mutating ANY simulation state!
+    PackedByteArray raw;
+    std::string unpack_err;
+    if (!pwcf_unpack_world(compressed, raw, unpack_err)) {
+        last_save_io_error = unpack_err.empty() ? "Ошибка распаковки файла сохранения." : unpack_err;
+        return false;
+    }
+
+    // 2. Pre-validate PWSV header BEFORE touching *this!
     BinReader r{raw.ptr(), static_cast<size_t>(raw.size()), 0, true};
-    uint32_t magic = r.read_pod<uint32_t>();
-    uint32_t ver = r.read_pod<uint32_t>();
-    if (!r.ok || magic != PWSV_MAGIC || (ver < 3u || ver > PWSV_VERSION)) return false;
+    const uint32_t magic = r.read_pod<uint32_t>();
+    const uint32_t ver = r.read_pod<uint32_t>();
+    if (!r.ok || magic != PWSV_MAGIC) {
+        last_save_io_error = "Неверный формат файла .pwsave (сигнатура PWSV не найдена).";
+        return false;
+    }
+    if (ver < 3u || ver > PWSV_VERSION) {
+        last_save_io_error = "Несовместимая версия сохранения PWSV v" + std::to_string(ver) +
+                             " (поддерживаются v3..v" + std::to_string(PWSV_VERSION) + ").";
+        return false;
+    }
 
-    grid_w = r.read_pod<int32_t>();
-    grid_h = r.read_pod<int32_t>();
-    difficulty = r.read_pod<int32_t>();
-    sim_tick = r.read_pod<uint64_t>();
-    game_year = r.read_pod<int32_t>();
-    game_month = r.read_pod<int32_t>();
-    game_day = r.read_pod<int32_t>();
-    next_unit_id = (ver >= 8u) ? r.read_pod<uint64_t>() : static_cast<uint64_t>(r.read_pod<int32_t>());
-    next_lasso_id = r.read_pod<int32_t>();
-    next_alliance_id = r.read_pod<int32_t>();
-    next_region_id = r.read_pod<int32_t>();
-    next_country_id = r.read_pod<int32_t>();
-    next_battle_id = r.read_pod<int32_t>();
-    next_construction_id = r.read_pod<int32_t>();
-    if (!r.ok || grid_w <= 0 || grid_h <= 0 || grid_w > 8192 || grid_h > 4096) return false;
+    const int32_t new_gw = r.read_pod<int32_t>();
+    const int32_t new_gh = r.read_pod<int32_t>();
+    const int32_t new_diff = r.read_pod<int32_t>();
+    const uint64_t new_tick = r.read_pod<uint64_t>();
+    const int32_t new_year = r.read_pod<int32_t>();
+    const int32_t new_month = r.read_pod<int32_t>();
+    const int32_t new_day = r.read_pod<int32_t>();
+    const uint64_t new_next_uid = (ver >= 8u) ? r.read_pod<uint64_t>() : static_cast<uint64_t>(r.read_pod<int32_t>());
+    const int32_t new_next_lid = r.read_pod<int32_t>();
+    const int32_t new_next_aid = r.read_pod<int32_t>();
+    const int32_t new_next_rid = r.read_pod<int32_t>();
+    const int32_t new_next_cid = r.read_pod<int32_t>();
+    const int32_t new_next_bid = r.read_pod<int32_t>();
+    const int32_t new_next_conid = r.read_pod<int32_t>();
+    if (!r.ok || new_gw <= 0 || new_gh <= 0 || new_gw > 8192 || new_gh > 4096) {
+        last_save_io_error = "Некорректные размеры карты в заголовке файла сохранения.";
+        return false;
+    }
+    const size_t total = static_cast<size_t>(new_gw) * static_cast<size_t>(new_gh);
+    if (r.pos + total * 6u > r.size) {
+        last_save_io_error = "Файл сохранения обрезан (неполные данные карты).";
+        return false;
+    }
+
+    // 3. Snapshot live world for atomic rollback if mid-stream corruption occurs!
+    PackedByteArray rollback_snap;
+    if (initialized && allow_rollback) {
+        rollback_snap = serialize_world_bytes();
+    }
+    auto fail_and_rollback = [&](const std::string &reason) -> bool {
+        if (!rollback_snap.is_empty()) {
+            (void)deserialize_world_bytes_internal(rollback_snap, false);
+        }
+        last_save_io_error = reason;
+        return false;
+    };
+    auto check_bound = [&](uint32_t cnt, uint32_t max_cnt) -> bool {
+        if (!r.ok || cnt > max_cnt) {
+            r.ok = false;
+            return false;
+        }
+        return true;
+    };
+
+    grid_w = new_gw;
+    grid_h = new_gh;
+    difficulty = std::clamp(new_diff, 0, 4);
+    sim_tick = new_tick;
+    game_year = new_year;
+    game_month = new_month;
+    game_day = new_day;
+    next_unit_id = new_next_uid;
+    next_lasso_id = new_next_lid;
+    next_alliance_id = new_next_aid;
+    next_region_id = new_next_rid;
+    next_country_id = new_next_cid;
+    next_battle_id = new_next_bid;
+    next_construction_id = new_next_conid;
+
     configure_chunk_grid();
     sandbox = SandboxSettings{};
     sandbox_start_mult_applied = false;
     net_last_sandbox_hash = 0;
+    save_meta_players_json.clear();
 
-    const size_t total = static_cast<size_t>(grid_w) * static_cast<size_t>(grid_h);
     cell_owner.resize(total);
     cell_region.resize(total);
     cell_terrain.resize(total);
@@ -20330,253 +20677,279 @@ bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
     cell_capture_prog.assign(total, 0u);
     active_captures.clear();
     uint32_t acnt_cap = r.read_pod<uint32_t>();
-    for (uint32_t i = 0; i < acnt_cap && r.ok; ++i) {
-        uint32_t idx = r.read_pod<uint32_t>();
-        uint16_t capr = r.read_pod<uint16_t>();
-        uint8_t prog = r.read_pod<uint8_t>();
-        active_captures[idx] = ActiveCapture{capr, prog};
-        if (idx < cell_capture_prog.size()) cell_capture_prog[idx] = prog;
+    if (check_bound(acnt_cap, static_cast<uint32_t>(std::min<size_t>(total, 2000000u)))) {
+        for (uint32_t i = 0; i < acnt_cap && r.ok; ++i) {
+            uint32_t idx = r.read_pod<uint32_t>();
+            uint16_t capr = r.read_pod<uint16_t>();
+            uint8_t prog = r.read_pod<uint8_t>();
+            active_captures[idx] = ActiveCapture{capr, prog};
+            if (idx < cell_capture_prog.size()) cell_capture_prog[idx] = prog;
+        }
     }
 
     active_fallout.clear();
     uint32_t fcnt = r.read_pod<uint32_t>();
-    for (uint32_t i = 0; i < fcnt && r.ok; ++i) {
-        uint32_t idx = r.read_pod<uint32_t>();
-        uint16_t ticks = r.read_pod<uint16_t>();
-        active_fallout[idx] = ticks;
+    if (check_bound(fcnt, static_cast<uint32_t>(std::min<size_t>(total, 2000000u)))) {
+        for (uint32_t i = 0; i < fcnt && r.ok; ++i) {
+            uint32_t idx = r.read_pod<uint32_t>();
+            uint16_t ticks = r.read_pod<uint16_t>();
+            active_fallout[idx] = ticks;
+        }
     }
 
     regions.clear();
     uint32_t rcnt = r.read_pod<uint32_t>();
-    for (uint32_t i = 0; i < rcnt && r.ok; ++i) {
-        RegionData reg;
-        reg.id = r.read_pod<int32_t>();
-        reg.name = r.read_str();
-        reg.city_name = r.read_str();
-        reg.owner_id = r.read_pod<int32_t>();
-        reg.core_owner_id = r.read_pod<int32_t>();
-        reg.is_capital = r.read_pod<bool>();
-        reg.is_coastal = r.read_pod<bool>();
-        reg.cx = r.read_pod<float>();
-        reg.cy = r.read_pod<float>();
-        reg.population = r.read_pod<int64_t>();
-        reg.housing_capacity = r.read_pod<int64_t>();
-        reg.housing_districts = r.read_pod<int32_t>();
-        reg.civ_factories = r.read_pod<int32_t>();
-        reg.mil_factories = r.read_pod<int32_t>();
-        reg.dockyards = r.read_pod<int32_t>();
-        reg.power_plants = r.read_pod<int32_t>();
-        reg.infrastructure = r.read_pod<int32_t>();
-        reg.bunkers = r.read_pod<int32_t>();
-        reg.aa_batteries = r.read_pod<int32_t>();
-        reg.shelters = r.read_pod<int32_t>();
-        reg.nuclear_silos = r.read_pod<int32_t>();
-        reg.oil_wells = r.read_pod<int32_t>();
-        reg.steel_mines = r.read_pod<int32_t>();
-        reg.tungsten_mines = r.read_pod<int32_t>();
-        reg.uranium_mines = r.read_pod<int32_t>();
-        reg.farms = r.read_pod<int32_t>();
-        regions[reg.id] = std::move(reg);
+    if (check_bound(rcnt, 100000u)) {
+        for (uint32_t i = 0; i < rcnt && r.ok; ++i) {
+            RegionData reg;
+            reg.id = r.read_pod<int32_t>();
+            reg.name = r.read_str();
+            reg.city_name = r.read_str();
+            reg.owner_id = r.read_pod<int32_t>();
+            reg.core_owner_id = r.read_pod<int32_t>();
+            reg.is_capital = r.read_pod<bool>();
+            reg.is_coastal = r.read_pod<bool>();
+            reg.cx = r.read_pod<float>();
+            reg.cy = r.read_pod<float>();
+            reg.population = r.read_pod<int64_t>();
+            reg.housing_capacity = r.read_pod<int64_t>();
+            reg.housing_districts = r.read_pod<int32_t>();
+            reg.civ_factories = r.read_pod<int32_t>();
+            reg.mil_factories = r.read_pod<int32_t>();
+            reg.dockyards = r.read_pod<int32_t>();
+            reg.power_plants = r.read_pod<int32_t>();
+            reg.infrastructure = r.read_pod<int32_t>();
+            reg.bunkers = r.read_pod<int32_t>();
+            reg.aa_batteries = r.read_pod<int32_t>();
+            reg.shelters = r.read_pod<int32_t>();
+            reg.nuclear_silos = r.read_pod<int32_t>();
+            reg.oil_wells = r.read_pod<int32_t>();
+            reg.steel_mines = r.read_pod<int32_t>();
+            reg.tungsten_mines = r.read_pod<int32_t>();
+            reg.uranium_mines = r.read_pod<int32_t>();
+            reg.farms = r.read_pod<int32_t>();
+            regions[reg.id] = std::move(reg);
+        }
     }
 
     countries.clear();
     uint32_t ccnt = r.read_pod<uint32_t>();
-    for (uint32_t i = 0; i < ccnt && r.ok; ++i) {
-        CountryData c;
-        c.id = r.read_pod<int32_t>();
-        c.iso_code = r.read_str();
-        c.name = r.read_str();
-        c.capital_name = r.read_str();
-        c.leader_name = r.read_str();
-        c.currency_name = r.read_str();
-        c.currency_code = r.read_str();
-        c.bonus_text = r.read_str();
-        c.continent = r.read_str();
-        c.color_rgb = r.read_pod<uint32_t>();
-        c.flag_layout = r.read_str();
-        c.flag_c1 = r.read_pod<uint32_t>();
-        c.flag_c2 = r.read_pod<uint32_t>();
-        c.flag_c3 = r.read_pod<uint32_t>();
-        c.flag_emblem = r.read_str();
-        c.government = r.read_str();
-        c.conscription_law = r.read_pod<int32_t>();
-        c.tax_law = r.read_pod<int32_t>();
-        c.is_ai = r.read_pod<bool>();
-        c.ai_archetype = r.read_str();
-        c.alive = r.read_pod<bool>();
-        c.treasury = r.read_pod<double>();
-        c.gdp_billions = r.read_pod<double>();
-        c.stability = r.read_pod<double>();
-        c.happiness = r.read_pod<double>();
-        c.war_support = r.read_pod<double>();
-        c.total_population = r.read_pod<int64_t>();
-        c.manpower = r.read_pod<int64_t>();
-        c.housing_capacity = r.read_pod<int64_t>();
-        c.pending_mobilization = r.read_pod<int64_t>();
-        c.mobilization_days_left = r.read_pod<int32_t>();
-        c.mobilization_daily_rate = r.read_pod<int64_t>();
-        c.res_oil = r.read_pod<double>();
-        c.res_steel = r.read_pod<double>();
-        c.res_tungsten = r.read_pod<double>();
-        c.res_uranium = r.read_pod<double>();
-        c.res_food = r.read_pod<double>();
-        c.res_power = r.read_pod<double>();
-        c.res_enriched_uranium = r.read_pod<double>();
-        c.nukes_tactical = r.read_pod<int32_t>();
-        c.nukes_strategic = r.read_pod<int32_t>();
-        c.active_research_id = r.read_str();
-        c.research_progress = r.read_pod<double>();
-        c.completed_techs = r.read_str_vec();
-        c.alliance_id = r.read_pod<int32_t>();
-        c.alliance_joined_tick = r.read_pod<uint64_t>();
-        c.overlord_id = r.read_pod<int32_t>();
-        c.autonomy = r.read_pod<double>();
-        c.rebellion_risk = r.read_pod<double>();
-        c.capital_occupied_by = r.read_pod<int32_t>();
-        c.starting_cells = r.read_pod<uint32_t>();
-        c.current_cells = r.read_pod<uint32_t>();
-        c.war_cooldown_ticks = r.read_pod<int32_t>();
-        c.wars_with = r.read_i32_vec();
-        c.war_started_tick.clear();
-        for (int32_t weid : c.wars_with) {
-            c.war_started_tick[weid] = sim_tick;
+    if (check_bound(ccnt, 4096u)) {
+        for (uint32_t i = 0; i < ccnt && r.ok; ++i) {
+            CountryData c;
+            c.id = r.read_pod<int32_t>();
+            c.iso_code = r.read_str();
+            c.name = r.read_str();
+            c.capital_name = r.read_str();
+            c.leader_name = r.read_str();
+            c.currency_name = r.read_str();
+            c.currency_code = r.read_str();
+            c.bonus_text = r.read_str();
+            c.continent = r.read_str();
+            c.color_rgb = r.read_pod<uint32_t>();
+            c.flag_layout = r.read_str();
+            c.flag_c1 = r.read_pod<uint32_t>();
+            c.flag_c2 = r.read_pod<uint32_t>();
+            c.flag_c3 = r.read_pod<uint32_t>();
+            c.flag_emblem = r.read_str();
+            c.government = r.read_str();
+            c.conscription_law = r.read_pod<int32_t>();
+            c.tax_law = r.read_pod<int32_t>();
+            c.is_ai = r.read_pod<bool>();
+            c.ai_archetype = r.read_str();
+            c.alive = r.read_pod<bool>();
+            c.treasury = r.read_pod<double>();
+            c.gdp_billions = r.read_pod<double>();
+            c.stability = r.read_pod<double>();
+            c.happiness = r.read_pod<double>();
+            c.war_support = r.read_pod<double>();
+            c.total_population = r.read_pod<int64_t>();
+            c.manpower = r.read_pod<int64_t>();
+            c.housing_capacity = r.read_pod<int64_t>();
+            c.pending_mobilization = r.read_pod<int64_t>();
+            c.mobilization_days_left = r.read_pod<int32_t>();
+            c.mobilization_daily_rate = r.read_pod<int64_t>();
+            c.res_oil = r.read_pod<double>();
+            c.res_steel = r.read_pod<double>();
+            c.res_tungsten = r.read_pod<double>();
+            c.res_uranium = r.read_pod<double>();
+            c.res_food = r.read_pod<double>();
+            c.res_power = r.read_pod<double>();
+            c.res_enriched_uranium = r.read_pod<double>();
+            c.nukes_tactical = r.read_pod<int32_t>();
+            c.nukes_strategic = r.read_pod<int32_t>();
+            c.active_research_id = r.read_str();
+            c.research_progress = r.read_pod<double>();
+            c.completed_techs = r.read_str_vec();
+            c.alliance_id = r.read_pod<int32_t>();
+            c.alliance_joined_tick = r.read_pod<uint64_t>();
+            c.overlord_id = r.read_pod<int32_t>();
+            c.autonomy = r.read_pod<double>();
+            c.rebellion_risk = r.read_pod<double>();
+            c.capital_occupied_by = r.read_pod<int32_t>();
+            c.starting_cells = r.read_pod<uint32_t>();
+            c.current_cells = r.read_pod<uint32_t>();
+            c.war_cooldown_ticks = r.read_pod<int32_t>();
+            c.wars_with = r.read_i32_vec();
+            c.war_started_tick.clear();
+            for (int32_t weid : c.wars_with) {
+                c.war_started_tick[weid] = sim_tick;
+            }
+            uint32_t wgcnt = r.read_pod<uint32_t>();
+            if (check_bound(wgcnt, 4096u)) {
+                for (uint32_t j = 0; j < wgcnt && r.ok; ++j) {
+                    int32_t eid = r.read_pod<int32_t>();
+                    std::string g = r.read_str();
+                    c.war_goals[eid] = std::move(g);
+                }
+            }
+            uint32_t rlcnt = r.read_pod<uint32_t>();
+            if (check_bound(rlcnt, 4096u)) {
+                for (uint32_t j = 0; j < rlcnt && r.ok; ++j) {
+                    int32_t oid = r.read_pod<int32_t>();
+                    double rv = r.read_pod<double>();
+                    c.relations[oid] = rv;
+                }
+            }
+            c.non_aggression_with = r.read_i32_vec();
+            c.mil_access_with = r.read_i32_vec();
+            c.cap_x = r.read_pod<float>();
+            c.cap_y = r.read_pod<float>();
+            c.label_x = r.read_pod<float>();
+            c.label_y = r.read_pod<float>();
+            c.label_span = r.read_pod<float>();
+            c.area_px = r.read_pod<uint32_t>();
+            uint32_t vcnt = r.read_pod<uint32_t>();
+            if (check_bound(vcnt, 256u)) {
+                for (uint32_t v = 0; v < vcnt && r.ok; ++v) {
+                    UnitVariant uv;
+                    uv.base_type = r.read_str();
+                    uv.name = r.read_str();
+                    uv.atk_mult = r.read_pod<double>();
+                    uv.def_mult = r.read_pod<double>();
+                    uv.spd_mult = r.read_pod<double>();
+                    c.custom_variants.push_back(std::move(uv));
+                }
+            }
+            countries[c.id] = std::move(c);
         }
-        uint32_t wgcnt = r.read_pod<uint32_t>();
-        for (uint32_t j = 0; j < wgcnt && r.ok; ++j) {
-            int32_t eid = r.read_pod<int32_t>();
-            std::string g = r.read_str();
-            c.war_goals[eid] = std::move(g);
-        }
-        uint32_t rlcnt = r.read_pod<uint32_t>();
-        for (uint32_t j = 0; j < rlcnt && r.ok; ++j) {
-            int32_t oid = r.read_pod<int32_t>();
-            double rv = r.read_pod<double>();
-            c.relations[oid] = rv;
-        }
-        c.non_aggression_with = r.read_i32_vec();
-        c.mil_access_with = r.read_i32_vec();
-        c.cap_x = r.read_pod<float>();
-        c.cap_y = r.read_pod<float>();
-        c.label_x = r.read_pod<float>();
-        c.label_y = r.read_pod<float>();
-        c.label_span = r.read_pod<float>();
-        c.area_px = r.read_pod<uint32_t>();
-        uint32_t vcnt = r.read_pod<uint32_t>();
-        for (uint32_t v = 0; v < vcnt && r.ok; ++v) {
-            UnitVariant uv;
-            uv.base_type = r.read_str();
-            uv.name = r.read_str();
-            uv.atk_mult = r.read_pod<double>();
-            uv.def_mult = r.read_pod<double>();
-            uv.spd_mult = r.read_pod<double>();
-            c.custom_variants.push_back(std::move(uv));
-        }
-        countries[c.id] = std::move(c);
     }
 
     units.clear();
     uint32_t ucnt = r.read_pod<uint32_t>();
-    units.reserve(ucnt);
-    for (uint32_t i = 0; i < ucnt && r.ok; ++i) {
-        UnitData u;
-        u.id = (ver >= 8u) ? r.read_pod<uint64_t>() : static_cast<uint64_t>(r.read_pod<int32_t>());
-        u.country_id = r.read_pod<int32_t>();
-        u.type_id = r.read_str();
-        u.model_name = r.read_str();
-        u.domain = r.read_pod<int32_t>();
-        u.x = r.read_pod<float>();
-        u.y = r.read_pod<float>();
-        u.target_x = r.read_pod<float>();
-        u.target_y = r.read_pod<float>();
-        u.hp = r.read_pod<float>();
-        u.max_hp = r.read_pod<float>();
-        u.org = r.read_pod<float>();
-        u.attack = r.read_pod<float>();
-        u.defense = r.read_pod<float>();
-        u.breakthrough = r.read_pod<float>();
-        u.speed = r.read_pod<float>();
-        u.supply = r.read_pod<float>();
-        u.lasso_order_id = r.read_pod<int32_t>();
-        init_unit_combat_stats(u);
-        units.insert_or_assign(std::move(u));
+    if (check_bound(ucnt, 200000u)) {
+        units.reserve(ucnt);
+        for (uint32_t i = 0; i < ucnt && r.ok; ++i) {
+            UnitData u;
+            u.id = (ver >= 8u) ? r.read_pod<uint64_t>() : static_cast<uint64_t>(r.read_pod<int32_t>());
+            u.country_id = r.read_pod<int32_t>();
+            u.type_id = r.read_str();
+            u.model_name = r.read_str();
+            u.domain = r.read_pod<int32_t>();
+            u.x = r.read_pod<float>();
+            u.y = r.read_pod<float>();
+            u.target_x = r.read_pod<float>();
+            u.target_y = r.read_pod<float>();
+            u.hp = r.read_pod<float>();
+            u.max_hp = r.read_pod<float>();
+            u.org = r.read_pod<float>();
+            u.attack = r.read_pod<float>();
+            u.defense = r.read_pod<float>();
+            u.breakthrough = r.read_pod<float>();
+            u.speed = r.read_pod<float>();
+            u.supply = r.read_pod<float>();
+            u.lasso_order_id = r.read_pod<int32_t>();
+            init_unit_combat_stats(u);
+            units.insert_or_assign(std::move(u));
+        }
     }
 
     lasso_orders.clear();
     ai_country_states.clear();
     uint32_t lcnt = r.read_pod<uint32_t>();
-    for (uint32_t i = 0; i < lcnt && r.ok; ++i) {
-        LassoOrder o;
-        o.id = r.read_pod<int32_t>();
-        o.country_id = r.read_pod<int32_t>();
-        o.arrow_mode = r.read_pod<bool>();
-        o.active = r.read_pod<bool>();
-        o.active_ticks = r.read_pod<int32_t>();
-        o.poly_x = r.read_f32_vec();
-        o.poly_y = r.read_f32_vec();
-        o.target_cells = r.read_u32_vec();
-        lasso_orders[o.id] = std::move(o);
+    if (check_bound(lcnt, 100000u)) {
+        for (uint32_t i = 0; i < lcnt && r.ok; ++i) {
+            LassoOrder o;
+            o.id = r.read_pod<int32_t>();
+            o.country_id = r.read_pod<int32_t>();
+            o.arrow_mode = r.read_pod<bool>();
+            o.active = r.read_pod<bool>();
+            o.active_ticks = r.read_pod<int32_t>();
+            o.poly_x = r.read_f32_vec();
+            o.poly_y = r.read_f32_vec();
+            o.target_cells = r.read_u32_vec();
+            lasso_orders[o.id] = std::move(o);
+        }
     }
 
     alliances.clear();
     uint32_t acnt = r.read_pod<uint32_t>();
-    for (uint32_t i = 0; i < acnt && r.ok; ++i) {
-        AllianceData a;
-        a.id = r.read_pod<int32_t>();
-        a.name = r.read_str();
-        a.emblem = r.read_str();
-        a.color_hex = r.read_str();
-        a.leader_id = r.read_pod<int32_t>();
-        a.members = r.read_i32_vec();
-        a.charter_type = detect_charter_type(a.name);
-        alliances[a.id] = std::move(a);
+    if (check_bound(acnt, 4096u)) {
+        for (uint32_t i = 0; i < acnt && r.ok; ++i) {
+            AllianceData a;
+            a.id = r.read_pod<int32_t>();
+            a.name = r.read_str();
+            a.emblem = r.read_str();
+            a.color_hex = r.read_str();
+            a.leader_id = r.read_pod<int32_t>();
+            a.members = r.read_i32_vec();
+            a.charter_type = detect_charter_type(a.name);
+            alliances[a.id] = std::move(a);
+        }
     }
 
     active_battles.clear();
     uint32_t bcnt_s = r.read_pod<uint32_t>();
-    for (uint32_t i = 0; i < bcnt_s && r.ok; ++i) {
-        BattleData b;
-        b.id = r.read_pod<int32_t>();
-        b.x = r.read_pod<float>();
-        b.y = r.read_pod<float>();
-        b.attacker_id = r.read_pod<int32_t>();
-        b.defender_id = r.read_pod<int32_t>();
-        b.attacker_power = r.read_pod<float>();
-        b.defender_power = r.read_pod<float>();
-        b.progress = r.read_pod<float>();
-        b.active_ticks = r.read_pod<int32_t>();
-        active_battles[b.id] = b;
+    if (check_bound(bcnt_s, 100000u)) {
+        for (uint32_t i = 0; i < bcnt_s && r.ok; ++i) {
+            BattleData b;
+            b.id = r.read_pod<int32_t>();
+            b.x = r.read_pod<float>();
+            b.y = r.read_pod<float>();
+            b.attacker_id = r.read_pod<int32_t>();
+            b.defender_id = r.read_pod<int32_t>();
+            b.attacker_power = r.read_pod<float>();
+            b.defender_power = r.read_pod<float>();
+            b.progress = r.read_pod<float>();
+            b.active_ticks = r.read_pod<int32_t>();
+            active_battles[b.id] = b;
+        }
     }
 
     construction_queue.clear();
     uint32_t qcnt = r.read_pod<uint32_t>();
-    for (uint32_t i = 0; i < qcnt && r.ok; ++i) {
-        ConstructionOrder ord;
-        ord.id = r.read_pod<int32_t>();
-        ord.country_id = r.read_pod<int32_t>();
-        ord.region_id = r.read_pod<int32_t>();
-        ord.building_type = r.read_str();
-        if (ver >= 7u) ord.started_by = r.read_str();
-        ord.count = r.read_pod<int32_t>();
-        ord.days_left = r.read_pod<int32_t>();
-        ord.total_days = r.read_pod<int32_t>();
-        construction_queue.push_back(std::move(ord));
+    if (check_bound(qcnt, 200000u)) {
+        for (uint32_t i = 0; i < qcnt && r.ok; ++i) {
+            ConstructionOrder ord;
+            ord.id = r.read_pod<int32_t>();
+            ord.country_id = r.read_pod<int32_t>();
+            ord.region_id = r.read_pod<int32_t>();
+            ord.building_type = r.read_str();
+            if (ver >= 7u) ord.started_by = r.read_str();
+            ord.count = r.read_pod<int32_t>();
+            ord.days_left = r.read_pod<int32_t>();
+            ord.total_days = r.read_pod<int32_t>();
+            construction_queue.push_back(std::move(ord));
+        }
     }
 
     unit_production_queue.clear();
     next_unit_prod_id = 1;
-    if (ver >= 4u) {
+    if (ver >= 4u && r.ok) {
         next_unit_prod_id = r.read_pod<int32_t>();
         uint32_t uqcnt = r.read_pod<uint32_t>();
-        for (uint32_t i = 0; i < uqcnt && r.ok; ++i) {
-            UnitProductionOrder ord;
-            ord.id = r.read_pod<int32_t>();
-            ord.country_id = r.read_pod<int32_t>();
-            ord.region_id = r.read_pod<int32_t>();
-            ord.unit_type = r.read_str();
-            ord.variant_name = r.read_str();
-            ord.days_left = r.read_pod<int32_t>();
-            ord.total_days = r.read_pod<int32_t>();
-            unit_production_queue.push_back(std::move(ord));
+        if (check_bound(uqcnt, 200000u)) {
+            for (uint32_t i = 0; i < uqcnt && r.ok; ++i) {
+                UnitProductionOrder ord;
+                ord.id = r.read_pod<int32_t>();
+                ord.country_id = r.read_pod<int32_t>();
+                ord.region_id = r.read_pod<int32_t>();
+                ord.unit_type = r.read_str();
+                ord.variant_name = r.read_str();
+                ord.days_left = r.read_pod<int32_t>();
+                ord.total_days = r.read_pod<int32_t>();
+                unit_production_queue.push_back(std::move(ord));
+            }
         }
     }
 
@@ -20596,120 +20969,142 @@ bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
         next_base_id = r.read_pod<int32_t>();
 
         uint32_t wcnt = r.read_pod<uint32_t>();
-        for (uint32_t i = 0; i < wcnt && r.ok; ++i) {
-            WarRecord wr;
-            wr.id = r.read_pod<int32_t>();
-            wr.name = r.read_str();
-            wr.war_goal = r.read_str();
-            wr.started_tick = r.read_pod<uint64_t>();
-            wr.started_date = r.read_str();
-            wr.active = r.read_pod<bool>();
-            uint32_t ac = r.read_pod<uint32_t>();
-            for (uint32_t j = 0; j < ac && r.ok; ++j) {
-                WarParticipant p;
-                p.country_id = r.read_pod<int32_t>(); p.join_reason = r.read_str();
-                p.manpower_lost = r.read_pod<int64_t>(); p.equipment_lost = r.read_pod<int32_t>(); p.divisions_lost = r.read_pod<int32_t>();
-                wr.attackers.push_back(std::move(p));
-            }
-            uint32_t dc = r.read_pod<uint32_t>();
-            for (uint32_t j = 0; j < dc && r.ok; ++j) {
-                WarParticipant p;
-                p.country_id = r.read_pod<int32_t>(); p.join_reason = r.read_str();
-                p.manpower_lost = r.read_pod<int64_t>(); p.equipment_lost = r.read_pod<int32_t>(); p.divisions_lost = r.read_pod<int32_t>();
-                wr.defenders.push_back(std::move(p));
-            }
-            if (ver >= 6u) {
-                uint32_t cc = r.read_pod<uint32_t>();
-                for (uint32_t j = 0; j < cc && r.ok; ++j) {
-                    int32_t rid = r.read_pod<int32_t>();
-                    int32_t ctrl = r.read_pod<int32_t>();
-                    wr.captured_city_controllers[rid] = ctrl;
+        if (check_bound(wcnt, 10000u)) {
+            for (uint32_t i = 0; i < wcnt && r.ok; ++i) {
+                WarRecord wr;
+                wr.id = r.read_pod<int32_t>();
+                wr.name = r.read_str();
+                wr.war_goal = r.read_str();
+                wr.started_tick = r.read_pod<uint64_t>();
+                wr.started_date = r.read_str();
+                wr.active = r.read_pod<bool>();
+                uint32_t ac = r.read_pod<uint32_t>();
+                if (check_bound(ac, 4096u)) {
+                    for (uint32_t j = 0; j < ac && r.ok; ++j) {
+                        WarParticipant p;
+                        p.country_id = r.read_pod<int32_t>(); p.join_reason = r.read_str();
+                        p.manpower_lost = r.read_pod<int64_t>(); p.equipment_lost = r.read_pod<int32_t>(); p.divisions_lost = r.read_pod<int32_t>();
+                        wr.attackers.push_back(std::move(p));
+                    }
                 }
-                uint32_t oc = r.read_pod<uint32_t>();
-                for (uint32_t j = 0; j < oc && r.ok; ++j) {
-                    uint32_t cidx = r.read_pod<uint32_t>();
-                    uint16_t orig = r.read_pod<uint16_t>();
-                    wr.cell_orig_owner[cidx] = orig;
+                uint32_t dc = r.read_pod<uint32_t>();
+                if (check_bound(dc, 4096u)) {
+                    for (uint32_t j = 0; j < dc && r.ok; ++j) {
+                        WarParticipant p;
+                        p.country_id = r.read_pod<int32_t>(); p.join_reason = r.read_str();
+                        p.manpower_lost = r.read_pod<int64_t>(); p.equipment_lost = r.read_pod<int32_t>(); p.divisions_lost = r.read_pod<int32_t>();
+                        wr.defenders.push_back(std::move(p));
+                    }
                 }
-            } else {
-                (void)r.read_str_vec(); // Legacy v5 captured_cities string vector
+                if (ver >= 6u) {
+                    uint32_t cc = r.read_pod<uint32_t>();
+                    if (check_bound(cc, 100000u)) {
+                        for (uint32_t j = 0; j < cc && r.ok; ++j) {
+                            int32_t rid = r.read_pod<int32_t>();
+                            int32_t ctrl = r.read_pod<int32_t>();
+                            wr.captured_city_controllers[rid] = ctrl;
+                        }
+                    }
+                    uint32_t oc = r.read_pod<uint32_t>();
+                    if (check_bound(oc, static_cast<uint32_t>(std::min<size_t>(total, 4000000u)))) {
+                        for (uint32_t j = 0; j < oc && r.ok; ++j) {
+                            uint32_t cidx = r.read_pod<uint32_t>();
+                            uint16_t orig = r.read_pod<uint16_t>();
+                            wr.cell_orig_owner[cidx] = orig;
+                        }
+                    }
+                } else {
+                    (void)r.read_str_vec(); // Legacy v5 captured_cities string vector
+                }
+                active_wars[wr.id] = std::move(wr);
             }
-            active_wars[wr.id] = std::move(wr);
         }
-        if (ver >= 6u) {
+        if (ver >= 6u && r.ok) {
             next_peace_conf_id = r.read_pod<int32_t>();
             uint32_t pcc = r.read_pod<uint32_t>();
-            for (uint32_t i = 0; i < pcc && r.ok; ++i) {
-                PendingPeaceConference pc;
-                pc.id = r.read_pod<int32_t>(); pc.war_id = r.read_pod<int32_t>();
-                pc.winner_id = r.read_pod<int32_t>(); pc.loser_id = r.read_pod<int32_t>();
-                pc.capitulation_pct = r.read_pod<double>(); pc.forced_capitulation = r.read_pod<bool>();
-                pending_peace_conferences.push_back(pc);
+            if (check_bound(pcc, 10000u)) {
+                for (uint32_t i = 0; i < pcc && r.ok; ++i) {
+                    PendingPeaceConference pc;
+                    pc.id = r.read_pod<int32_t>(); pc.war_id = r.read_pod<int32_t>();
+                    pc.winner_id = r.read_pod<int32_t>(); pc.loser_id = r.read_pod<int32_t>();
+                    pc.capitulation_pct = r.read_pod<double>(); pc.forced_capitulation = r.read_pod<bool>();
+                    pending_peace_conferences.push_back(pc);
+                }
             }
         }
 
         uint32_t rescnt = r.read_pod<uint32_t>();
-        for (uint32_t i = 0; i < rescnt && r.ok; ++i) {
-            UNResolution res;
-            res.id = r.read_pod<int32_t>(); res.type = r.read_str();
-            res.target_cid = r.read_pod<int32_t>(); res.proposer_cid = r.read_pod<int32_t>(); res.secondary_cid = r.read_pod<int32_t>();
-            res.title = r.read_str(); res.desc = r.read_str(); res.date_str = r.read_str();
-            res.days_remaining = r.read_pod<int32_t>(); res.votes_for = r.read_pod<int32_t>();
-            res.votes_against = r.read_pod<int32_t>(); res.votes_abstain = r.read_pod<int32_t>(); res.active = r.read_pod<bool>();
-            un_resolutions.push_back(std::move(res));
+        if (check_bound(rescnt, 10000u)) {
+            for (uint32_t i = 0; i < rescnt && r.ok; ++i) {
+                UNResolution res;
+                res.id = r.read_pod<int32_t>(); res.type = r.read_str();
+                res.target_cid = r.read_pod<int32_t>(); res.proposer_cid = r.read_pod<int32_t>(); res.secondary_cid = r.read_pod<int32_t>();
+                res.title = r.read_str(); res.desc = r.read_str(); res.date_str = r.read_str();
+                res.days_remaining = r.read_pod<int32_t>(); res.votes_for = r.read_pod<int32_t>();
+                res.votes_against = r.read_pod<int32_t>(); res.votes_abstain = r.read_pod<int32_t>(); res.active = r.read_pod<bool>();
+                un_resolutions.push_back(std::move(res));
+            }
         }
 
         uint32_t mbcnt = r.read_pod<uint32_t>();
-        for (uint32_t i = 0; i < mbcnt && r.ok; ++i) {
-            MilitaryBaseData mb;
-            mb.id = r.read_pod<int32_t>(); mb.owner_id = r.read_pod<int32_t>();
-            mb.host_country_id = r.read_pod<int32_t>(); mb.region_id = r.read_pod<int32_t>();
-            mb.name = r.read_str();
-            if (ver >= 7u) mb.built_by = r.read_str();
-            mb.x = r.read_pod<float>(); mb.y = r.read_pod<float>();
-            mb.level = r.read_pod<int32_t>(); mb.fort_level = r.read_pod<int32_t>(); mb.aa_level = r.read_pod<int32_t>();
-            mb.supply_stock = r.read_pod<float>(); mb.build_days_left = r.read_pod<int32_t>(); mb.total_build_days = r.read_pod<int32_t>();
-            military_bases[mb.id] = std::move(mb);
+        if (check_bound(mbcnt, 50000u)) {
+            for (uint32_t i = 0; i < mbcnt && r.ok; ++i) {
+                MilitaryBaseData mb;
+                mb.id = r.read_pod<int32_t>(); mb.owner_id = r.read_pod<int32_t>();
+                mb.host_country_id = r.read_pod<int32_t>(); mb.region_id = r.read_pod<int32_t>();
+                mb.name = r.read_str();
+                if (ver >= 7u) mb.built_by = r.read_str();
+                mb.x = r.read_pod<float>(); mb.y = r.read_pod<float>();
+                mb.level = r.read_pod<int32_t>(); mb.fort_level = r.read_pod<int32_t>(); mb.aa_level = r.read_pod<int32_t>();
+                mb.supply_stock = r.read_pod<float>(); mb.build_days_left = r.read_pod<int32_t>(); mb.total_build_days = r.read_pod<int32_t>();
+                military_bases[mb.id] = std::move(mb);
+            }
         }
 
         uint32_t ugcnt = r.read_pod<uint32_t>();
-        for (uint32_t i = 0; i < ugcnt && r.ok; ++i) {
-            uint64_t uid = (ver >= 8u) ? r.read_pod<uint64_t>() : static_cast<uint64_t>(r.read_pod<int32_t>());
-            int32_t gbid = r.read_pod<int32_t>();
-            int32_t hbid = r.read_pod<int32_t>();
-            if (UnitData *up = units.find_ptr(uid)) {
-                up->garrison_base_id = gbid;
-                up->heading_to_base_id = hbid;
+        if (check_bound(ugcnt, 200000u)) {
+            for (uint32_t i = 0; i < ugcnt && r.ok; ++i) {
+                uint64_t uid = (ver >= 8u) ? r.read_pod<uint64_t>() : static_cast<uint64_t>(r.read_pod<int32_t>());
+                int32_t gbid = r.read_pod<int32_t>();
+                int32_t hbid = r.read_pod<int32_t>();
+                if (UnitData *up = units.find_ptr(uid)) {
+                    up->garrison_base_id = gbid;
+                    up->heading_to_base_id = hbid;
+                }
             }
         }
         uint32_t cgcnt = r.read_pod<uint32_t>();
-        for (uint32_t i = 0; i < cgcnt && r.ok; ++i) {
-            int32_t cid = r.read_pod<int32_t>();
-            double inf = r.read_pod<double>();
-            int32_t uns = r.read_pod<int32_t>();
-            int32_t npt = r.read_pod<int32_t>();
-            int32_t nat = r.read_pod<int32_t>();
-            int32_t cst = r.read_pod<int32_t>();
-            int32_t llc = r.read_pod<int32_t>();
-            std::string arby;
-            if (ver >= 7u) arby = r.read_str();
-            if (countries.count(cid)) {
-                auto &c = countries[cid];
-                c.aggression_infamy = inf; c.un_sanctions_days = uns; c.npt_isolation_days = npt;
-                c.nato_sanctions_days = nat; c.csto_exercise_bonus_days = cst; c.lend_lease_received_count = llc;
-                if (ver >= 7u) c.active_research_by = std::move(arby);
+        if (check_bound(cgcnt, 4096u)) {
+            for (uint32_t i = 0; i < cgcnt && r.ok; ++i) {
+                int32_t cid = r.read_pod<int32_t>();
+                double inf = r.read_pod<double>();
+                int32_t uns = r.read_pod<int32_t>();
+                int32_t npt = r.read_pod<int32_t>();
+                int32_t nat = r.read_pod<int32_t>();
+                int32_t cst = r.read_pod<int32_t>();
+                int32_t llc = r.read_pod<int32_t>();
+                std::string arby;
+                if (ver >= 7u) arby = r.read_str();
+                if (countries.count(cid)) {
+                    auto &c = countries[cid];
+                    c.aggression_infamy = inf; c.un_sanctions_days = uns; c.npt_isolation_days = npt;
+                    c.nato_sanctions_days = nat; c.csto_exercise_bonus_days = cst; c.lend_lease_received_count = llc;
+                    if (ver >= 7u) c.active_research_by = std::move(arby);
+                }
             }
         }
         uint32_t agcnt = r.read_pod<uint32_t>();
-        for (uint32_t i = 0; i < agcnt && r.ok; ++i) {
-            int32_t aid = r.read_pod<int32_t>();
-            std::string ct = r.read_str();
-            int32_t ccd = r.read_pod<int32_t>();
-            int32_t ecd = r.read_pod<int32_t>();
-            if (alliances.count(aid)) {
-                alliances[aid].charter_type = ct;
-                alliances[aid].council_cooldown_days = ccd;
-                alliances[aid].exercises_cooldown_days = ecd;
+        if (check_bound(agcnt, 4096u)) {
+            for (uint32_t i = 0; i < agcnt && r.ok; ++i) {
+                int32_t aid = r.read_pod<int32_t>();
+                std::string ct = r.read_str();
+                int32_t ccd = r.read_pod<int32_t>();
+                int32_t ecd = r.read_pod<int32_t>();
+                if (alliances.count(aid)) {
+                    alliances[aid].charter_type = ct;
+                    alliances[aid].council_cooldown_days = ccd;
+                    alliances[aid].exercises_cooldown_days = ecd;
+                }
             }
         }
     }
@@ -20725,31 +21120,35 @@ bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
     if (ver >= 8u && r.ok) {
         next_spawn_release_id = r.read_pod<uint64_t>();
         uint32_t uecnt = r.read_pod<uint32_t>();
-        for (uint32_t i = 0; i < uecnt && r.ok; ++i) {
-            uint64_t uid = r.read_pod<uint64_t>();
-            uint64_t tuid = r.read_pod<uint64_t>();
-            uint8_t cstate = r.read_pod<uint8_t>();
-            float fang = r.read_pod<float>();
-            float cfat = r.read_pod<float>();
-            int32_t ooc = r.read_pod<int32_t>();
-            if (UnitData *up = units.find_ptr(uid)) {
-                up->target_unit_id = tuid;
-                up->combat_state = cstate;
-                up->facing_angle = fang;
-                up->combat_fatigue = cfat;
-                up->out_of_combat_ticks = ooc;
+        if (check_bound(uecnt, 200000u)) {
+            for (uint32_t i = 0; i < uecnt && r.ok; ++i) {
+                uint64_t uid = r.read_pod<uint64_t>();
+                uint64_t tuid = r.read_pod<uint64_t>();
+                uint8_t cstate = r.read_pod<uint8_t>();
+                float fang = r.read_pod<float>();
+                float cfat = r.read_pod<float>();
+                int32_t ooc = r.read_pod<int32_t>();
+                if (UnitData *up = units.find_ptr(uid)) {
+                    up->target_unit_id = tuid;
+                    up->combat_state = cstate;
+                    up->facing_angle = fang;
+                    up->combat_fatigue = cfat;
+                    up->out_of_combat_ticks = ooc;
+                }
             }
         }
         uint32_t sqcnt = r.read_pod<uint32_t>();
-        for (uint32_t i = 0; i < sqcnt && r.ok; ++i) {
-            SpawnReleaseOrder ord;
-            ord.id = r.read_pod<uint64_t>();
-            ord.country_id = r.read_pod<int32_t>();
-            ord.spawn_source_id = r.read_pod<int32_t>();
-            ord.unit_type = r.read_str();
-            ord.variant_name = r.read_str();
-            ord.into_garrison = r.read_pod<bool>();
-            spawn_release_queue.push_back(std::move(ord));
+        if (check_bound(sqcnt, 200000u)) {
+            for (uint32_t i = 0; i < sqcnt && r.ok; ++i) {
+                SpawnReleaseOrder ord;
+                ord.id = r.read_pod<uint64_t>();
+                ord.country_id = r.read_pod<int32_t>();
+                ord.spawn_source_id = r.read_pod<int32_t>();
+                ord.unit_type = r.read_str();
+                ord.variant_name = r.read_str();
+                ord.into_garrison = r.read_pod<bool>();
+                spawn_release_queue.push_back(std::move(ord));
+            }
         }
     }
 
@@ -20767,105 +21166,116 @@ bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
         next_trade_route_id = r.read_pod<int32_t>();
 
         uint32_t mcnt = r.read_pod<uint32_t>();
-        for (uint32_t i = 0; i < mcnt && r.ok; ++i) {
-            ActiveMissile m;
-            m.id = r.read_pod<uint64_t>();
-            m.attacker_id = r.read_pod<int32_t>();
-            m.target_cid = r.read_pod<int32_t>();
-            m.sx = r.read_pod<float>();
-            m.sy = r.read_pod<float>();
-            m.tx = r.read_pod<float>();
-            m.ty = r.read_pod<float>();
-            m.cur_x = r.read_pod<float>();
-            m.cur_y = r.read_pod<float>();
-            m.alt = r.read_pod<float>();
-            m.angle = r.read_pod<float>();
-            m.progress = r.read_pod<float>();
-            m.speed_per_tick = r.read_pod<float>();
-            m.arc_height = r.read_pod<float>();
-            m.intercept_t = r.read_pod<float>();
-            m.strategic = r.read_pod<bool>();
-            m.will_intercept = r.read_pod<bool>();
-            m.phase = r.read_pod<uint8_t>();
-            active_missiles.push_back(m);
+        if (check_bound(mcnt, 50000u)) {
+            for (uint32_t i = 0; i < mcnt && r.ok; ++i) {
+                ActiveMissile m;
+                m.id = r.read_pod<uint64_t>();
+                m.attacker_id = r.read_pod<int32_t>();
+                m.target_cid = r.read_pod<int32_t>();
+                m.sx = r.read_pod<float>();
+                m.sy = r.read_pod<float>();
+                m.tx = r.read_pod<float>();
+                m.ty = r.read_pod<float>();
+                m.cur_x = r.read_pod<float>();
+                m.cur_y = r.read_pod<float>();
+                m.alt = r.read_pod<float>();
+                m.angle = r.read_pod<float>();
+                m.progress = r.read_pod<float>();
+                m.speed_per_tick = r.read_pod<float>();
+                m.arc_height = r.read_pod<float>();
+                m.intercept_t = r.read_pod<float>();
+                m.strategic = r.read_pod<bool>();
+                m.will_intercept = r.read_pod<bool>();
+                m.phase = r.read_pod<uint8_t>();
+                active_missiles.push_back(m);
+            }
         }
 
         uint32_t fzcnt = r.read_pod<uint32_t>();
-        for (uint32_t i = 0; i < fzcnt && r.ok; ++i) {
-            FalloutZone fz;
-            fz.id = r.read_pod<int32_t>();
-            fz.x = r.read_pod<float>();
-            fz.y = r.read_pod<float>();
-            fz.wind_angle = r.read_pod<float>();
-            fz.core_r = r.read_pod<float>();
-            fz.plume_len = r.read_pod<float>();
-            fz.plume_w = r.read_pod<float>();
-            fz.ticks_left = r.read_pod<uint16_t>();
-            fz.max_ticks = r.read_pod<uint16_t>();
-            fz.strategic = r.read_pod<bool>();
-            fallout_zones.push_back(fz);
+        if (check_bound(fzcnt, 50000u)) {
+            for (uint32_t i = 0; i < fzcnt && r.ok; ++i) {
+                FalloutZone fz;
+                fz.id = r.read_pod<int32_t>();
+                fz.x = r.read_pod<float>();
+                fz.y = r.read_pod<float>();
+                fz.wind_angle = r.read_pod<float>();
+                fz.core_r = r.read_pod<float>();
+                fz.plume_len = r.read_pod<float>();
+                fz.plume_w = r.read_pod<float>();
+                fz.ticks_left = r.read_pod<uint16_t>();
+                fz.max_ticks = r.read_pod<uint16_t>();
+                fz.strategic = r.read_pod<bool>();
+                fallout_zones.push_back(fz);
+            }
         }
 
         uint32_t trcnt = r.read_pod<uint32_t>();
-        for (uint32_t i = 0; i < trcnt && r.ok; ++i) {
-            MaritimeTradeRoute tr;
-            tr.id = r.read_pod<int32_t>();
-            tr.owner_id = r.read_pod<int32_t>();
-            tr.port_a_region_id = r.read_pod<int32_t>();
-            tr.port_b_region_id = r.read_pod<int32_t>();
-            tr.partner_country_id = r.read_pod<int32_t>();
-            tr.ship_id = r.read_pod<uint64_t>();
-            tr.port_a_wx = r.read_pod<float>();
-            tr.port_a_wy = r.read_pod<float>();
-            tr.port_b_wx = r.read_pod<float>();
-            tr.port_b_wy = r.read_pod<float>();
-            tr.heading_to_b = r.read_pod<bool>();
-            tr.blockaded = r.read_pod<bool>();
-            tr.active = r.read_pod<bool>();
-            tr.daily_value = r.read_pod<double>();
-            uint32_t spn = r.read_pod<uint32_t>();
-            if (r.ok && spn < 2048) {
-                tr.sea_path.reserve(spn);
-                for (uint32_t k = 0; k < spn && r.ok; ++k) {
-                    float spx = r.read_pod<float>();
-                    float spy = r.read_pod<float>();
-                    tr.sea_path.emplace_back(spx, spy);
+        if (check_bound(trcnt, 50000u)) {
+            for (uint32_t i = 0; i < trcnt && r.ok; ++i) {
+                MaritimeTradeRoute tr;
+                tr.id = r.read_pod<int32_t>();
+                tr.owner_id = r.read_pod<int32_t>();
+                tr.port_a_region_id = r.read_pod<int32_t>();
+                tr.port_b_region_id = r.read_pod<int32_t>();
+                tr.partner_country_id = r.read_pod<int32_t>();
+                tr.ship_id = r.read_pod<uint64_t>();
+                tr.port_a_wx = r.read_pod<float>();
+                tr.port_a_wy = r.read_pod<float>();
+                tr.port_b_wx = r.read_pod<float>();
+                tr.port_b_wy = r.read_pod<float>();
+                tr.heading_to_b = r.read_pod<bool>();
+                tr.blockaded = r.read_pod<bool>();
+                tr.active = r.read_pod<bool>();
+                tr.daily_value = r.read_pod<double>();
+                uint32_t spn = r.read_pod<uint32_t>();
+                if (check_bound(spn, 4096u)) {
+                    tr.sea_path.reserve(spn);
+                    for (uint32_t k = 0; k < spn && r.ok; ++k) {
+                        float spx = r.read_pod<float>();
+                        float spy = r.read_pod<float>();
+                        tr.sea_path.emplace_back(spx, spy);
+                    }
                 }
+                maritime_trade_routes[tr.id] = std::move(tr);
             }
-            maritime_trade_routes[tr.id] = std::move(tr);
         }
 
         uint32_t u9cnt = r.read_pod<uint32_t>();
-        for (uint32_t i = 0; i < u9cnt && r.ok; ++i) {
-            uint64_t uid = r.read_pod<uint64_t>();
-            uint8_t am = r.read_pod<uint8_t>();
-            uint8_t apm = r.read_pod<uint8_t>();
-            float aa = r.read_pod<float>();
-            float af = r.read_pod<float>();
-            uint8_t nm = r.read_pod<uint8_t>();
-            uint64_t esid = r.read_pod<uint64_t>();
-            uint64_t hsid = r.read_pod<uint64_t>();
-            uint64_t etid = r.read_pod<uint64_t>();
-            int32_t trid = r.read_pod<int32_t>();
-            float lx = r.read_pod<float>();
-            float ly = r.read_pod<float>();
-            if (UnitData *up = units.find_ptr(uid)) {
-                up->air_mission = am;
-                up->air_prev_mission = apm;
-                up->air_ammo = aa;
-                up->air_fuel = af;
-                up->naval_mission = nm;
-                up->embarked_ship_id = esid;
-                up->heading_to_ship_id = hsid;
-                up->escort_target_id = etid;
-                up->trade_route_id = trid;
-                up->landing_x = lx;
-                up->landing_y = ly;
+        if (check_bound(u9cnt, 200000u)) {
+            for (uint32_t i = 0; i < u9cnt && r.ok; ++i) {
+                uint64_t uid = r.read_pod<uint64_t>();
+                uint8_t am = r.read_pod<uint8_t>();
+                uint8_t apm = r.read_pod<uint8_t>();
+                float aa = r.read_pod<float>();
+                float af = r.read_pod<float>();
+                uint8_t nm = r.read_pod<uint8_t>();
+                uint64_t esid = r.read_pod<uint64_t>();
+                uint64_t hsid = r.read_pod<uint64_t>();
+                uint64_t etid = r.read_pod<uint64_t>();
+                int32_t trid = r.read_pod<int32_t>();
+                float lx = r.read_pod<float>();
+                float ly = r.read_pod<float>();
+                if (UnitData *up = units.find_ptr(uid)) {
+                    up->air_mission = am;
+                    up->air_prev_mission = apm;
+                    up->air_ammo = aa;
+                    up->air_fuel = af;
+                    up->naval_mission = nm;
+                    up->embarked_ship_id = esid;
+                    up->heading_to_ship_id = hsid;
+                    up->escort_target_id = etid;
+                    up->trade_route_id = trid;
+                    up->landing_x = lx;
+                    up->landing_y = ly;
+                }
             }
         }
     }
 
-    if (!r.ok) return false;
+    if (!r.ok) {
+        return fail_and_rollback("Повреждена структура основных данных сохранения .pwsave (неожиданный конец потока или некорректный счётчик).");
+    }
+
     load_tech_and_unit_catalogs("res://data/technologies.json", "res://data/units.json");
     for (UnitData &u : units.dense()) {
         init_unit_combat_stats(u);
@@ -20884,14 +21294,26 @@ bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
     recompute_country_aggregates();
     rebuild_country_neighbors();
     init_country_cell_counts();
-    if (ver >= 10u && r.pos < r.size) {
+
+    if (ver >= 10u) {
+        if (r.pos >= r.size) {
+            return fail_and_rollback("Отсутствует блок экономики и дипломатии в файле .pwsave v" + std::to_string(ver) + " (повреждённый файл).");
+        }
         if (!deserialize_geo_economy_v10(r.data, r.size, r.pos)) {
-            init_geo_economy_for_world(true);
+            return fail_and_rollback("Ошибка чтения блока экономики, армий и дипломатии (файл .pwsave повреждён или несовместим).");
+        }
+        if (ver >= 11u && r.pos != r.size) {
+            return fail_and_rollback("Несоответствие размера данных в конце файла .pwsave (лишние или повреждённые байты).");
         }
     } else {
         // Soft migration from legacy .pwsave v3..v9 preserving treasury, GDP, wars, and legacy stockpiles
         init_geo_economy_for_world(true);
     }
+
+    // Recompute aggregates & dense indices AFTER geo-economy/sandbox/OOB restoration so supply cap & wars are exact!
+    recompute_country_aggregates();
+    rebuild_country_neighbors();
+    rebuild_active_wars_dense();
     recompute_supply_encirclements();
     sanitize_land_units_off_water();
     if (ai_country_states.size() < country_by_id.size()) {
@@ -20904,6 +21326,10 @@ bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
     net_chunked_rx.clear();
     render_unit_vis.clear();
     render_kinematics_version++;
+    flag_atlas_version++;
+    regions_version++;
+    bases_version++;
+    nav_version++;
     recompute_map_checksum();
     reset_network_delta_trackers();
     mark_all_chunks_dirty(true);
@@ -20912,21 +21338,82 @@ bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
     return true;
 }
 
-static uint32_t pw_save_crc32(const uint8_t *data, size_t len) {
-    uint32_t crc = 0xFFFFFFFFu;
-    for (size_t i = 0; i < len; ++i) {
-        crc ^= data[i];
-        for (int b = 0; b < 8; ++b) {
-            crc = (crc & 1u) ? (0xEDB88320u ^ (crc >> 1)) : (crc >> 1);
-        }
-    }
-    return ~crc;
-}
-
 static std::string hex_rgb_str(uint32_t rgb) {
     char buf[16];
     std::snprintf(buf, sizeof(buf), "#%06X", static_cast<unsigned>(rgb & 0xFFFFFFu));
     return std::string(buf);
+}
+
+bool PixelWarSim::atomic_rename_file(const String &src_path, const String &dst_path) const {
+    if (src_path.is_empty() || dst_path.is_empty()) {
+        last_save_io_error = "Указан пустой путь для переименования файла.";
+        return false;
+    }
+    const std::filesystem::path sp = pw_globalize_fs_path(src_path);
+    const std::filesystem::path dp = pw_globalize_fs_path(dst_path);
+    std::error_code ec;
+    std::filesystem::rename(sp, dp, ec);
+    if (ec) {
+        last_save_io_error = "Не удалось атомарно заменить файл на диске (" + ec.message() + ").";
+        return false;
+    }
+    return true;
+}
+
+Dictionary PixelWarSim::validate_save_slot_name(const String &raw) const {
+    Dictionary out;
+    out["ok"] = false;
+    out["sanitized"] = String();
+    out["error_ru"] = String();
+
+    String s = raw.strip_edges();
+    if (s.is_empty()) {
+        out["error_ru"] = String::utf8("Введите название сохранения.");
+        return out;
+    }
+    if (s.contains("..") || s.contains("/") || s.contains("\\")) {
+        out["error_ru"] = String::utf8("Запрещены символы перехода по каталогам (.., /, \\).");
+        return out;
+    }
+    static const char *kBadChars[] = {":", "*", "?", "\"", "<", ">", "|"};
+    for (const char *bc : kBadChars) {
+        if (s.contains(String::utf8(bc))) {
+            out["error_ru"] = String::utf8("Запрещённые символы Windows в имени: \\ / : * ? \" < > |");
+            return out;
+        }
+    }
+    for (int i = 0; i < s.length(); ++i) {
+        if (s.unicode_at(i) < 32) {
+            out["error_ru"] = String::utf8("Название содержит недопустимые управляющие символы.");
+            return out;
+        }
+    }
+    if (s.begins_with(".") || s.ends_with(".")) {
+        out["error_ru"] = String::utf8("Название не может начинаться или заканчиваться точкой.");
+        return out;
+    }
+    if (s.length() > 64) {
+        out["error_ru"] = String::utf8("Название слишком длинное (максимум 64 символа).");
+        return out;
+    }
+    String stem = s;
+    int dot_pos = stem.find(".");
+    if (dot_pos >= 0) stem = stem.substr(0, dot_pos).strip_edges();
+    String upper = stem.to_upper();
+    static const char *kReserved[] = {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+    for (const char *rn : kReserved) {
+        if (upper == String::utf8(rn)) {
+            out["error_ru"] = String::utf8("Имя зарезервировано операционной системой Windows.");
+            return out;
+        }
+    }
+    out["ok"] = true;
+    out["sanitized"] = s;
+    return out;
 }
 
 String PixelWarSim::sanitize_save_slot_name(const String &raw) const {
@@ -20944,10 +21431,20 @@ String PixelWarSim::sanitize_save_slot_name(const String &raw) const {
         s = s.substr(1);
     }
     if (s.length() > 64) s = s.substr(0, 64).strip_edges();
-    String upper = s.to_upper();
-    if (upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL" ||
-        upper == "COM1" || upper == "COM2" || upper == "COM3" || upper == "LPT1" || upper == "LPT2") {
-        s = String::utf8("Сохранение_") + s;
+    String stem = s;
+    int dot_pos = stem.find(".");
+    if (dot_pos >= 0) stem = stem.substr(0, dot_pos).strip_edges();
+    String upper = stem.to_upper();
+    static const char *kReserved[] = {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+    for (const char *rn : kReserved) {
+        if (upper == String::utf8(rn)) {
+            s = String::utf8("Сохранение_") + s;
+            break;
+        }
     }
     if (s.is_empty()) {
         std::string def_name = "Партия_" + std::to_string(game_year) + "-" +
@@ -20958,59 +21455,105 @@ String PixelWarSim::sanitize_save_slot_name(const String &raw) const {
 }
 
 bool PixelWarSim::save_world_to_file_ex(const String &path, const Dictionary &meta_dict) const {
-    if (!initialized || path.is_empty()) return false;
-    PackedByteArray compressed = serialize_world_bytes();
-    if (compressed.size() < 16) return false;
+    last_save_io_error.clear();
+    if (!initialized || path.is_empty()) {
+        last_save_io_error = "Мир не инициализирован или указан пустой путь сохранения.";
+        return false;
+    }
+
+    int32_t main_cid = int32_t(meta_dict.get("main_country_id", human_country_id));
+
+    // Resolve MatchManifest players list BEFORE serializing .pwsave so it is embedded inside the binary file too!
+    Array players_arr;
+    if (meta_dict.has("players")) {
+        Variant pv = meta_dict["players"];
+        if (pv.get_type() == Variant::ARRAY) players_arr = pv;
+    } else if (!save_meta_players_json.empty()) {
+        Variant pj = JSON::parse_string(String::utf8(save_meta_players_json.c_str()));
+        if (pj.get_type() == Variant::ARRAY) players_arr = pj;
+    }
+    if (players_arr.is_empty()) {
+        if (const CountryData *mc = get_country_ptr(main_cid)) {
+            Dictionary pd;
+            pd["nick"] = meta_dict.get("player_nick", String::utf8("Игрок"));
+            pd["token"] = meta_dict.get("player_token", String());
+            pd["country_id"] = mc->id;
+            pd["country_name"] = String::utf8(mc->name.c_str());
+            pd["role"] = String("leader");
+            players_arr.append(pd);
+        }
+    }
+    const String players_json_godot = JSON::stringify(players_arr);
+    const CharString players_json_utf8 = players_json_godot.utf8();
+    const std::string players_json_std(players_json_utf8.get_data() ? players_json_utf8.get_data() : "");
+
+    PackedByteArray compressed = serialize_world_bytes_with_players(&players_json_std);
+    if (compressed.size() < static_cast<int64_t>(PWCF_HDR_SIZE)) {
+        last_save_io_error = "Ошибка сериализации или сжатия данных мира.";
+        return false;
+    }
 
     const uint32_t payload_crc = pw_save_crc32(compressed.ptr(), static_cast<size_t>(compressed.size()));
+    const std::array<uint8_t, 32> payload_sha = pw_save_sha256(compressed.ptr(), static_cast<size_t>(compressed.size()));
+    const std::string payload_sha_hex = pw_sha256_hex(payload_sha);
     const String tmp_path = path + String(".tmp");
     const String bak_path = path + String(".bak");
 
     // 1. Write atomically to *.pwsave.tmp
     {
         Ref<FileAccess> f = FileAccess::open(tmp_path, FileAccess::WRITE);
-        if (!f.is_valid()) return false;
+        if (!f.is_valid()) {
+            last_save_io_error = "Не удалось создать временный файл сохранения (проверьте права доступа и место на диске).";
+            return false;
+        }
         f->store_buffer(compressed);
         f->flush();
+        if (f->get_error() != OK) {
+            last_save_io_error = "Ошибка записи временного файла сохранения на диск.";
+            f.unref();
+            DirAccess::remove_absolute(tmp_path);
+            return false;
+        }
     }
 
-    // 2. Verify written tmp size & CRC32 before touching existing save
+    // 2. Re-read & verify exact size + CRC32 + SHA-256 of *.tmp BEFORE touching existing save!
     {
         Ref<FileAccess> vf = FileAccess::open(tmp_path, FileAccess::READ);
         if (!vf.is_valid()) {
             DirAccess::remove_absolute(tmp_path);
+            last_save_io_error = "Не удалось проверить временный файл сохранения после записи.";
             return false;
         }
         PackedByteArray check_buf = vf->get_buffer(vf->get_length());
         if (check_buf.size() != compressed.size() ||
-            pw_save_crc32(check_buf.ptr(), static_cast<size_t>(check_buf.size())) != payload_crc) {
+            pw_save_crc32(check_buf.ptr(), static_cast<size_t>(check_buf.size())) != payload_crc ||
+            pw_save_sha256(check_buf.ptr(), static_cast<size_t>(check_buf.size())) != payload_sha) {
+            vf.unref();
             DirAccess::remove_absolute(tmp_path);
+            last_save_io_error = "Проверка целостности записанного файла не пройдена (несовпадение CRC32/SHA-256). Старое сохранение не затронуто.";
             return false;
         }
     }
 
-    // 3. Rotate previous *.pwsave -> *.bak, then atomically rename *.tmp -> *.pwsave
+    // 3. Copy previous *.pwsave -> *.bak (keeping *.pwsave intact until atomic replace!), then atomic rename *.tmp -> *.pwsave
     if (FileAccess::file_exists(path)) {
-        if (FileAccess::file_exists(bak_path)) {
-            DirAccess::remove_absolute(bak_path);
-        }
-        DirAccess::rename_absolute(path, bak_path);
+        std::error_code copy_ec;
+        std::filesystem::copy_file(pw_globalize_fs_path(path), pw_globalize_fs_path(bak_path),
+                                   std::filesystem::copy_options::overwrite_existing, copy_ec);
     }
-    Error ren_err = DirAccess::rename_absolute(tmp_path, path);
-    if (ren_err != OK) {
-        if (!FileAccess::file_exists(path) && FileAccess::file_exists(bak_path)) {
-            DirAccess::rename_absolute(bak_path, path);
-        }
+    if (!atomic_rename_file(tmp_path, path)) {
         DirAccess::remove_absolute(tmp_path);
         return false;
     }
 
-    // 4. Write fast JSON sidecar *.pwsave.meta (< 2ms instant listing & MP lobby country preview!)
+    // 4. Write fast JSON sidecar *.pwsave.meta atomically (< 2ms instant listing & MP lobby country preview!)
     Dictionary meta;
-    meta["schema"] = 2;
+    meta["schema"] = 3;
     meta["pwsv_version"] = static_cast<int32_t>(PWSV_VERSION);
     meta["payload_crc32"] = static_cast<int64_t>(payload_crc);
+    meta["payload_sha256"] = String::utf8(payload_sha_hex.c_str());
     meta["payload_size"] = static_cast<int64_t>(compressed.size());
+    meta["state_hash"] = String::num_uint64(static_cast<uint64_t>(compute_state_hash()));
     meta["slot_name"] = meta_dict.get("slot_name", path.get_file().get_basename());
     meta["save_type"] = meta_dict.get("save_type", is_custom_map_world ? String("custom_map") : String("manual"));
     meta["game_date"] = String::utf8(format_date_ru(game_day, game_month, game_year).c_str());
@@ -21025,14 +21568,9 @@ bool PixelWarSim::save_world_to_file_ex(const String &path, const Dictionary &me
     meta["is_custom_map"] = bool(meta_dict.get("is_custom_map", is_custom_map_world));
 
     std::time_t now_t = std::time(nullptr);
-    std::tm now_tm{};
-    localtime_s(&now_tm, &now_t);
-    char ts_buf[32];
-    std::strftime(ts_buf, sizeof(ts_buf), "%d.%m.%Y %H:%M", &now_tm);
     meta["saved_at_unix"] = static_cast<int64_t>(now_t);
-    meta["saved_at_str"] = String::utf8(ts_buf);
+    meta["saved_at_str"] = String::utf8(format_unix_ru(static_cast<int64_t>(now_t)).c_str());
 
-    int32_t main_cid = int32_t(meta_dict.get("main_country_id", human_country_id));
     if (const CountryData *mc = get_country_ptr(main_cid)) {
         meta["main_country_id"] = mc->id;
         meta["main_country_name"] = String::utf8(mc->name.c_str());
@@ -21043,28 +21581,11 @@ bool PixelWarSim::save_world_to_file_ex(const String &path, const Dictionary &me
         mf["c2"] = String::utf8(hex_rgb_str(mc->flag_c2).c_str());
         mf["c3"] = String::utf8(hex_rgb_str(mc->flag_c3).c_str());
         mf["emblem"] = String::utf8(mc->flag_emblem.c_str());
+        mf["has_custom_flag"] = mc->has_custom_flag;
         meta["main_flag"] = mf;
     }
 
-    // Players list (from caller OR stored save_meta_players_json)
-    if (meta_dict.has("players")) {
-        meta["players"] = meta_dict["players"];
-    } else if (!save_meta_players_json.empty()) {
-        Variant pj = JSON::parse_string(String::utf8(save_meta_players_json.c_str()));
-        meta["players"] = (pj.get_type() == Variant::ARRAY) ? Array(pj) : Array();
-    } else {
-        Array parr;
-        if (const CountryData *mc = get_country_ptr(main_cid)) {
-            Dictionary pd;
-            pd["nick"] = meta_dict.get("player_nick", String::utf8("Игрок"));
-            pd["token"] = meta_dict.get("player_token", String());
-            pd["country_id"] = mc->id;
-            pd["country_name"] = String::utf8(mc->name.c_str());
-            pd["role"] = String("leader");
-            parr.append(pd);
-        }
-        meta["players"] = parr;
-    }
+    meta["players"] = players_arr;
 
     // Precompute unit & region counts for instant MP lobby country roster from save!
     std::unordered_map<int32_t, int32_t> reg_cnts;
@@ -21107,6 +21628,7 @@ bool PixelWarSim::save_world_to_file_ex(const String &path, const Dictionary &me
         cd["flag_c2"] = String::utf8(hex_rgb_str(cp->flag_c2).c_str());
         cd["flag_c3"] = String::utf8(hex_rgb_str(cp->flag_c3).c_str());
         cd["flag_emblem"] = String::utf8(cp->flag_emblem.c_str());
+        cd["has_custom_flag"] = cp->has_custom_flag;
         cd["regions_count"] = reg_cnts[cp->id];
         cd["units_count"] = unit_cnts[cp->id];
         cd["population"] = cp->total_population;
@@ -21120,14 +21642,22 @@ bool PixelWarSim::save_world_to_file_ex(const String &path, const Dictionary &me
 
     const String meta_path = path + String(".meta");
     const String meta_tmp = meta_path + String(".tmp");
+    bool meta_written = false;
     {
         Ref<FileAccess> mf = FileAccess::open(meta_tmp, FileAccess::WRITE);
         if (mf.is_valid()) {
             mf->store_string(JSON::stringify(meta));
             mf->flush();
+            meta_written = (mf->get_error() == OK);
         }
     }
-    DirAccess::rename_absolute(meta_tmp, meta_path);
+    if (meta_written) {
+        if (!atomic_rename_file(meta_tmp, meta_path)) {
+            DirAccess::remove_absolute(meta_tmp);
+        }
+    } else {
+        DirAccess::remove_absolute(meta_tmp);
+    }
     return true;
 }
 
@@ -21148,6 +21678,9 @@ Dictionary PixelWarSim::inspect_save_file(const String &path, bool verify_crc) c
     out["saved_at_unix"] = static_cast<int64_t>(0);
     out["saved_at_str"] = String();
     out["file_size_bytes"] = static_cast<int64_t>(0);
+    out["sim_tick"] = static_cast<int64_t>(0);
+    out["difficulty"] = 1;
+    out["state_hash"] = String("0");
     out["main_country_id"] = 0;
     out["main_country_name"] = String::utf8("Неизвестно");
     out["main_country_iso"] = String();
@@ -21177,8 +21710,19 @@ Dictionary PixelWarSim::inspect_save_file(const String &path, bool verify_crc) c
         out["error_ru"] = String::utf8("Файл сохранения пуст или повреждён (размер < 16 байт).");
         return out;
     }
+    PackedByteArray file_bytes = sf->get_buffer(fsz);
+    sf.unref();
 
-    // 1. Fast path: read lightweight *.pwsave.meta sidecar (ZERO full-world decompression!)
+    // Always verify container framing & embedded CRC32 (< 0.5 ms) so bit-corrupted saves are NEVER shown as ready!
+    std::string container_err;
+    bool is_pwcf = false;
+    bool container_ok = pwcf_verify_header_fast(file_bytes, container_err, &is_pwcf);
+    PackedByteArray unpacked_raw;
+    if (container_ok && verify_crc) {
+        container_ok = pwcf_unpack_world(file_bytes, unpacked_raw, container_err, &is_pwcf);
+    }
+
+    // 1. Fast path: read lightweight *.pwsave.meta sidecar (instant listing & MP lobby country preview)
     const String meta_path = path + String(".meta");
     if (FileAccess::file_exists(meta_path)) {
         Ref<FileAccess> mf = FileAccess::open(meta_path, FileAccess::READ);
@@ -21188,18 +21732,34 @@ Dictionary PixelWarSim::inspect_save_file(const String &path, bool verify_crc) c
                 Dictionary md = parsed;
                 const int64_t exp_sz = int64_t(md.get("payload_size", 0));
                 const uint32_t exp_crc = static_cast<uint32_t>(int64_t(md.get("payload_crc32", 0)));
+                const String exp_sha = String(md.get("payload_sha256", String()));
                 const uint32_t ver = static_cast<uint32_t>(int32_t(md.get("pwsv_version", PWSV_VERSION)));
 
-                bool integrity_ok = (exp_sz <= 0 || static_cast<uint64_t>(exp_sz) == fsz);
-                if (integrity_ok && verify_crc && exp_crc != 0u) {
-                    PackedByteArray buf = sf->get_buffer(fsz);
-                    uint32_t got_crc = pw_save_crc32(buf.ptr(), static_cast<size_t>(buf.size()));
+                bool integrity_ok = container_ok;
+                if (!integrity_ok) {
+                    out["error_ru"] = String::utf8(container_err.c_str());
+                } else if (exp_sz > 0 && static_cast<uint64_t>(exp_sz) != fsz) {
+                    integrity_ok = false;
+                    out["error_ru"] = String::utf8("Размер файла не совпадает с метаданными (неполная запись или повреждение).");
+                } else if (verify_crc && exp_crc != 0u) {
+                    const uint32_t got_crc = pw_save_crc32(file_bytes.ptr(), static_cast<size_t>(file_bytes.size()));
+                    if (got_crc != exp_crc) {
+                        integrity_ok = false;
+                        out["error_ru"] = String::utf8("Контрольная сумма CRC32 файла сохранения не совпадает (файл повреждён).");
+                    } else if (!exp_sha.is_empty()) {
+                        const std::string got_sha = pw_sha256_hex(pw_save_sha256(file_bytes.ptr(), static_cast<size_t>(file_bytes.size())));
+                        if (String::utf8(got_sha.c_str()) != exp_sha) {
+                            integrity_ok = false;
+                            out["error_ru"] = String::utf8("Контрольная сумма SHA-256 файла сохранения не совпадает (файл повреждён).");
+                        }
+                    }
+                } else if (!is_pwcf && exp_crc != 0u) {
+                    // For legacy files without PWCF container, verify fast table-CRC32 even on listing!
+                    const uint32_t got_crc = pw_save_crc32(file_bytes.ptr(), static_cast<size_t>(file_bytes.size()));
                     if (got_crc != exp_crc) {
                         integrity_ok = false;
                         out["error_ru"] = String::utf8("Контрольная сумма CRC32 файла сохранения не совпадает (файл повреждён).");
                     }
-                } else if (!integrity_ok) {
-                    out["error_ru"] = String::utf8("Размер файла не совпадает с заголовком (неполная запись).");
                 }
 
                 // Populate card metadata cleanly even if corrupt (so UI shows why without crashing!)
@@ -21208,6 +21768,9 @@ Dictionary PixelWarSim::inspect_save_file(const String &path, bool verify_crc) c
                 out["game_date"] = md.get("game_date", String("--.--.----"));
                 out["saved_at_unix"] = md.get("saved_at_unix", static_cast<int64_t>(0));
                 out["saved_at_str"] = md.get("saved_at_str", String());
+                out["sim_tick"] = md.get("sim_tick", static_cast<int64_t>(0));
+                out["difficulty"] = md.get("difficulty", 1);
+                out["state_hash"] = md.get("state_hash", String("0"));
                 out["main_country_id"] = md.get("main_country_id", 0);
                 out["main_country_name"] = md.get("main_country_name", String::utf8("Неизвестно"));
                 out["main_country_iso"] = md.get("main_country_iso", String());
@@ -21221,7 +21784,11 @@ Dictionary PixelWarSim::inspect_save_file(const String &path, bool verify_crc) c
                 out["pwsv_version"] = static_cast<int32_t>(ver);
                 out["countries_brief"] = md.get("countries_brief", Array());
 
-                if (integrity_ok && ver >= 3u && ver <= PWSV_VERSION) {
+                if (ver < 3u || ver > PWSV_VERSION) {
+                    integrity_ok = false;
+                    out["error_ru"] = String::utf8(("Несовместимая версия формата .pwsave v" + std::to_string(ver) + ".").c_str());
+                }
+                if (integrity_ok) {
                     out["valid"] = true;
                     out["status"] = (ver < PWSV_VERSION) ? String("legacy") : String("ready");
                     out["status_ru"] = (ver < PWSV_VERSION)
@@ -21233,14 +21800,18 @@ Dictionary PixelWarSim::inspect_save_file(const String &path, bool verify_crc) c
         }
     }
 
-    // 2. Legacy / sidecar-less .pwsave probe: validate framing & PWSV magic/header safely without crashing!
-    PackedByteArray bytes = sf->get_buffer(fsz);
-    PackedByteArray raw = zstd_decompress_framed(bytes);
-    if (raw.size() < 44) {
-        out["error_ru"] = String::utf8("Повреждённый архив сохранения (ошибка распаковки).");
+    // 2. Sidecar-less / legacy .pwsave probe: unpack & validate framing + PWSV header cleanly!
+    if (!container_ok) {
+        out["error_ru"] = String::utf8(container_err.c_str());
         return out;
     }
-    BinReader r{raw.ptr(), static_cast<size_t>(raw.size()), 0, true};
+    if (unpacked_raw.is_empty()) {
+        if (!pwcf_unpack_world(file_bytes, unpacked_raw, container_err, &is_pwcf)) {
+            out["error_ru"] = String::utf8(container_err.c_str());
+            return out;
+        }
+    }
+    BinReader r{unpacked_raw.ptr(), static_cast<size_t>(unpacked_raw.size()), 0, true};
     uint32_t magic = r.read_pod<uint32_t>();
     uint32_t ver = r.read_pod<uint32_t>();
     if (!r.ok || magic != PWSV_MAGIC || ver < 3u || ver > PWSV_VERSION) {
@@ -21258,12 +21829,14 @@ Dictionary PixelWarSim::inspect_save_file(const String &path, bool verify_crc) c
         out["error_ru"] = String::utf8("Некорректные размеры карты в заголовке сохранения.");
         return out;
     }
+    const int64_t mod_ts = static_cast<int64_t>(FileAccess::get_modified_time(path));
     out["valid"] = true;
     out["pwsv_version"] = static_cast<int32_t>(ver);
     out["difficulty"] = diff;
     out["sim_tick"] = static_cast<int64_t>(tick);
     out["game_date"] = String::utf8(format_date_ru(gd, gm, gy).c_str());
-    out["saved_at_unix"] = static_cast<int64_t>(FileAccess::get_modified_time(path));
+    out["saved_at_unix"] = mod_ts;
+    out["saved_at_str"] = String::utf8(format_unix_ru(mod_ts).c_str());
     out["status"] = (ver < PWSV_VERSION) ? String("legacy") : String("ready");
     out["status_ru"] = (ver < PWSV_VERSION)
         ? String::utf8(("Устарело (миграция v" + std::to_string(ver) + ")").c_str())
@@ -21272,10 +21845,23 @@ Dictionary PixelWarSim::inspect_save_file(const String &path, bool verify_crc) c
 }
 
 bool PixelWarSim::load_world_from_file(const String &path) {
-    if (!FileAccess::file_exists(path)) return false;
+    last_save_io_error.clear();
+    if (path.is_empty() || !FileAccess::file_exists(path)) {
+        last_save_io_error = "Файл сохранения не найден.";
+        return false;
+    }
     Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
-    if (!f.is_valid()) return false;
-    PackedByteArray bytes = f->get_buffer(f->get_length());
+    if (!f.is_valid()) {
+        last_save_io_error = "Нет доступа к файлу сохранения для чтения.";
+        return false;
+    }
+    const uint64_t flen = f->get_length();
+    if (flen < 16) {
+        last_save_io_error = "Файл сохранения пуст или повреждён (размер < 16 байт).";
+        return false;
+    }
+    PackedByteArray bytes = f->get_buffer(flen);
+    f.unref();
     return deserialize_world_bytes(bytes);
 }
 

@@ -143,6 +143,11 @@ func _ready() -> void:
 	custom_editor.launch_custom_game.connect(_on_launch_custom_game)
 	custom_editor.back_to_menu.connect(_on_return_to_menu)
 	hud.return_to_menu_requested.connect(_on_return_to_menu)
+	if hud.has_signal("open_saves_browser_requested"):
+		hud.open_saves_browser_requested.connect(func():
+			if menu_lobby != null and menu_lobby.has_method("open_saves_overlay_from_game"):
+				menu_lobby.call("open_saves_overlay_from_game")
+		)
 	if passport_dlg != null and passport_dlg.has_signal("pick_capital_on_map_requested"):
 		passport_dlg.pick_capital_on_map_requested.connect(func(cid: int):
 			if map_ctrl != null and map_ctrl.has_method("start_capital_pick_mode"):
@@ -287,28 +292,44 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 		return
 
 	# SINGLEPLAYER OR MULTIPLAYER HOST:
+	# - Guard: if host lobby is in save-load mode, NEVER regenerate a new world from seed!
+	var effective_save_path := save_path
+	if effective_save_path == "" and GameBridge.is_host and GameBridge.mp_from_save and GameBridge.loaded_save_path != "":
+		effective_save_path = GameBridge.loaded_save_path
+
 	# - If loading an explicit .pwsave: validate first, load WITHOUT overwriting world_seed or regenerating world!
 	# - If starting a new world: apply fresh unique world_seed & dynamic_world_mode BEFORE load_baked_world!
 	var loaded := false
-	if save_path != "":
+	if effective_save_path != "":
+		var insp: Dictionary = {}
 		if GameBridge.sim.has_method("inspect_save_file"):
-			var insp: Dictionary = GameBridge.sim.call("inspect_save_file", save_path, true)
+			insp = GameBridge.sim.call("inspect_save_file", effective_save_path, true)
 			if not bool(insp.get("valid", false)):
 				var err_detail := str(insp.get("error_ru", "Файл повреждён или несовместим."))
-				var err_msg := "Не удалось загрузить сохранение «%s»: %s" % [save_path.get_file(), err_detail]
-				if menu_lobby != null and menu_lobby.has_method("show_mp_error"):
+				var err_msg := "Не удалось загрузить сохранение «%s»: %s" % [effective_save_path.get_file(), err_detail]
+				if menu_lobby != null and menu_lobby.has_method("show_save_error"):
+					menu_lobby.call("show_save_error", err_msg)
+				elif menu_lobby != null and menu_lobby.has_method("show_mp_error"):
 					menu_lobby.call("show_mp_error", err_msg)
 				GameBridge.notification_received.emit("info_toast", err_msg)
 				return
-		loaded = bool(GameBridge.sim.call("load_world_from_file", save_path))
+		loaded = bool(GameBridge.sim.call("load_world_from_file", effective_save_path))
 		if not loaded:
-			var err_msg := "Не удалось загрузить файл сохранения «%s». Файл повреждён или недоступен." % save_path.get_file()
-			if menu_lobby != null and menu_lobby.has_method("show_mp_error"):
+			var sim_err := str(GameBridge.sim.call("get_last_save_error")) if GameBridge.sim.has_method("get_last_save_error") else ""
+			var err_msg := "Не удалось загрузить файл сохранения «%s»%s" % [effective_save_path.get_file(), (": " + sim_err) if sim_err != "" else ". Файл повреждён или недоступен."]
+			if menu_lobby != null and menu_lobby.has_method("show_save_error"):
+				menu_lobby.call("show_save_error", err_msg)
+			elif menu_lobby != null and menu_lobby.has_method("show_mp_error"):
 				menu_lobby.call("show_mp_error", err_msg)
 			GameBridge.notification_received.emit("info_toast", err_msg)
 			return
 		GameBridge.mp_from_save = true
-		GameBridge.mp_save_name = save_path.get_file().get_basename()
+		GameBridge.loaded_save_path = effective_save_path
+		GameBridge.mp_save_name = str(insp.get("slot_name", effective_save_path.get_file().get_basename()))
+		GameBridge._last_autosave_ym = -1
+		var ws_loaded: Dictionary = GameBridge.sim.call("get_world_summary")
+		if ws_loaded.has("difficulty"):
+			GameBridge.difficulty = clampi(int(ws_loaded.get("difficulty", GameBridge.difficulty)), 0, 4)
 		if GameBridge.sim.has_method("get_random_seed"):
 			GameBridge.mp_random_seed = int(GameBridge.sim.call("get_random_seed"))
 		if GameBridge.sim.has_method("is_custom_map"):
@@ -318,10 +339,24 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 			GameBridge.dynamic_world_mode = bool(GameBridge.sim.call("is_dynamic_world_mode"))
 		if GameBridge.sim.has_method("get_sandbox_settings"):
 			GameBridge.sandbox_config = GameBridge.sim.call("get_sandbox_settings")
+		# Verify selected country is alive in loaded save (fallback cleanly to main_country_id or first alive country)
+		var alive_ids: Dictionary = {}
+		for cb in GameBridge.sim.call("get_all_countries_summary"):
+			if cb is Dictionary:
+				alive_ids[int(cb.get("id", 0))] = true
+		if not alive_ids.is_empty() and not alive_ids.has(country_id):
+			var main_cid := int(insp.get("main_country_id", 0))
+			if main_cid > 0 and alive_ids.has(main_cid):
+				country_id = main_cid
+			else:
+				country_id = int(alive_ids.keys()[0])
+			GameBridge.player_country_id = country_id
 	else:
 		GameBridge.mp_from_save = false
+		GameBridge.loaded_save_path = ""
 		GameBridge.mp_save_name = ""
 		GameBridge.mp_is_custom_map = false
+		GameBridge._last_autosave_ym = -1
 		if GameBridge.sim.has_method("set_dynamic_world_mode"):
 			GameBridge.sim.call("set_dynamic_world_mode", GameBridge.dynamic_world_mode)
 		if GameBridge.sim.has_method("set_random_seed"):
@@ -356,6 +391,8 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 	city_overlay.visible = true
 	var t_path := "" if GameBridge.mp_is_custom_map else "res://data/world_map/terrain.png"
 	map_ctrl.bind_world_from_sim(t_path, not GameBridge.mp_is_custom_map)
+	if effective_save_path != "":
+		map_ctrl.focus_on_country(country_id, true)
 	_mp_bound_world = true
 	_mp_bound_custom_map = GameBridge.mp_is_custom_map
 
@@ -364,7 +401,7 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 		if GameBridge.radmin != null:
 			var cinfo: Dictionary = GameBridge.sim.call("get_country_info", country_id)
 			GameBridge.radmin.call("start_beacon_host", menu_lobby.get_lobby_name(), port,
-				"Современный мир", 1, 8, save_path != "", str(cinfo.get("name", "")))
+				"Современный мир", 1, 8, effective_save_path != "", str(cinfo.get("name", "")))
 		GameBridge.host_begin_match_sync(GameBridge.mp_random_seed, 1)
 	elif mp_mode == "host_lobby" and GameBridge.net != null:
 		# ENet server & Radmin beacon are ALREADY running from the shared pre-match lobby!
@@ -382,7 +419,10 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 	custom_editor.visible = false
 	country_action_dlg.visible = false
 	hud.visible = true
-	hud.refresh_hud()
+	if hud.has_method("on_session_reloaded"):
+		hud.call("on_session_reloaded")
+	else:
+		hud.refresh_hud()
 
 
 func _close_all_session_dialogs() -> void:
@@ -455,7 +495,10 @@ func _enter_synced_mp_world() -> void:
 		if GameBridge.mp_sync_reason == "Загрузка сохранения":
 			map_ctrl.focus_on_country(GameBridge.player_country_id, true)
 	hud.visible = true
-	hud.refresh_hud()
+	if hud.has_method("on_session_reloaded"):
+		hud.call("on_session_reloaded")
+	else:
+		hud.refresh_hud()
 
 
 func _on_mp_sync_progress(progress_pct: float, label_ru: String) -> void:
@@ -502,7 +545,10 @@ func _on_session_reloaded_from_save(_save_name: String) -> void:
 		map_ctrl.bind_world_from_sim(t_path, not GameBridge.mp_is_custom_map)
 		map_ctrl.focus_on_country(GameBridge.player_country_id, true)
 	if hud != null:
-		hud.refresh_hud()
+		if hud.has_method("on_session_reloaded"):
+			hud.call("on_session_reloaded")
+		else:
+			hud.refresh_hud()
 
 
 func _on_start_custom_editor(difficulty: int) -> void:
@@ -548,4 +594,6 @@ func _on_return_to_menu() -> void:
 	_close_all_session_dialogs()
 	city_overlay.visible = false
 	map_ctrl.visible = false
+	if menu_lobby != null and menu_lobby.has_method("reset_to_start_screen"):
+		menu_lobby.call("reset_to_start_screen")
 	menu_lobby.visible = true
