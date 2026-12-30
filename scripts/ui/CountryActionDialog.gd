@@ -1060,14 +1060,14 @@ func refresh_content() -> void:
 	var iso := str(tc.get("iso", ""))
 	var has_cflag := bool(tc.get("has_custom_flag", false))
 	_flag_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_flag_rect.texture = FlagGenerator.get_flag_texture(
-		str(tc.get("flag_layout", "h_tri")), str(tc.get("flag_c1", "#FFFFFF")),
-		str(tc.get("flag_c2", "#0039A6")), str(tc.get("flag_c3", "#D52B1E")),
-		str(tc.get("flag_emblem", "none")), 96, 64, iso, has_cflag
-	)
+	_flag_rect.texture = FlagGenerator.get_flag_texture_from_dict(tc, 96, 64, true)
 	var emb_raw := str(tc.get("flag_emblem", "none"))
 	var emb := "eagle" if (not has_cflag and iso == "RUS" and (emb_raw == "" or emb_raw == "none")) else (emb_raw if emb_raw != "" and emb_raw != "none" else "shield")
-	_emblem_rect.texture = FlagGenerator.get_emblem_texture(emb, 44)
+	_emblem_rect.texture = FlagGenerator.get_emblem_texture(
+		emb, 44,
+		str(tc.get("flag_emblem_color", "#FACC15")),
+		bool(tc.get("flag_emblem_outline", true))
+	)
 	_name_lbl.text = "%s (%s)" % [str(tc.get("name", "")), str(tc.get("capital", ""))]
 	var mp_pl_lbl := GameBridge.get_country_players_label(_target_cid) if GameBridge.is_multiplayer else ""
 	if mp_pl_lbl != "":

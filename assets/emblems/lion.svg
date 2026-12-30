@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <g fill="#FFFFFF" stroke="#000000" stroke-width="0" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Bold Heraldic Lion Head & Mane -->
+    <polygon points="22,12 26,6 32,10 38,6 42,12"/>
+    <path d="M 32,13 L 43,16 L 51,24 L 49,33 L 53,40 L 45,46 L 41,54 L 32,57 L 23,54 L 19,46 L 11,40 L 15,33 L 13,24 L 21,16 Z"/>
+    <path fill="#000000" fill-opacity="0.28" d="M 23,24 L 29,26 L 25,30 Z M 41,24 L 35,26 L 39,30 Z M 28,36 L 36,36 L 32,42 Z M 26,45 Q 32,49 38,45 L 35,49 Q 32,51 29,49 Z"/>
+  </g>
+</svg>

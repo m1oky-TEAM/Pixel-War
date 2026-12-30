@@ -52,9 +52,12 @@ var _chunk_reg_texs: Array[ImageTexture] = []
 var _chunk_rects: Array[Rect2i] = []
 
 var terrain_tex: Texture2D
+var relief_tex: Texture2D
 var palette_img: Image
 var palette_tex: ImageTexture
 var _map_shader: Shader
+var _is_standard_world_relief: bool = true
+var _last_u_zoom: float = -1.0
 
 var tool_mode: String = "select"
 var map_view_mode: int = 0
@@ -84,7 +87,16 @@ var _sprite_atlas_tex: ImageTexture = null
 var _sprite_uv_min: PackedVector2Array = PackedVector2Array()
 var _sprite_uv_max: PackedVector2Array = PackedVector2Array()
 var _flag_atlas_tex: ImageTexture = null
+var _map_flag_atlas_tex: ImageTexture = null
+var _flag_bounds_img: Image = null
+var _flag_bounds_tex: ImageTexture = null
+var _flag_uv_img: Image = null
+var _flag_uv_tex: ImageTexture = null
+var _draft_attack_mode: int = 1
 var _last_flag_atlas_ver: int = -1
+var _last_label_layout_ver: int = -1
+var _pending_dirty_chunks: Array[int] = []
+var _pending_dirty_set: Dictionary = {}
 var _capital_pick_cid: int = 0
 var _deal_give_coords: PackedVector2Array = PackedVector2Array()
 var _deal_take_coords: PackedVector2Array = PackedVector2Array()
@@ -182,12 +194,15 @@ func _ready() -> void:
 	add_child(tactical_overlay)
 
 	_map_shader = load("res://shaders/world_map.gdshader") as Shader
+	if ResourceLoader.exists("res://data/world_map/relief_baked.png"):
+		relief_tex = load("res://data/world_map/relief_baked.png") as Texture2D
 	_battle_font = IconLibrary.get_mono_font(true)
 	_load_sprites()
 	AudioSynth.bind_camera(camera, map_scale, float(grid_size.x) * map_scale)
 
 	GameBridge.state_updated.connect(_on_sim_state_updated)
 	GameBridge.nuke_launched.connect(_on_nuke_launched)
+	GameBridge.graphics_settings_changed.connect(_on_graphics_settings_changed)
 
 
 func set_city_overlay(overlay: CityOverlay) -> void:
@@ -347,6 +362,7 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 	map_scale = 1.0 if grid_size.x >= 2048 else 1.5
 	var w := grid_size.x
 	var h := grid_size.y
+	_is_standard_world_relief = (custom_terrain_path != "" and relief_tex != null)
 	AudioSynth.bind_camera(camera, map_scale, float(w) * map_scale)
 
 	var pal_bytes: PackedByteArray = GameBridge.sim.call("get_country_palette_rgba8")
@@ -411,6 +427,12 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 			mat.set_shader_parameter("regions_tex", rtex)
 			mat.set_shader_parameter("terrain_tex", terrain_tex)
 			mat.set_shader_parameter("palette_tex", palette_tex)
+			if relief_tex != null:
+				mat.set_shader_parameter("relief_tex", relief_tex)
+			mat.set_shader_parameter("relief_quality", GameBridge.map_relief_quality if _is_standard_world_relief else 0)
+			mat.set_shader_parameter("sea_quality", GameBridge.sea_animation_quality)
+			mat.set_shader_parameter("global_flag_fill", 1 if GameBridge.map_flag_fill_global else 0)
+			mat.set_shader_parameter("camera_zoom", camera.zoom.x)
 			mat.set_shader_parameter("chunk_size_px", Vector2(float(rect.size.x), float(rect.size.y)))
 			mat.set_shader_parameter("chunk_origin_px", Vector2(float(rect.position.x), float(rect.position.y)))
 			mat.set_shader_parameter("full_map_size", Vector2(float(w), float(h)))
@@ -444,16 +466,26 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 	_last_u_hov = -1
 	_last_u_sel_c = -1
 	_last_u_sel_r = -1
+	_last_u_zoom = camera.zoom.x
 
+	if s.has_method("render_set_sea_quality"):
+		s.call("render_set_sea_quality", GameBridge.sea_animation_quality)
 	var countries_once: Array = s.get_all_countries_summary()
 	_rebuild_flag_atlas_and_colors(countries_once)
 	if s.has_method("get_flag_atlas_version"):
 		_last_flag_atlas_ver = int(s.call("get_flag_atlas_version"))
+	if s.has_method("get_label_layout_version"):
+		_last_label_layout_ver = int(s.call("get_label_layout_version"))
+	_pending_dirty_chunks.clear()
+	_pending_dirty_set.clear()
 
 	if city_overlay != null:
 		city_overlay.camera_ref = camera
 		city_overlay.visible = true
-		city_overlay.load_country_labels(countries_once, map_scale)
+		if s.has_method("get_country_labels_compact"):
+			city_overlay.load_country_labels(s.call("get_country_labels_compact"), map_scale)
+		else:
+			city_overlay.load_country_labels(countries_once, map_scale)
 		if load_world_cities:
 			city_overlay.load_cities_compact("res://data/world_map/cities.json", w, h, map_scale)
 		else:
@@ -514,12 +546,21 @@ func refresh_world_after_snapshot(custom_terrain_path: String = "", load_world_c
 		palette_img.set_data(256, 2, false, Image.FORMAT_RGBA8, pal_bytes)
 		palette_tex.update(palette_img)
 
+	if s.has_method("render_set_sea_quality"):
+		s.call("render_set_sea_quality", GameBridge.sea_animation_quality)
 	var countries_once: Array = s.get_all_countries_summary()
 	_rebuild_flag_atlas_and_colors(countries_once)
 	if s.has_method("get_flag_atlas_version"):
 		_last_flag_atlas_ver = int(s.call("get_flag_atlas_version"))
+	if s.has_method("get_label_layout_version"):
+		_last_label_layout_ver = int(s.call("get_label_layout_version"))
+	_pending_dirty_chunks.clear()
+	_pending_dirty_set.clear()
 	if city_overlay != null:
-		city_overlay.load_country_labels(countries_once, map_scale)
+		if s.has_method("get_country_labels_compact"):
+			city_overlay.load_country_labels(s.call("get_country_labels_compact"), map_scale)
+		else:
+			city_overlay.load_country_labels(countries_once, map_scale)
 		city_overlay.queue_redraw()
 
 	_unit_vis.clear()
@@ -544,19 +585,18 @@ func _rebuild_flag_atlas_and_colors(countries_list: Array) -> void:
 	_country_colors.clear()
 	_country_flags.clear()
 	var flag_entries: Array = []
+	var map_flag_entries: Array = []
 	for cm in countries_list:
 		if not (cm is Dictionary):
 			continue
 		var cid_i := int(cm.get("id", 0))
 		_country_colors[cid_i] = Color.from_string(str(cm.get("color", "#4A90E2")), Color(0.3, 0.55, 0.85))
-		var fim: Image = FlagGenerator.get_flag_image(
-			str(cm.get("flag_layout", "h_tri")), str(cm.get("flag_c1", "#FFFFFF")),
-			str(cm.get("flag_c2", "#0039A6")), str(cm.get("flag_c3", "#D52B1E")),
-			str(cm.get("flag_emblem", "none")), 18, 12, str(cm.get("iso", "")),
-			bool(cm.get("has_custom_flag", false))
-		)
+		var fim: Image = FlagGenerator.get_flag_image_from_dict(cm, 18, 12, true)
 		if fim != null:
 			flag_entries.append([cid_i, fim])
+		var mfim: Image = FlagGenerator.get_flag_image_from_dict(cm, 64, 42, false)
+		if mfim != null:
+			map_flag_entries.append([cid_i, mfim, bool(cm.get("map_flag_overlay", false))])
 
 	var fcols: int = 16
 	var frows: int = maxi(1, int(ceil(float(maxi(1, flag_entries.size())) / float(fcols))))
@@ -592,6 +632,64 @@ func _rebuild_flag_atlas_and_colors(countries_list: Array) -> void:
 		flag_uv_max[fi] = Vector2(float(fpx + fw_i) * inv_fw, float(fpy + fh_i) * inv_fh)
 	_flag_atlas_tex = ImageTexture.create_from_image(fatlas_img)
 
+	# High-resolution GPU map-background flag atlas (64x42 tiles + 2px edge-clamped gutter -> zero linear bleed!)
+	var mcols: int = 16
+	var mrows: int = maxi(1, int(ceil(float(maxi(1, map_flag_entries.size())) / float(mcols))))
+	var mcell_w: int = 68
+	var mcell_h: int = 46
+	var matlas_w: int = mcols * mcell_w
+	var matlas_h: int = mrows * mcell_h
+	var matlas_img := Image.create(matlas_w, matlas_h, false, Image.FORMAT_RGBA8)
+	matlas_img.fill(Color(0.0, 0.0, 0.0, 0.0))
+	var uv_floats := PackedFloat32Array()
+	uv_floats.resize(256 * 2 * 4)
+	uv_floats.fill(0.0)
+	var inv_mw: float = 1.0 / float(matlas_w)
+	var inv_mh: float = 1.0 / float(matlas_h)
+	for mi in range(map_flag_entries.size()):
+		var cid_m: int = int(map_flag_entries[mi][0])
+		var mfim: Image = map_flag_entries[mi][1]
+		var overlay_on: bool = bool(map_flag_entries[mi][2])
+		if mfim.get_format() != Image.FORMAT_RGBA8:
+			mfim = mfim.duplicate()
+			mfim.convert(Image.FORMAT_RGBA8)
+		var mcx: int = mi % mcols
+		var mcy: int = mi / mcols
+		var mpx: int = mcx * mcell_w + 2
+		var mpy: int = mcy * mcell_h + 2
+		var mw_i: int = mini(64, mfim.get_width())
+		var mh_i: int = mini(42, mfim.get_height())
+		matlas_img.blit_rect(mfim, Rect2i(0, 0, mw_i, mh_i), Vector2i(mpx, mpy))
+		# 2px edge-clamp border for crisp filter_linear sampling
+		matlas_img.blit_rect(mfim, Rect2i(0, 0, mw_i, 1), Vector2i(mpx, mpy - 1))
+		matlas_img.blit_rect(mfim, Rect2i(0, 0, mw_i, 1), Vector2i(mpx, mpy - 2))
+		matlas_img.blit_rect(mfim, Rect2i(0, mh_i - 1, mw_i, 1), Vector2i(mpx, mpy + mh_i))
+		matlas_img.blit_rect(mfim, Rect2i(0, mh_i - 1, mw_i, 1), Vector2i(mpx, mpy + mh_i + 1))
+		matlas_img.blit_rect(matlas_img, Rect2i(mpx, mpy - 2, 1, mh_i + 4), Vector2i(mpx - 1, mpy - 2))
+		matlas_img.blit_rect(matlas_img, Rect2i(mpx, mpy - 2, 1, mh_i + 4), Vector2i(mpx - 2, mpy - 2))
+		matlas_img.blit_rect(matlas_img, Rect2i(mpx + mw_i - 1, mpy - 2, 1, mh_i + 4), Vector2i(mpx + mw_i, mpy - 2))
+		matlas_img.blit_rect(matlas_img, Rect2i(mpx + mw_i - 1, mpy - 2, 1, mh_i + 4), Vector2i(mpx + mw_i + 1, mpy - 2))
+		if cid_m > 0 and cid_m < 512:
+			var b_idx := cid_m * 4
+			uv_floats[b_idx + 0] = float(mpx) * inv_mw
+			uv_floats[b_idx + 1] = float(mpy) * inv_mh
+			uv_floats[b_idx + 2] = float(mw_i) * inv_mw
+			uv_floats[b_idx + 3] = (float(mh_i) * inv_mh) * (1.0 if overlay_on else -1.0)
+	_map_flag_atlas_tex = ImageTexture.create_from_image(matlas_img)
+	var uv_bytes := uv_floats.to_byte_array()
+	if _flag_uv_img == null:
+		_flag_uv_img = Image.create_from_data(256, 2, false, Image.FORMAT_RGBAF, uv_bytes)
+		_flag_uv_tex = ImageTexture.create_from_image(_flag_uv_img)
+	else:
+		_flag_uv_img.set_data(256, 2, false, Image.FORMAT_RGBAF, uv_bytes)
+		_flag_uv_tex.update(_flag_uv_img)
+	_refresh_flag_bounds_texture()
+	for mat: ShaderMaterial in _chunk_mats:
+		mat.set_shader_parameter("map_flag_atlas_tex", _map_flag_atlas_tex)
+		mat.set_shader_parameter("flag_uv_tex", _flag_uv_tex)
+		if _flag_bounds_tex != null:
+			mat.set_shader_parameter("flag_bounds_tex", _flag_bounds_tex)
+
 	if _battle_font == null:
 		_battle_font = IconLibrary.get_mono_font(true)
 	s.render_reset_visuals()
@@ -601,6 +699,24 @@ func _rebuild_flag_atlas_and_colors(countries_list: Array) -> void:
 			_flag_atlas_tex.get_rid(), flag_cids, flag_uv_min, flag_uv_max,
 			_battle_font
 		)
+
+
+func _refresh_flag_bounds_texture() -> void:
+	var s := GameBridge.sim
+	if s == null or not s.is_initialized() or not s.has_method("get_country_flag_bounds_rgba32f"):
+		return
+	var b_floats: PackedFloat32Array = s.call("get_country_flag_bounds_rgba32f")
+	var b_bytes: PackedByteArray = b_floats.to_byte_array()
+	if b_bytes.size() < 256 * 2 * 16:
+		return
+	if _flag_bounds_img == null:
+		_flag_bounds_img = Image.create_from_data(256, 2, false, Image.FORMAT_RGBAF, b_bytes)
+		_flag_bounds_tex = ImageTexture.create_from_image(_flag_bounds_img)
+		for mat: ShaderMaterial in _chunk_mats:
+			mat.set_shader_parameter("flag_bounds_tex", _flag_bounds_tex)
+	else:
+		_flag_bounds_img.set_data(256, 2, false, Image.FORMAT_RGBAF, b_bytes)
+		_flag_bounds_tex.update(_flag_bounds_img)
 
 
 func start_capital_pick_mode(cid: int) -> void:
@@ -659,7 +775,13 @@ func set_tool_mode(mode: String) -> void:
 	tactical_overlay.queue_redraw()
 
 
-func confirm_draft_lasso(chosen_unit_ids: Array) -> void:
+func set_draft_attack_mode(mode: int) -> void:
+	_draft_attack_mode = clampi(mode, 0, 3)
+	if tactical_overlay != null:
+		tactical_overlay.queue_redraw()
+
+
+func confirm_draft_lasso(chosen_unit_ids: Array, attack_mode: int = -1) -> void:
 	if not _draft_lasso_active or _draft_lasso_points.size() < 2:
 		return
 	var pts_json: Array = []
@@ -673,11 +795,13 @@ func confirm_draft_lasso(chosen_unit_ids: Array) -> void:
 		cx_l /= float(_draft_lasso_points.size())
 		cy_l /= float(_draft_lasso_points.size())
 		predict_local_move_order(chosen_unit_ids, cx_l, cy_l)
+	var eff_mode := attack_mode if attack_mode >= 0 else _draft_attack_mode
 	GameBridge.submit_command({
 		"action": "lasso_for_units",
 		"points": pts_json,
 		"arrow_mode": _draft_lasso_arrow,
 		"unit_ids": chosen_unit_ids.duplicate(),
+		"attack_mode": eff_mode,
 	})
 	_draft_lasso_active = false
 	_draft_lasso_points.clear()
@@ -829,25 +953,71 @@ func set_map_view_mode(m: int) -> void:
 		mat.set_shader_parameter("map_mode", m)
 
 
+func set_relief_quality(q: int) -> void:
+	var eff := clampi(q, 0, 2) if _is_standard_world_relief else 0
+	for mat: ShaderMaterial in _chunk_mats:
+		mat.set_shader_parameter("relief_quality", eff)
+
+
+func set_sea_quality(q: int) -> void:
+	var eff := clampi(q, 0, 2)
+	for mat: ShaderMaterial in _chunk_mats:
+		mat.set_shader_parameter("sea_quality", eff)
+	if GameBridge.sim != null and GameBridge.sim.has_method("render_set_sea_quality"):
+		GameBridge.sim.call("render_set_sea_quality", eff)
+
+
+func set_global_flag_fill(enabled: bool) -> void:
+	var v := 1 if enabled else 0
+	for mat: ShaderMaterial in _chunk_mats:
+		mat.set_shader_parameter("global_flag_fill", v)
+
+
+func _on_graphics_settings_changed() -> void:
+	set_relief_quality(GameBridge.map_relief_quality)
+	set_sea_quality(GameBridge.sea_animation_quality)
+	set_global_flag_fill(GameBridge.map_flag_fill_global)
+
+
+func _enqueue_dirty_chunks(ids: PackedInt32Array) -> void:
+	for i in range(ids.size()):
+		var cidx := int(ids[i])
+		if cidx < 0 or cidx >= _chunk_own_texs.size():
+			continue
+		if not _pending_dirty_set.has(cidx):
+			_pending_dirty_set[cidx] = true
+			_pending_dirty_chunks.append(cidx)
+
+
+func _flush_dirty_chunks_budgeted(max_chunks: int = 12) -> void:
+	var s := GameBridge.sim
+	if s == null or not s.is_initialized() or _chunk_own_texs.is_empty() or _pending_dirty_chunks.is_empty():
+		return
+	var n := mini(max_chunks, _pending_dirty_chunks.size())
+	for _k in range(n):
+		var cidx: int = _pending_dirty_chunks.pop_front()
+		_pending_dirty_set.erase(cidx)
+		if cidx < 0 or cidx >= _chunk_own_texs.size():
+			continue
+		var cx := cidx % chunk_grid.x
+		var cy := cidx / chunk_grid.x
+		var rect := _chunk_rects[cidx]
+		var own_bytes: PackedByteArray = s.get_ownership_chunk_rgba8(cx, cy)
+		_chunk_own_imgs[cidx].set_data(rect.size.x + 2, rect.size.y + 2, false, Image.FORMAT_RGBA8, own_bytes)
+		_chunk_own_texs[cidx].update(_chunk_own_imgs[cidx])
+
+
 func _on_sim_state_updated() -> void:
 	var s := GameBridge.sim
 	if s == null or not s.is_initialized() or _chunk_own_texs.is_empty():
 		return
 
-	# Partial GPU dirty-chunk update: ONLY modified 240x240 chunks upload via ptrcall!
+	# Partial GPU dirty-chunk update: ONLY modified 240x240 chunks upload via ptrcall (budgeted per frame to prevent spikes!)
 	if _tex_upload_cooldown <= 0.0:
 		var dirty_ids: PackedInt32Array = s.pop_dirty_chunks()
 		if dirty_ids.size() > 0:
-			for i in range(dirty_ids.size()):
-				var cidx := dirty_ids[i]
-				if cidx < 0 or cidx >= _chunk_own_texs.size():
-					continue
-				var cx := cidx % chunk_grid.x
-				var cy := cidx / chunk_grid.x
-				var rect := _chunk_rects[cidx]
-				var own_bytes: PackedByteArray = s.get_ownership_chunk_rgba8(cx, cy)
-				_chunk_own_imgs[cidx].set_data(rect.size.x + 2, rect.size.y + 2, false, Image.FORMAT_RGBA8, own_bytes)
-				_chunk_own_texs[cidx].update(_chunk_own_imgs[cidx])
+			_enqueue_dirty_chunks(dirty_ids)
+			_flush_dirty_chunks_budgeted(12)
 			_tex_upload_cooldown = 0.08 # Up to 12 Hz chunk upload matching 12 Hz C++20 sim!
 
 	var dirty_reg_ids: PackedInt32Array = s.pop_dirty_region_chunks()
@@ -985,17 +1155,11 @@ func _process(delta: float) -> void:
 		if _tex_upload_cooldown <= 0.0 and GameBridge.sim != null and GameBridge.sim.is_initialized() and not _chunk_own_texs.is_empty():
 			var d_ids: PackedInt32Array = GameBridge.sim.pop_dirty_chunks()
 			if d_ids.size() > 0:
-				for i in range(d_ids.size()):
-					var cidx := d_ids[i]
-					if cidx < 0 or cidx >= _chunk_own_texs.size():
-						continue
-					var cx := cidx % chunk_grid.x
-					var cy := cidx / chunk_grid.x
-					var rect := _chunk_rects[cidx]
-					var own_bytes: PackedByteArray = GameBridge.sim.get_ownership_chunk_rgba8(cx, cy)
-					_chunk_own_imgs[cidx].set_data(rect.size.x + 2, rect.size.y + 2, false, Image.FORMAT_RGBA8, own_bytes)
-					_chunk_own_texs[cidx].update(_chunk_own_imgs[cidx])
+				_enqueue_dirty_chunks(d_ids)
 				_tex_upload_cooldown = 0.08
+
+	if not _pending_dirty_chunks.is_empty():
+		_flush_dirty_chunks_budgeted(12)
 
 	# Rebuild GPU flag atlas & country labels automatically whenever any passport/formable changes a flag!
 	if GameBridge.sim != null and GameBridge.sim.is_initialized() and GameBridge.sim.has_method("get_flag_atlas_version"):
@@ -1004,8 +1168,22 @@ func _process(delta: float) -> void:
 			_last_flag_atlas_ver = cur_fv
 			var fresh_c: Array = GameBridge.sim.call("get_all_countries_summary")
 			_rebuild_flag_atlas_and_colors(fresh_c)
+			if GameBridge.sim.has_method("get_label_layout_version"):
+				_last_label_layout_ver = int(GameBridge.sim.call("get_label_layout_version"))
 			if city_overlay != null:
-				city_overlay.load_country_labels(fresh_c, map_scale)
+				if GameBridge.sim.has_method("get_country_labels_compact"):
+					city_overlay.load_country_labels(GameBridge.sim.call("get_country_labels_compact"), map_scale)
+				else:
+					city_overlay.load_country_labels(fresh_c, map_scale)
+
+	# Refresh country label positions/scale & GPU flag bounding boxes immediately whenever territories/capitals change
+	if GameBridge.sim != null and GameBridge.sim.is_initialized() and GameBridge.sim.has_method("get_label_layout_version"):
+		var cur_lv := int(GameBridge.sim.call("get_label_layout_version"))
+		if cur_lv != _last_label_layout_ver and _last_label_layout_ver >= 0:
+			_last_label_layout_ver = cur_lv
+			_refresh_flag_bounds_texture()
+			if city_overlay != null and GameBridge.sim.has_method("get_country_labels_compact"):
+				city_overlay.load_country_labels(GameBridge.sim.call("get_country_labels_compact"), map_scale)
 
 	# Step fading local move-confirmation ripples
 	if not _local_move_ripples.is_empty():
@@ -1053,6 +1231,10 @@ func _process(delta: float) -> void:
 	if absf(new_z - _target_zoom) < 0.0008:
 		new_z = _target_zoom
 	camera.zoom = Vector2(new_z, new_z)
+	if absf(new_z - _last_u_zoom) > 0.025:
+		_last_u_zoom = new_z
+		for mat: ShaderMaterial in _chunk_mats:
+			mat.set_shader_parameter("camera_zoom", new_z)
 
 	var vp_half := get_viewport_rect().size * 0.5
 	if _has_zoom_anchor:
@@ -1721,19 +1903,36 @@ func _draw_tactical_overlay() -> void:
 			var poly_bbox := Rect2(pmin, (pmax - pmin).max(Vector2(1.0, 1.0)))
 			if not local_cam_rect.intersects(poly_bbox):
 				continue
-			var col := Color(0.96, 0.28, 0.24, 0.90)
+			var amode: int = clampi(int(order.get("attack_mode", 1)), 0, 3)
+			var col := _attack_mode_plan_color(amode, 0.92)
+			var line_w := _attack_mode_line_width(amode)
 			var is_arrow := bool(order.get("arrow_mode", false))
 			if not is_arrow and scaled.size() >= 3:
-				tactical_overlay.draw_colored_polygon(scaled, Color(col.r, col.g, col.b, 0.16))
+				tactical_overlay.draw_colored_polygon(scaled, Color(col.r, col.g, col.b, 0.14 if amode == 0 else (0.20 if amode >= 2 else 0.16)))
 				scaled.append(scaled[0])
-			tactical_overlay.draw_polyline(scaled, col, 2.2 * inv_z, false)
+			tactical_overlay.draw_polyline(scaled, col, line_w * inv_z, false)
+			if amode == 2:
+				# Assault: bold pulsing outer accent stroke
+				var p_a := 0.25 + 0.25 * sin(_time_sec * 6.5)
+				tactical_overlay.draw_polyline(scaled, Color(col.r, col.g, col.b, p_a), (line_w + 2.4) * inv_z, false)
 			if is_arrow and scaled.size() >= 2:
 				var tip := scaled[scaled.size() - 1]
 				var prev := scaled[scaled.size() - 2]
 				var dir := (tip - prev).normalized()
 				var perp := Vector2(-dir.y, dir.x)
-				var head := PackedVector2Array([tip, tip - dir * 13.0 * inv_z + perp * 6.5 * inv_z, tip - dir * 13.0 * inv_z - perp * 6.5 * inv_z])
+				var h_len := (16.0 if amode == 3 else (14.5 if amode == 2 else (11.5 if amode == 0 else 13.0))) * inv_z
+				var h_wid := (7.5 if amode >= 2 else 6.0) * inv_z
+				var head := PackedVector2Array([tip, tip - dir * h_len + perp * h_wid, tip - dir * h_len - perp * h_wid])
 				tactical_overlay.draw_colored_polygon(head, col)
+				if amode == 2 or amode == 3:
+					# Second spearhead chevron behind the tip for Assault / Blitzkrieg Breakthrough
+					var tip2 := tip - dir * (h_len * 0.72)
+					var chev := PackedVector2Array([
+						tip2 - dir * (h_len * 0.45) + perp * (h_wid * 0.95),
+						tip2,
+						tip2 - dir * (h_len * 0.45) - perp * (h_wid * 0.95),
+					])
+					tactical_overlay.draw_polyline(chev, Color(1.0, 0.96, 0.80, 0.90) if amode == 3 else col, 2.0 * inv_z, false)
 			elif not is_arrow:
 				var ox := float(order.get("origin_x", 0.0)) * map_scale
 				var oy := float(order.get("origin_y", 0.0)) * map_scale
@@ -1746,14 +1945,24 @@ func _draw_tactical_overlay() -> void:
 					var adv_dir := adv_v.normalized()
 					var adv_perp := Vector2(-adv_dir.y, adv_dir.x)
 					var start_v := tgt_v - adv_dir * minf(adv_v.length() * 0.72, 42.0 * map_scale)
-					var arrow_col := Color(1.0, 0.78, 0.26, 0.78)
-					tactical_overlay.draw_line(start_v, tgt_v, arrow_col, 1.8 * inv_z)
+					var arrow_col := _attack_mode_arrow_color(amode)
+					tactical_overlay.draw_line(start_v, tgt_v, arrow_col, (line_w * 0.92) * inv_z)
+					var ah_l := (12.0 if amode == 3 else (10.5 if amode == 2 else 9.0)) * inv_z
+					var ah_w := (5.8 if amode >= 2 else 4.5) * inv_z
 					var ah := PackedVector2Array([
 						tgt_v,
-						tgt_v - adv_dir * 9.0 * inv_z + adv_perp * 4.5 * inv_z,
-						tgt_v - adv_dir * 9.0 * inv_z - adv_perp * 4.5 * inv_z
+						tgt_v - adv_dir * ah_l + adv_perp * ah_w,
+						tgt_v - adv_dir * ah_l - adv_perp * ah_w
 					])
 					tactical_overlay.draw_colored_polygon(ah, arrow_col)
+					if amode == 3:
+						var mid_v := tgt_v - adv_dir * (ah_l * 0.85)
+						var sp2 := PackedVector2Array([
+							mid_v - adv_dir * (ah_l * 0.45) + adv_perp * (ah_w * 0.95),
+							mid_v,
+							mid_v - adv_dir * (ah_l * 0.45) - adv_perp * (ah_w * 0.95),
+						])
+						tactical_overlay.draw_polyline(sp2, arrow_col, 1.8 * inv_z, false)
 
 		# 2. Currently drawn Lasso preview (unwrapped seamlessly across 180° meridian!)
 		if _drawing_lasso and _lasso_points.size() >= 2:
@@ -1785,11 +1994,12 @@ func _draw_tactical_overlay() -> void:
 				px_d = wx_d
 				dprev.append(Vector2(wx_d, float(dp.y) * map_scale))
 			var pulse_d := 0.72 + 0.28 * sin(_time_sec * 5.0)
-			var dcol := Color(0.98, 0.76, 0.22, pulse_d)
+			var dcol := _attack_mode_plan_color(_draft_attack_mode, pulse_d)
+			var dlw := _attack_mode_line_width(_draft_attack_mode) + 0.35
 			if not _draft_lasso_arrow and dprev.size() >= 3:
-				tactical_overlay.draw_colored_polygon(dprev, Color(0.98, 0.62, 0.18, 0.18))
+				tactical_overlay.draw_colored_polygon(dprev, Color(dcol.r, dcol.g, dcol.b, 0.18))
 				dprev.append(dprev[0])
-			tactical_overlay.draw_polyline(dprev, dcol, 2.6 * inv_z, false)
+			tactical_overlay.draw_polyline(dprev, dcol, dlw * inv_z, false)
 			if _draft_lasso_arrow and dprev.size() >= 2:
 				var tip_d := dprev[dprev.size() - 1]
 				var prv_d := dprev[dprev.size() - 2]
@@ -1987,3 +2197,27 @@ func _draw_tactical_overlay() -> void:
 		tactical_overlay.draw_rect(srect, Color(0.24, 0.90, 0.56, 0.16), true)
 		tactical_overlay.draw_rect(srect, Color(0.32, 0.96, 0.62, 0.92), false, 1.6 * inv_z)
 	# (Authoritative Ballistic Missiles & Multi-Phase Nuclear Mushroom Clouds are rendered directly from C++20 in tactical_units_canvas!)
+
+
+func _attack_mode_plan_color(mode: int, alpha: float = 0.92) -> Color:
+	match mode:
+		0: return Color(0.38, 0.74, 0.56, alpha) # Осторожный (позиционный) — тактический шалфей
+		2: return Color(0.96, 0.20, 0.22, alpha) # Натиск (штурм) — яркий алый
+		3: return Color(0.98, 0.70, 0.16, alpha) # Прорыв (блицкриг) — ударный янтарь-золото
+		_: return Color(0.92, 0.36, 0.26, alpha) # Стандартный — базовый красный
+
+
+func _attack_mode_arrow_color(mode: int) -> Color:
+	match mode:
+		0: return Color(0.54, 0.86, 0.68, 0.86)
+		2: return Color(1.0, 0.36, 0.28, 0.92)
+		3: return Color(1.0, 0.82, 0.22, 0.96)
+		_: return Color(1.0, 0.78, 0.26, 0.82)
+
+
+func _attack_mode_line_width(mode: int) -> float:
+	match mode:
+		0: return 1.8
+		2: return 2.9
+		3: return 3.1
+		_: return 2.2

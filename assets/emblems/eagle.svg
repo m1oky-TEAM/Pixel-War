@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <g fill="#FFFFFF" stroke="#000000" stroke-width="0" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Left & Right Spread Feathered Wings -->
+    <path d="M 32,21 L 24,19 L 7,12 L 10,20 L 6,21 L 12,26 L 8,28 L 15,32 L 12,35 L 22,36 L 26,31 Z"/>
+    <path d="M 32,21 L 40,19 L 57,12 L 54,20 L 58,21 L 52,26 L 56,28 L 49,32 L 52,35 L 42,36 L 38,31 Z"/>
+    <!-- Twin Eagle Necks & Beaked Heads -->
+    <path d="M 28,22 L 26,14 L 21,12 L 24,15 L 21,17 L 25,18 L 26,23 Z"/>
+    <path d="M 36,22 L 38,14 L 43,12 L 40,15 L 43,17 L 39,18 L 38,23 Z"/>
+    <!-- Imperial Crown above -->
+    <polygon points="27,10 29,5 32,8 35,5 37,10"/>
+    <!-- Center Escutcheon Body & Splayed Tail/Talons -->
+    <path d="M 25,22 L 39,22 L 38,35 L 32,42 L 26,35 Z"/>
+    <polygon points="32,41 25,53 29,52 32,57 35,52 39,53"/>
+    <path d="M 26,37 L 19,46 L 22,47 L 26,41 Z"/>
+    <path d="M 38,37 L 45,46 L 42,47 L 38,41 Z"/>
+  </g>
+</svg>

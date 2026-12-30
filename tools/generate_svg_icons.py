@@ -64,6 +64,13 @@ ICONS = {
     "war_analyzer": ("#F87171", '<path d="M3 19h18"/><rect x="5" y="11" width="3" height="8"/><rect x="10.5" y="7" width="3" height="12"/><rect x="16" y="4" width="3" height="15"/>'),
     "peace": ("#4ADE80", '<path d="M4 20V5"/><path d="M4 6h12l-2 4 2 4H4"/><path d="M14 16l2 2 4-4"/>'),
     "deal": ("#FBBF24", '<polyline points="17 2 21 6 17 10"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><polyline points="7 22 3 18 7 14"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>'),
+    "atk_cautious": ("#6EE7B7", '<path d="M12 21s7-3.5 7-9V6l-7-3-7 3v6c0 5.5 7 9 7 9z"/><polyline points="9 12 12 9 15 12"/><line x1="12" y1="9" x2="12" y2="15"/>'),
+    "atk_standard": ("#FBBF24", '<circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><circle cx="12" cy="12" r="2"/>'),
+    "atk_assault": ("#F87171", '<polyline points="5 17 12 10 19 17"/><polyline points="5 11 12 4 19 11"/><line x1="12" y1="10" x2="12" y2="21"/>'),
+    "atk_breakthrough": ("#F59E0B", '<polygon points="13 2 4 13 11 13 9 22 20 10 13 10 13 2"/>'),
+    "union": ("#FBBF24", '<path d="M12 21s7-3.5 7-9V5l-7-2.5L5 5v7c0 5.5 7 9 7 9z"/><circle cx="9.5" cy="11" r="2.2"/><circle cx="14.5" cy="11" r="2.2"/>'),
+    "map_flag": ("#FCD34D", '<path d="M5 21V4"/><path d="M5 5h12l-2.5 4.5L17 14H5"/>'),
+    "sea_waves": ("#60A5FA", '<path d="M2 8c2-2 4-2 6 0s4 2 6 0 4-2 6 0"/><path d="M2 14c2-2 4-2 6 0s4 2 6 0 4-2 6 0"/><path d="M2 20c2-2 4-2 6 0s4 2 6 0 4-2 6 0"/>'),
 }
 
 

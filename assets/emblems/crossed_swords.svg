@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <g fill="#FFFFFF" stroke="#000000" stroke-width="0" stroke-linejoin="round" stroke-linecap="round">
+    <polygon points="10,10 19,13 48,42 43,47 14,18"/>
+    <polygon points="54,10 45,13 16,42 21,47 50,18"/>
+    <polygon points="11,43 22,54 25,51 14,40"/>
+    <polygon points="53,43 42,54 39,51 50,40"/>
+    <polygon points="10,51 16,45 19,48 13,54"/>
+    <polygon points="54,51 48,45 45,48 51,54"/>
+  </g>
+</svg>

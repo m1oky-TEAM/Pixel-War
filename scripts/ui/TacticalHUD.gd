@@ -23,7 +23,12 @@ var transfer_aid_dlg: Control
 var tech_tree_dlg: Control
 var settings_dlg: Control
 var quick_help_dlg: Control
+var union_dlg: Control
 var _trade_routes_layer_btn: Button
+var _map_flags_layer_btn: Button
+var _cur_attack_mode: int = 1
+var _atk_mode_btns_army: Array[Button] = []
+var _atk_mode_btns_lasso: Array[Button] = []
 var _aid_requests_box: VBoxContainer
 var _ev_aid_box: VBoxContainer
 var _aid_sig: String = ""
@@ -402,15 +407,16 @@ func bind_controllers(ctrl: WorldMapController, pdlg: CountryPassportDialog, adl
 		map_ctrl.sandbox_map_clicked.connect(_on_sandbox_map_clicked)
 
 
-func bind_extended_dialogs(tdlg: Control, rtdlg: Control, sdlg: Control, hdlg: Control) -> void:
+func bind_extended_dialogs(tdlg: Control, rtdlg: Control, sdlg: Control, hdlg: Control, udlg: Control = null) -> void:
 	transfer_aid_dlg = tdlg
 	tech_tree_dlg = rtdlg
 	settings_dlg = sdlg
 	quick_help_dlg = hdlg
+	union_dlg = udlg
 
 
 func has_fullscreen_modal_open() -> bool:
-	for dlg in [economy_trade_dlg, transfer_aid_dlg, tech_tree_dlg, settings_dlg, quick_help_dlg, war_analyzer_dlg, un_charter_dlg, peace_treaty_dlg, territory_deal_dlg, passport_dlg]:
+	for dlg in [economy_trade_dlg, transfer_aid_dlg, tech_tree_dlg, settings_dlg, quick_help_dlg, war_analyzer_dlg, un_charter_dlg, peace_treaty_dlg, territory_deal_dlg, passport_dlg, union_dlg]:
 		if dlg != null and dlg.visible:
 			return true
 	return false
@@ -912,6 +918,7 @@ func _build_ui() -> void:
 		["tech_tree", "Наука", "ui_research", "steel", "Интерактивное дерево науки (8 веток) и очередь исследований", "tech"],
 		["transfer_aid", "Помощь", "ui_transfer_aid", "ghost", "Передать другу ресурсы, топливо, оружие или деньги", "transfer"],
 		["war_analyzer", "Войны", "ui_war_analyzer", "ghost", "Анализатор войны: баланс сил, потери, капитуляция", "war"],
+		["union", "Союзы", "", "ghost", "Свои союзы: флаг, принятый язык, единая валюта и участники", "union"],
 		["un", "ООН", "ui_un_blocs", "ghost", "Совет Безопасности ООН и уставы военных блоков (НАТО / ОДКБ)", "un"],
 		["passport", "Паспорт", "", "ghost", "Паспорт и символика вашего государства", "passport"],
 	]
@@ -936,6 +943,10 @@ func _build_ui() -> void:
 				_close_drawer_for_modal()
 				if war_analyzer_dlg != null:
 					war_analyzer_dlg.open_dialog()
+			elif mkind == "union":
+				_close_drawer_for_modal()
+				if union_dlg != null and union_dlg.has_method("open_dialog"):
+					union_dlg.call("open_dialog", 0)
 			elif mkind == "un":
 				_close_drawer_for_modal()
 				if un_charter_dlg != null:
@@ -1227,6 +1238,13 @@ func _build_ui() -> void:
 	DesignTokens.apply_mono(_ctx_sel_hint_lbl, 10, true, DesignTokens.ACCENT_AMBER)
 	_ctx_army_row.add_child(_ctx_sel_hint_lbl)
 
+	_ctx_army_row.add_child(VSeparator.new())
+	var atk_mode_lbl := Label.new()
+	atk_mode_lbl.text = "Режим:"
+	DesignTokens.apply_ui(atk_mode_lbl, 10, "semibold", DesignTokens.TEXT_SECONDARY)
+	_ctx_army_row.add_child(atk_mode_lbl)
+	_atk_mode_btns_army = _build_attack_mode_buttons(_ctx_army_row, true)
+
 	# Sub-row B: Construction shortcuts
 	_ctx_build_row = HBoxContainer.new()
 	_ctx_build_row.add_theme_constant_override("separation", 4)
@@ -1335,6 +1353,25 @@ func _build_ui() -> void:
 			AudioSynth.play_click()
 	)
 	_ctx_layers_row.add_child(_trade_routes_layer_btn)
+
+	_map_flags_layer_btn = Button.new()
+	_map_flags_layer_btn.text = "Флаги стран"
+	_map_flags_layer_btn.icon = IconLibrary.get_icon("map_flag")
+	_map_flags_layer_btn.tooltip_text = "Переключить заливку всех стран флагами на политической карте (GPU)"
+	_map_flags_layer_btn.custom_minimum_size = Vector2(0, 26)
+	DesignTokens.style_button(_map_flags_layer_btn, "amber" if GameBridge.map_flag_fill_global else "normal", 8, 2)
+	DesignTokens.apply_ui(_map_flags_layer_btn, 11, "medium", DesignTokens.TEXT_PRIMARY)
+	_map_flags_layer_btn.pressed.connect(func():
+		var next_on := not GameBridge.map_flag_fill_global
+		GameBridge.set_map_flag_fill_global(next_on)
+		DesignTokens.style_button(_map_flags_layer_btn, "amber" if next_on else "normal", 8, 2)
+		AudioSynth.play_click()
+	)
+	_ctx_layers_row.add_child(_map_flags_layer_btn)
+	GameBridge.graphics_settings_changed.connect(func():
+		if _map_flags_layer_btn != null:
+			DesignTokens.style_button(_map_flags_layer_btn, "amber" if GameBridge.map_flag_fill_global else "normal", 8, 2)
+	)
 
 	_update_bottom_mode_styles()
 
@@ -1625,9 +1662,9 @@ func _build_ui() -> void:
 	_lasso_panel.anchor_right = 0.5
 	_lasso_panel.anchor_top = 1.0
 	_lasso_panel.anchor_bottom = 1.0
-	_lasso_panel.offset_left = -240
-	_lasso_panel.offset_right = 240
-	_lasso_panel.offset_top = -226
+	_lasso_panel.offset_left = -265
+	_lasso_panel.offset_right = 265
+	_lasso_panel.offset_top = -268
 	_lasso_panel.offset_bottom = -92
 	_lasso_panel.visible = false
 	_lasso_panel.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -1712,6 +1749,16 @@ func _build_ui() -> void:
 			AudioSynth.play_click()
 		)
 		lp_ctl_row.add_child(pb)
+
+	var lp_mode_row := HBoxContainer.new()
+	lp_mode_row.add_theme_constant_override("separation", 4)
+	lp_mode_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	lp_vb.add_child(lp_mode_row)
+	var lp_mlbl := Label.new()
+	lp_mlbl.text = "Режим атаки:"
+	DesignTokens.apply_ui(lp_mlbl, 10, "semibold", DesignTokens.TEXT_SECONDARY)
+	lp_mode_row.add_child(lp_mlbl)
+	_atk_mode_btns_lasso = _build_attack_mode_buttons(lp_mode_row, false)
 
 	var lp_btns := HBoxContainer.new()
 	lp_btns.add_theme_constant_override("separation", 8)
@@ -2780,25 +2827,18 @@ func _build_diplomacy_tab() -> void:
 
 	var ah := Label.new(); ah.text = "ВОЕННО-ЭКОНОМИЧЕСКИЕ СОЮЗЫ"; DesignTokens.apply_display(ah, 11, true, DesignTokens.ACCENT_BLUE)
 	bvb.add_child(ah)
-	var arow := HBoxContainer.new()
-	arow.add_theme_constant_override("separation", 6)
-	bvb.add_child(arow)
-	_alliance_name_edit = LineEdit.new()
-	_alliance_name_edit.placeholder_text = "Название блока"
-	_alliance_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	arow.add_child(_alliance_name_edit)
 	var abtn := Button.new()
-	abtn.text = "Создать"
-	abtn.icon = IconLibrary.get_icon("plus")
-	DesignTokens.style_button(abtn, "steel", 8, 5)
+	abtn.text = "Открыть «Союзы» (создать, флаг, язык, валюта)"
+	abtn.icon = IconLibrary.get_icon("union")
+	abtn.custom_minimum_size = Vector2(0, 30)
+	DesignTokens.style_button(abtn, "amber", 8, 5)
 	abtn.pressed.connect(func():
-		var nm := _alliance_name_edit.text.strip_edges()
-		if nm == "": nm = "Военный Альянс"
-		GameBridge.submit_command({"action": "create_alliance", "name": nm, "emblem": "shield", "color": "#5E8C61"})
-		_diplo_dirty_sig = ""
-		AudioSynth.play_confirm()
+		_close_drawer_for_modal()
+		if union_dlg != null and union_dlg.has_method("open_dialog"):
+			union_dlg.call("open_dialog", 0)
+		AudioSynth.play_click()
 	)
-	arow.add_child(abtn)
+	bvb.add_child(abtn)
 
 	_alliances_box = VBoxContainer.new()
 	_alliances_box.add_theme_constant_override("separation", 3)
@@ -3554,6 +3594,11 @@ func _on_lasso_draft_ready(preview_info: Dictionary, _points: PackedVector2Array
 
 	if _sel_bar_panel != null:
 		_sel_bar_panel.visible = false
+	if GameBridge.sim != null and GameBridge.sim.has_method("get_country_attack_mode"):
+		_cur_attack_mode = clampi(int(GameBridge.sim.call("get_country_attack_mode", GameBridge.player_country_id)), 0, 3)
+	_update_attack_mode_button_styles()
+	if map_ctrl != null and map_ctrl.has_method("set_draft_attack_mode"):
+		map_ctrl.set_draft_attack_mode(_cur_attack_mode)
 	_lasso_panel.visible = true
 
 
@@ -3593,9 +3638,61 @@ func _on_lasso_launch_pressed() -> void:
 	for i in range(chosen):
 		picked.append(_lasso_candidate_ids[i])
 	_lasso_panel.visible = false
-	map_ctrl.confirm_draft_lasso(picked)
+	map_ctrl.confirm_draft_lasso(picked, _cur_attack_mode)
 	if not _sel_cur_units.is_empty() and _sel_bar_panel != null:
 		_sel_bar_panel.visible = true
+
+
+func _build_attack_mode_buttons(parent: Control, compact: bool) -> Array[Button]:
+	var specs := [
+		[0, "Остор.", "atk_cautious",
+			"ОСТОРОЖНЫЙ (позиционный)\n+ Потери -30%, расход снабжения/топлива -28%, прочное удержание окопов\n- Медленное продвижение (-20% скорость, -35% темп захвата, -20% огневой натиск)"],
+		[1, "Станд.", "atk_standard",
+			"СТАНДАРТНЫЙ (сбалансированный)\n+ Ровные потери, расход топлива и темп продвижения (100% базовых параметров)"],
+		[2, "Натиск", "atk_assault",
+			"НАТИСК (штурм)\n+ Атака +24%, темп захвата +38%, скорость наступления +14%\n- Потери +32%, расход топлива +35% и повышенный расход снабжения в бою"],
+		[3, "Прорыв", "atk_breakthrough",
+			"ПРОРЫВ (блицкриг)\n+ Скорость +28%, захват +52% (+25% по слабым участкам), бонус танкам/мех. (+38% атк, +12% скор.), приоритет окружений\n- Расход топлива +62%, высокий расход снабжения, уязвимость открытых флангов (+26%..+59% урона)"],
+	]
+	var out: Array[Button] = []
+	for sp in specs:
+		var mode_i: int = int(sp[0])
+		var b := Button.new()
+		b.text = str(sp[1])
+		b.icon = IconLibrary.get_icon(str(sp[2]))
+		b.tooltip_text = str(sp[3])
+		b.custom_minimum_size = Vector2(0, 24 if compact else 26)
+		if not compact:
+			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		DesignTokens.style_button(b, "recessed", 6 if compact else 7, 2)
+		DesignTokens.apply_ui(b, 10, "semibold", DesignTokens.TEXT_PRIMARY)
+		b.pressed.connect(func():
+			_set_attack_mode_ui(mode_i, true)
+			AudioSynth.play_click()
+		)
+		parent.add_child(b)
+		out.append(b)
+	_update_attack_mode_button_styles()
+	return out
+
+
+func _set_attack_mode_ui(mode_i: int, send_cmd: bool) -> void:
+	_cur_attack_mode = clampi(mode_i, 0, 3)
+	_update_attack_mode_button_styles()
+	if map_ctrl != null and map_ctrl.has_method("set_draft_attack_mode"):
+		map_ctrl.set_draft_attack_mode(_cur_attack_mode)
+	if send_cmd:
+		GameBridge.submit_command({"action": "set_attack_mode", "mode": _cur_attack_mode})
+
+
+func _update_attack_mode_button_styles() -> void:
+	var styles := ["sage", "steel", "danger", "amber"]
+	for arr in [_atk_mode_btns_army, _atk_mode_btns_lasso]:
+		for i in range(arr.size()):
+			var b: Button = arr[i]
+			var active := (i == _cur_attack_mode)
+			DesignTokens.style_button(b, styles[i] if active else "recessed", 6, 2)
+			b.add_theme_color_override("font_color", DesignTokens.TEXT_BRIGHT if active else DesignTokens.TEXT_SECONDARY)
 
 
 func _hide_lasso_planner(cancel_map_draft: bool = true) -> void:
@@ -4212,14 +4309,20 @@ func refresh_hud() -> void:
 	var iso := str(c.get("iso", ""))
 	var has_cflag := bool(c.get("has_custom_flag", false))
 	var fatlas_v := int(c.get("flag_atlas_version", 0))
-	var fsig := "%s|%d|%d|%s|%s|%s|%s|%s" % [iso, 1 if has_cflag else 0, fatlas_v, str(c.get("flag_layout", "")), str(c.get("flag_c1", "")), str(c.get("flag_c2", "")), str(c.get("flag_c3", "")), str(c.get("flag_emblem", ""))]
+	var fsig := "%s|%d|%d|%s|%s|%s|%s|%s|%s|%d|%d" % [
+		iso, 1 if has_cflag else 0, fatlas_v, str(c.get("flag_layout", "")),
+		str(c.get("flag_c1", "")), str(c.get("flag_c2", "")), str(c.get("flag_c3", "")),
+		str(c.get("flag_emblem", "")), str(c.get("flag_emblem_color", "")),
+		1 if bool(c.get("flag_emblem_outline", true)) else 0,
+		int(round(float(c.get("flag_emblem_scale", 1.0)) * 100.0))
+	]
 	if fsig != _last_flag_sig:
 		_last_flag_sig = fsig
-		_flag_btn.texture_normal = FlagGenerator.get_flag_texture(
-			str(c.get("flag_layout", "h_tri")), str(c.get("flag_c1", "#FFFFFF")),
-			str(c.get("flag_c2", "#0039A6")), str(c.get("flag_c3", "#D52B1E")),
-			str(c.get("flag_emblem", "none")), 96, 64, iso, has_cflag
-		)
+		_flag_btn.texture_normal = FlagGenerator.get_flag_texture_from_dict(c, 96, 64, true)
+	var sim_am := clampi(int(c.get("attack_mode", _cur_attack_mode)), 0, 3)
+	if sim_am != _cur_attack_mode and (_lasso_panel == null or not _lasso_panel.visible):
+		_cur_attack_mode = sim_am
+		_update_attack_mode_button_styles()
 
 	var full_cname := ("%s — %s" % [GameBridge.player_nickname, str(c.get("name", ""))]) if GameBridge.is_multiplayer else str(c.get("name", ""))
 	_country_name_lbl.text = full_cname
@@ -4989,12 +5092,7 @@ func _refresh_diplomacy_tab() -> void:
 		fl.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		fl.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		fl.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		fl.texture = FlagGenerator.get_flag_texture(
-			str(c.get("flag_layout", "h_tri")), str(c.get("flag_c1", "#FFFFFF")),
-			str(c.get("flag_c2", "#0039A6")), str(c.get("flag_c3", "#D52B1E")),
-			str(c.get("flag_emblem", "none")), 96, 64, str(c.get("iso", "")),
-			bool(c.get("has_custom_flag", false))
-		)
+		fl.texture = FlagGenerator.get_flag_texture_from_dict(c, 96, 64, true)
 		row.add_child(fl)
 
 		var open_b := Button.new()
@@ -5060,11 +5158,29 @@ func _refresh_diplomacy_tab() -> void:
 		var mem_names: Array[String] = []
 		for m in a.get("members", []):
 			mem_names.append(str(m.get("name", "")))
-		var l := Label.new()
-		l.autowrap_mode = TextServer.AUTOWRAP_WORD
-		l.add_theme_font_size_override("font_size", 11)
-		l.text = "%s (%d): %s" % [str(a.get("name", "")), mem_names.size(), ", ".join(mem_names)]
-		_alliances_box.add_child(l)
+		var aid_row := int(a.get("id", 0))
+		var a_btn := Button.new()
+		a_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		a_btn.custom_minimum_size = Vector2(0, 32)
+		DesignTokens.style_button(a_btn, "recessed", 6, 3)
+		var tag_s := str(a.get("tag", ""))
+		var lang_s := str(a.get("official_language", ""))
+		var cur_s := str(a.get("currency_code", ""))
+		var meta_parts: Array[String] = ["%d стр." % mem_names.size()]
+		if lang_s != "": meta_parts.append(lang_s)
+		if cur_s != "": meta_parts.append(cur_s)
+		a_btn.icon = FlagGenerator.get_flag_texture_from_dict(a, 30, 20, true)
+		a_btn.text = "%s%s (%s)" % [str(a.get("name", "")), (" [%s]" % tag_s) if tag_s != "" else "", ", ".join(meta_parts)]
+		a_btn.tooltip_text = "Участники: " + ", ".join(mem_names)
+		a_btn.clip_text = true
+		DesignTokens.apply_ui(a_btn, 10, "medium", DesignTokens.TEXT_PRIMARY)
+		a_btn.pressed.connect(func():
+			_close_drawer_for_modal()
+			if union_dlg != null and union_dlg.has_method("open_dialog"):
+				union_dlg.call("open_dialog", aid_row)
+			AudioSynth.play_click()
+		)
+		_alliances_box.add_child(a_btn)
 
 	for ch in _colonies_box.get_children():
 		_colonies_box.remove_child(ch)

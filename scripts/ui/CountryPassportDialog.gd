@@ -1,22 +1,34 @@
 class_name CountryPassportDialog
 extends PanelContainer
-## Interactive Dark Glassmorphism Country Passport ("Паспорт страны") with zero emojis,
-## 24x24 SVG icons, accurate Flag + Coat-of-Arms preview, and live tabular citizen counter.
+## Interactive Digital HQ Country Passport ("Паспорт государства") with zero emojis:
+## - GPU-animated waving flag (cloth shader, pinned left hoist, Vulkan + OpenGL 3 safe)
+## - 24 geometric heraldic emblems, independent emblem color/outline/scale/position, 21 flag patterns
+## - Union membership card (mini-flag, official language, shared currency) + map flag background toggle
 
 signal passport_closed()
 signal pick_capital_on_map_requested(country_id: int)
+signal open_union_requested(alliance_id: int)
+
+const FLAG_WAVE_SHADER := preload("res://shaders/flag_wave.gdshader")
 
 var _country_id: int = 1
 var _editable: bool = false
 var _cap_region_ids: Array[int] = []
 var _cur_cap_region_id: int = -1
+var _cur_alliance_id: int = 0
 var _flag_dirty_by_user: bool = false
 var _last_formables_sig: String = ""
+var _last_union_sig: String = ""
 
 var _title_lbl: Label
 var _flag_rect: TextureRect
 var _emblem_rect: TextureRect
 var _stats_rtl: RichTextLabel
+var _union_card: PanelContainer
+var _union_flag_rect: TextureRect
+var _union_title_lbl: Label
+var _union_meta_lbl: Label
+var _union_open_btn: Button
 var _regions_list: VBoxContainer
 var _formables_box: VBoxContainer
 var _formables_sec_hdr: Label
@@ -38,18 +50,20 @@ var _c1_btn: ColorPickerButton
 var _c2_btn: ColorPickerButton
 var _c3_btn: ColorPickerButton
 var _map_col_btn: ColorPickerButton
+var _emblem_col_btn: ColorPickerButton
+var _emblem_outline_chk: CheckBox
+var _emblem_scale_slider: HSlider
+var _emblem_scale_lbl: Label
+var _emblem_pos_opt: OptionButton
+var _map_flag_chk: CheckBox
 
 const GOV_KEYS := ["democracy", "authoritarian", "communism", "monarchy", "technocracy", "theocracy"]
 const GOV_NAMES := ["Демократия", "Авторитаризм", "Коммунизм", "Монархия", "Технократия", "Теократия"]
-const LAYOUT_KEYS := ["h_tri", "v_tri", "bicolor", "v_bicolor", "nordic", "canton", "usa", "vatican", "china", "union_jack", "saltire", "sun", "quarter"]
-const LAYOUT_NAMES := ["Гориз. триколор", "Верт. триколор", "Гориз. биколор", "Верт. биколор", "Скандинавский крест", "Кантон и полосы", "Звёзды и полосы", "Ватикан", "Звёздное полотно", "Британский союз", "Андреевский крест", "Солнечный диск", "Четверти"]
-const EMBLEM_KEYS := ["none", "eagle", "keys", "star", "shield", "sword", "gear", "atom", "crescent", "crown"]
-const EMBLEM_NAMES := ["Без герба", "Двуглавый орёл", "Ключи Св. Петра", "Звезда", "Щит", "Меч", "Шестерня", "Атом", "Полумесяц", "Корона"]
 
 
 func _ready() -> void:
 	visible = false
-	custom_minimum_size = Vector2(640, 480)
+	custom_minimum_size = Vector2(680, 500)
 	set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(16, 14))
 	DesignTokens.attach_glass_blur(self, 0.86, 1.9, DesignTokens.BORDER_GRID, true)
@@ -63,8 +77,8 @@ func _fit_to_viewport() -> void:
 	var vp := get_viewport_rect().size
 	if vp.x < 100.0 or vp.y < 100.0:
 		vp = Vector2(1600, 900)
-	var w := minf(840.0, vp.x - 36.0)
-	var h := minf(630.0, vp.y - 48.0)
+	var w := minf(900.0, vp.x - 36.0)
+	var h := minf(660.0, vp.y - 44.0)
 	offset_left = -w * 0.5
 	offset_right = w * 0.5
 	offset_top = -h * 0.5
@@ -112,7 +126,7 @@ func _build_ui() -> void:
 	hsplit.add_theme_constant_override("separation", 14)
 	root.add_child(hsplit)
 
-	# Left: Official Passport Card & Regions Directory
+	# Left: Animated Flag + Coat of Arms + Official Passport Card + Union Card + Regions Directory
 	var left := VBoxContainer.new()
 	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	left.add_theme_constant_override("separation", 8)
@@ -127,26 +141,83 @@ func _build_ui() -> void:
 	visuals_vb.alignment = BoxContainer.ALIGNMENT_CENTER
 	flag_row.add_child(visuals_vb)
 
+	var flag_stage := PanelContainer.new()
+	flag_stage.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 6))
+	visuals_vb.add_child(flag_stage)
+
 	_flag_rect = TextureRect.new()
-	_flag_rect.custom_minimum_size = Vector2(126, 84)
+	_flag_rect.custom_minimum_size = Vector2(168, 112)
 	_flag_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_flag_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_flag_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	visuals_vb.add_child(_flag_rect)
+	_flag_rect.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	var fmat := ShaderMaterial.new()
+	fmat.shader = FLAG_WAVE_SHADER
+	fmat.set_shader_parameter("wave_speed", 2.9)
+	fmat.set_shader_parameter("wave_amp", 0.055)
+	fmat.set_shader_parameter("shade_strength", 0.28)
+	fmat.set_shader_parameter("show_hoist_pole", 1.0)
+	_flag_rect.material = fmat
+	flag_stage.add_child(_flag_rect)
+
+	var emb_row := HBoxContainer.new()
+	emb_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	emb_row.add_theme_constant_override("separation", 6)
+	visuals_vb.add_child(emb_row)
 
 	_emblem_rect = TextureRect.new()
 	_emblem_rect.custom_minimum_size = Vector2(56, 56)
 	_emblem_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_emblem_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_emblem_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	visuals_vb.add_child(_emblem_rect)
+	_emblem_rect.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	emb_row.add_child(_emblem_rect)
 
 	_stats_rtl = RichTextLabel.new()
 	_stats_rtl.bbcode_enabled = true
 	_stats_rtl.fit_content = false
-	_stats_rtl.custom_minimum_size = Vector2(240, 200)
+	_stats_rtl.custom_minimum_size = Vector2(240, 194)
 	_stats_rtl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	flag_row.add_child(_stats_rtl)
+
+	# Union Membership Banner inside Passport
+	_union_card = PanelContainer.new()
+	_union_card.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_RECESSED, DesignTokens.ACCENT_BLUE, 3, 1, 1, 1, 1, 8, 6))
+	left.add_child(_union_card)
+
+	var u_hb := HBoxContainer.new()
+	u_hb.add_theme_constant_override("separation", 8)
+	u_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	_union_card.add_child(u_hb)
+
+	_union_flag_rect = TextureRect.new()
+	_union_flag_rect.custom_minimum_size = Vector2(45, 30)
+	_union_flag_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_union_flag_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_union_flag_rect.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	u_hb.add_child(_union_flag_rect)
+
+	var u_vb := VBoxContainer.new()
+	u_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	u_vb.add_theme_constant_override("separation", 2)
+	u_hb.add_child(u_vb)
+
+	_union_title_lbl = DesignTokens.make_ellipsis_label("СОЮЗ: Вне союзов", 11, DesignTokens.TEXT_PRIMARY, false, "semibold")
+	u_vb.add_child(_union_title_lbl)
+
+	_union_meta_lbl = DesignTokens.make_ellipsis_label("Создайте свой союз или вступите в существующий блок.", 10, DesignTokens.TEXT_SECONDARY)
+	u_vb.add_child(_union_meta_lbl)
+
+	_union_open_btn = Button.new()
+	_union_open_btn.text = "Союзы"
+	_union_open_btn.icon = IconLibrary.get_icon("union")
+	_union_open_btn.custom_minimum_size = Vector2(88, 28)
+	DesignTokens.style_button(_union_open_btn, "steel", 8, 3)
+	DesignTokens.apply_ui(_union_open_btn, 10, "semibold", DesignTokens.TEXT_BRIGHT)
+	_union_open_btn.pressed.connect(func():
+		visible = false
+		open_union_requested.emit(_cur_alliance_id)
+		AudioSynth.play_click()
+	)
+	u_hb.add_child(_union_open_btn)
 
 	# Formable Nations ("Решения — Сформировать державу")
 	_formables_sec_hdr = Label.new()
@@ -155,9 +226,9 @@ func _build_ui() -> void:
 	left.add_child(_formables_sec_hdr)
 
 	var fm_frame := PanelContainer.new()
-	fm_frame.custom_minimum_size = Vector2(0, 96)
+	fm_frame.custom_minimum_size = Vector2(0, 84)
 	fm_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	fm_frame.size_flags_stretch_ratio = 0.72
+	fm_frame.size_flags_stretch_ratio = 0.65
 	fm_frame.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 5))
 	left.add_child(fm_frame)
 
@@ -178,7 +249,7 @@ func _build_ui() -> void:
 
 	var reg_frame := PanelContainer.new()
 	reg_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	reg_frame.size_flags_stretch_ratio = 1.0
+	reg_frame.size_flags_stretch_ratio = 0.95
 	reg_frame.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 6))
 	left.add_child(reg_frame)
 
@@ -191,9 +262,9 @@ func _build_ui() -> void:
 	_regions_list.add_theme_constant_override("separation", 3)
 	scroll.add_child(_regions_list)
 
-	# Right: Live Passport, Capital Relocation & Flag Editor
+	# Right: Live Passport, Extended Flag & Coat-of-Arms Editor, Capital Relocation
 	var edit_scroll := ScrollContainer.new()
-	edit_scroll.custom_minimum_size = Vector2(305, 0)
+	edit_scroll.custom_minimum_size = Vector2(335, 0)
 	edit_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	edit_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	hsplit.add_child(edit_scroll)
@@ -204,7 +275,7 @@ func _build_ui() -> void:
 	edit_scroll.add_child(_edit_box)
 
 	var eh := Label.new()
-	eh.text = "РЕДАКТОР ПАСПОРТА И ФЛАГА"
+	eh.text = "РЕДАКТОР ПАСПОРТА, ФЛАГА И ГЕРБА"
 	DesignTokens.apply_display(eh, 11, true, DesignTokens.ACCENT_GREEN)
 	_edit_box.add_child(eh)
 
@@ -215,16 +286,24 @@ func _build_ui() -> void:
 	_bonus_edit = _add_field(_edit_box, "Нац. бонус:")
 
 	_gov_opt = _add_opt(_edit_box, "Правление:", GOV_NAMES)
-	_layout_opt = _add_opt(_edit_box, "Макет флага:", LAYOUT_NAMES)
-	_emblem_opt = _add_opt(_edit_box, "Герб:", EMBLEM_NAMES)
+
+	var lay_names: Array = []
+	for ld in FlagGenerator.FLAG_LAYOUTS:
+		lay_names.append(str(ld["name"]))
+	_layout_opt = _add_opt(_edit_box, "Макет флага:", lay_names)
+
+	var col_lbl := Label.new()
+	col_lbl.text = "Цвета флага (1 / 2 / 3) и цвет страны на карте:"
+	DesignTokens.apply_ui(col_lbl, 10, "medium", DesignTokens.TEXT_SECONDARY)
+	_edit_box.add_child(col_lbl)
 
 	var col_row := HBoxContainer.new()
 	col_row.add_theme_constant_override("separation", 6)
 	_edit_box.add_child(col_row)
-	_c1_btn = ColorPickerButton.new(); _c1_btn.custom_minimum_size = Vector2(56, 28); _c1_btn.tooltip_text = "Цвет 1"
-	_c2_btn = ColorPickerButton.new(); _c2_btn.custom_minimum_size = Vector2(56, 28); _c2_btn.tooltip_text = "Цвет 2"
-	_c3_btn = ColorPickerButton.new(); _c3_btn.custom_minimum_size = Vector2(56, 28); _c3_btn.tooltip_text = "Цвет 3"
-	_map_col_btn = ColorPickerButton.new(); _map_col_btn.custom_minimum_size = Vector2(72, 28); _map_col_btn.tooltip_text = "Цвет на карте"
+	_c1_btn = ColorPickerButton.new(); _c1_btn.custom_minimum_size = Vector2(58, 26); _c1_btn.tooltip_text = "Цвет флага 1"
+	_c2_btn = ColorPickerButton.new(); _c2_btn.custom_minimum_size = Vector2(58, 26); _c2_btn.tooltip_text = "Цвет флага 2"
+	_c3_btn = ColorPickerButton.new(); _c3_btn.custom_minimum_size = Vector2(58, 26); _c3_btn.tooltip_text = "Цвет флага 3"
+	_map_col_btn = ColorPickerButton.new(); _map_col_btn.custom_minimum_size = Vector2(78, 26); _map_col_btn.tooltip_text = "Цвет территории на карте"
 	for b in [_c1_btn, _c2_btn, _c3_btn, _map_col_btn]:
 		b.color_changed.connect(func(_c):
 			_flag_dirty_by_user = true
@@ -232,11 +311,111 @@ func _build_ui() -> void:
 		)
 		col_row.add_child(b)
 
+	var emb_names: Array = []
+	for ed in FlagGenerator.EMBLEM_CATALOG:
+		emb_names.append(str(ed["name"]))
+	_emblem_opt = _add_opt(_edit_box, "Герб (24):", emb_names)
+
+	# Emblem color picker + quick heraldic swatches + outline toggle
+	var ecol_row := HBoxContainer.new()
+	ecol_row.add_theme_constant_override("separation", 5)
+	_edit_box.add_child(ecol_row)
+	var ecol_l := Label.new()
+	ecol_l.text = "Цвет герба:"
+	ecol_l.custom_minimum_size = Vector2(88, 0)
+	DesignTokens.apply_ui(ecol_l, 11, "regular", DesignTokens.TEXT_PRIMARY)
+	ecol_row.add_child(ecol_l)
+
+	_emblem_col_btn = ColorPickerButton.new()
+	_emblem_col_btn.custom_minimum_size = Vector2(54, 26)
+	_emblem_col_btn.tooltip_text = "Точный цвет герба"
+	_emblem_col_btn.color = Color("#FACC15")
+	_emblem_col_btn.color_changed.connect(func(_c):
+		_flag_dirty_by_user = true
+		_update_preview_flag()
+	)
+	ecol_row.add_child(_emblem_col_btn)
+
+	_emblem_outline_chk = CheckBox.new()
+	_emblem_outline_chk.text = "Контур"
+	_emblem_outline_chk.button_pressed = true
+	_emblem_outline_chk.tooltip_text = "Контрастная обводка герба для читаемости на любом фоне"
+	DesignTokens.apply_ui(_emblem_outline_chk, 11, "medium", DesignTokens.TEXT_PRIMARY)
+	_emblem_outline_chk.toggled.connect(func(_on: bool):
+		_flag_dirty_by_user = true
+		_update_preview_flag()
+	)
+	ecol_row.add_child(_emblem_outline_chk)
+
+	var sw_row := HFlowContainer.new()
+	sw_row.add_theme_constant_override("h_separation", 4)
+	sw_row.add_theme_constant_override("v_separation", 4)
+	_edit_box.add_child(sw_row)
+	for sw in FlagGenerator.EMBLEM_PALETTE:
+		var sw_hex := str(sw[0])
+		var sw_nm := str(sw[1])
+		var sb := Button.new()
+		sb.custom_minimum_size = Vector2(28, 20)
+		sb.tooltip_text = "Цвет герба: " + sw_nm
+		var sc := Color.from_string(sw_hex, Color.GOLD)
+		sb.add_theme_stylebox_override("normal", DesignTokens.make_flat(sc, DesignTokens.BORDER_HOVER, 1, 1, 2, 2))
+		sb.add_theme_stylebox_override("hover", DesignTokens.make_flat(sc.lightened(0.12), DesignTokens.ACCENT_AMBER, 1, 1, 2, 2))
+		sb.add_theme_stylebox_override("pressed", DesignTokens.make_flat(sc.darkened(0.12), DesignTokens.ACCENT_AMBER, 1, 1, 2, 2))
+		sb.pressed.connect(func():
+			_emblem_col_btn.color = sc
+			_flag_dirty_by_user = true
+			_update_preview_flag()
+			AudioSynth.play_click()
+		)
+		sw_row.add_child(sb)
+
+	# Emblem scale & position
+	var sc_row := HBoxContainer.new()
+	sc_row.add_theme_constant_override("separation", 6)
+	_edit_box.add_child(sc_row)
+	var sc_l := Label.new()
+	sc_l.text = "Масштаб:"
+	sc_l.custom_minimum_size = Vector2(88, 0)
+	DesignTokens.apply_ui(sc_l, 11, "regular", DesignTokens.TEXT_PRIMARY)
+	sc_row.add_child(sc_l)
+	_emblem_scale_slider = HSlider.new()
+	_emblem_scale_slider.min_value = 0.50
+	_emblem_scale_slider.max_value = 1.65
+	_emblem_scale_slider.step = 0.05
+	_emblem_scale_slider.value = 1.0
+	_emblem_scale_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_emblem_scale_slider.value_changed.connect(func(v: float):
+		_emblem_scale_lbl.text = "%d%%" % int(round(v * 100.0))
+		_flag_dirty_by_user = true
+		_update_preview_flag()
+	)
+	sc_row.add_child(_emblem_scale_slider)
+	_emblem_scale_lbl = Label.new()
+	_emblem_scale_lbl.text = "100%"
+	_emblem_scale_lbl.custom_minimum_size = Vector2(42, 0)
+	DesignTokens.apply_mono(_emblem_scale_lbl, 10, true, DesignTokens.ACCENT_AMBER)
+	sc_row.add_child(_emblem_scale_lbl)
+
+	var pos_names: Array = []
+	for pd in FlagGenerator.EMBLEM_POSITIONS:
+		pos_names.append(str(pd["name"]))
+	_emblem_pos_opt = _add_opt(_edit_box, "Позиция:", pos_names)
+
+	_map_flag_chk = CheckBox.new()
+	_map_flag_chk.text = "Флаг страны как фон на карте мира"
+	_map_flag_chk.tooltip_text = "Отображать флаг вашей страны поверх территории на карте (видно всем в сетевой игре)"
+	DesignTokens.apply_ui(_map_flag_chk, 11, "semibold", DesignTokens.ACCENT_AMBER)
+	_edit_box.add_child(_map_flag_chk)
+
 	_layout_opt.item_selected.connect(func(_i):
 		_flag_dirty_by_user = true
 		_update_preview_flag()
 	)
 	_emblem_opt.item_selected.connect(func(_i):
+		_flag_dirty_by_user = true
+		_update_preview_flag()
+	)
+	_emblem_pos_opt.item_selected.connect(func(_i):
 		_flag_dirty_by_user = true
 		_update_preview_flag()
 	)
@@ -296,7 +475,7 @@ func _add_field(parent: Control, lbl_txt: String) -> LineEdit:
 	parent.add_child(row)
 	var l := Label.new()
 	l.text = lbl_txt
-	l.custom_minimum_size = Vector2(94, 0)
+	l.custom_minimum_size = Vector2(88, 0)
 	row.add_child(l)
 	var e := LineEdit.new()
 	e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -309,10 +488,11 @@ func _add_opt(parent: Control, lbl_txt: String, items: Array) -> OptionButton:
 	parent.add_child(row)
 	var l := Label.new()
 	l.text = lbl_txt
-	l.custom_minimum_size = Vector2(94, 0)
+	l.custom_minimum_size = Vector2(88, 0)
 	row.add_child(l)
 	var o := OptionButton.new()
 	o.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	o.clip_text = true
 	for it in items:
 		o.add_item(str(it))
 	row.add_child(o)
@@ -330,6 +510,7 @@ func open_for_country(cid: int, allow_edit: bool = false) -> void:
 	_editable = allow_edit or (cid == GameBridge.player_country_id)
 	_flag_dirty_by_user = false
 	_last_formables_sig = ""
+	_last_union_sig = ""
 	if _feedback_lbl != null:
 		_feedback_lbl.visible = false
 	visible = true
@@ -364,17 +545,14 @@ func refresh_content(sync_inputs: bool = false) -> void:
 	var has_cflag := bool(info.get("has_custom_flag", false))
 	_title_lbl.text = "ПАСПОРТ ГОСУДАРСТВА — %s [%s]" % [str(info.get("name", "")), iso]
 	if sync_inputs or not _flag_dirty_by_user:
-		_flag_rect.texture = FlagGenerator.get_flag_texture(
-			str(info.get("flag_layout", "h_tri")),
-			str(info.get("flag_c1", "#FFFFFF")),
-			str(info.get("flag_c2", "#0039A6")),
-			str(info.get("flag_c3", "#D52B1E")),
-			str(info.get("flag_emblem", "none")),
-			96, 64, iso, has_cflag
-		)
+		_flag_rect.texture = FlagGenerator.get_flag_texture_from_dict(info, 192, 128, false)
 		var emb_raw := str(info.get("flag_emblem", "none"))
 		var emb := "eagle" if (not has_cflag and iso == "RUS" and (emb_raw == "" or emb_raw == "none")) else (emb_raw if emb_raw != "" and emb_raw != "none" else "shield")
-		_emblem_rect.texture = FlagGenerator.get_emblem_texture(emb, 56)
+		_emblem_rect.texture = FlagGenerator.get_emblem_texture(
+			emb, 56,
+			str(info.get("flag_emblem_color", "#FACC15")),
+			bool(info.get("flag_emblem_outline", true))
+		)
 
 	var gov_ru := IconLibrary.gov_to_ru(str(info.get("government", "democracy")))
 	var pop_str := IconLibrary.format_int(int(info.get("population", 0)))
@@ -382,9 +560,16 @@ func refresh_content(sync_inputs: bool = false) -> void:
 	var mp_str := IconLibrary.format_int(int(info.get("manpower", 0)))
 	var army_p_str := IconLibrary.format_int(int(info.get("army_personnel", 0)))
 	var ucnt := int(info.get("unit_count", 0))
+	var al_id := int(info.get("alliance_id", 0))
+	_cur_alliance_id = al_id
 	var al_name := str(info.get("alliance_name", ""))
-	if al_name == "":
-		al_name = "Вне блоков"
+	var al_tag := str(info.get("alliance_tag", ""))
+	var al_cur_code := str(info.get("alliance_currency_code", ""))
+	var al_cur_name := str(info.get("alliance_currency_name", ""))
+	var al_disp := ("%s [%s]" % [al_name, al_tag]) if (al_name != "" and al_tag != "") else (al_name if al_name != "" else "Вне блоков")
+	var cur_disp := "%s (%s)" % [str(info.get("currency_name", "")), str(info.get("currency_code", ""))]
+	if al_cur_code != "":
+		cur_disp += "  [color=#D99B26]| Единая валюта союза: %s (%s)[/color]" % [al_cur_name if al_cur_name != "" else al_cur_code, al_cur_code]
 
 	_stats_rtl.text = (
 		"[b]Столица:[/b] %s\n" +
@@ -394,10 +579,10 @@ func refresh_content(sync_inputs: bool = false) -> void:
 		"[b]Жилой фонд (дома):[/b] %s мест (%d кв.)\n" +
 		"[b]Действующая армия:[/b] [color=#D99B26]%s чел. (%d див.)[/color]\n" +
 		"[b]Резерв (мобилиз.):[/b] %s чел.\n" +
-		"[b]Валюта:[/b] %s (%s)\n" +
+		"[b]Валюта:[/b] %s\n" +
 		"[b]ВВП:[/b] $%.1f млрд  |  [b]Казна:[/b] %.0f\n" +
 		"[b]Стабильность:[/b] %.0f%%  |  [b]Счастье:[/b] %.0f%%\n" +
-		"[b]Военный блок:[/b] %s\n" +
+		"[b]Союз / Блок:[/b] %s\n" +
 		"[b]Нац. бонус:[/b] [color=#D99B26]%s[/color]"
 	) % [
 		str(info.get("capital", "")),
@@ -409,16 +594,16 @@ func refresh_content(sync_inputs: bool = false) -> void:
 		army_p_str,
 		ucnt,
 		mp_str,
-		str(info.get("currency_name", "")),
-		str(info.get("currency_code", "")),
+		cur_disp,
 		float(info.get("gdp", 0.0)),
 		float(info.get("treasury", 0.0)),
 		float(info.get("stability", 0.0)),
 		float(info.get("happiness", 0.0)),
-		al_name,
+		al_disp,
 		str(info.get("bonus", ""))
 	]
 
+	_refresh_union_card(info)
 	_refresh_formables_section()
 
 	if sync_inputs:
@@ -474,12 +659,22 @@ func refresh_content(sync_inputs: bool = false) -> void:
 			_cur_code_edit.text = str(info.get("currency_code", ""))
 			_bonus_edit.text = str(info.get("bonus", ""))
 			_gov_opt.selected = maxi(0, gov_idx)
-			_layout_opt.selected = maxi(0, LAYOUT_KEYS.find(str(info.get("flag_layout", "h_tri"))))
-			_emblem_opt.selected = maxi(0, EMBLEM_KEYS.find(str(info.get("flag_emblem", "none"))))
+			_layout_opt.selected = FlagGenerator.get_layout_index(str(info.get("flag_layout", "h_tri")))
+			_emblem_opt.selected = FlagGenerator.get_emblem_index(str(info.get("flag_emblem", "none")))
 			_c1_btn.color = Color.from_string(str(info.get("flag_c1", "#FFFFFF")), Color.WHITE)
 			_c2_btn.color = Color.from_string(str(info.get("flag_c2", "#0039A6")), Color(0, 0.22, 0.65))
 			_c3_btn.color = Color.from_string(str(info.get("flag_c3", "#D52B1E")), Color(0.84, 0.17, 0.12))
 			_map_col_btn.color = Color.from_string(str(info.get("color", "#2E8B57")), Color(0.18, 0.55, 0.34))
+			_emblem_col_btn.color = Color.from_string(str(info.get("flag_emblem_color", "#FACC15")), Color("#FACC15"))
+			_emblem_outline_chk.button_pressed = bool(info.get("flag_emblem_outline", true))
+			var esc := clampf(float(info.get("flag_emblem_scale", 1.0)), 0.50, 1.65)
+			_emblem_scale_slider.set_value_no_signal(esc)
+			_emblem_scale_lbl.text = "%d%%" % int(round(esc * 100.0))
+			_emblem_pos_opt.selected = FlagGenerator.get_position_index(
+				float(info.get("flag_emblem_pos_x", 0.5)),
+				float(info.get("flag_emblem_pos_y", 0.5))
+			)
+			_map_flag_chk.button_pressed = bool(info.get("map_flag_overlay", false))
 
 			var cap_cd := int(info.get("capital_move_cooldown_days", 0))
 			var sbx_free := GameBridge.is_sandbox_enabled()
@@ -493,6 +688,59 @@ func refresh_content(sync_inputs: bool = false) -> void:
 				else:
 					_cap_move_btn.text = "Перенести (40 ПВ)"
 					_cap_move_btn.disabled = false
+
+
+func _refresh_union_card(info: Dictionary) -> void:
+	var al_id := int(info.get("alliance_id", 0))
+	var al_name := str(info.get("alliance_name", ""))
+	var al_tag := str(info.get("alliance_tag", ""))
+	var al_lang := str(info.get("alliance_language", ""))
+	var al_cname := str(info.get("alliance_currency_name", ""))
+	var al_ccode := str(info.get("alliance_currency_code", ""))
+	var sig := "%d|%s|%s|%s|%s|%s" % [al_id, al_name, al_tag, al_lang, al_cname, al_ccode]
+	if sig == _last_union_sig and al_id == 0:
+		return
+
+	if al_id <= 0:
+		_last_union_sig = sig
+		_union_flag_rect.visible = false
+		_union_title_lbl.text = "ЧЛЕНСТВО В СОЮЗЕ: Вне союзов"
+		_union_meta_lbl.text = "Откройте «Союзы», чтобы создать свой блок с флагом, языком и единой валютой."
+		_union_open_btn.text = "Союзы"
+		return
+
+	var al_dict: Dictionary = {}
+	var als: Array = GameBridge.sim.call("get_alliances_list")
+	for a in als:
+		if a is Dictionary and int(a.get("id", 0)) == al_id:
+			al_dict = a
+			break
+
+	var flag_sig := "%s|%s|%s|%s|%s|%s" % [
+		str(al_dict.get("flag_layout", "")), str(al_dict.get("flag_c1", "")),
+		str(al_dict.get("flag_c2", "")), str(al_dict.get("flag_c3", "")),
+		str(al_dict.get("flag_emblem", "")), str(al_dict.get("flag_emblem_color", ""))
+	]
+	if (sig + "|" + flag_sig) == _last_union_sig:
+		return
+	_last_union_sig = sig + "|" + flag_sig
+
+	_union_flag_rect.visible = true
+	if not al_dict.is_empty():
+		_union_flag_rect.texture = FlagGenerator.get_flag_texture_from_dict(al_dict, 96, 64, true)
+	var tag_s := (" [%s]" % al_tag) if al_tag != "" else ""
+	var role_s := " (Лидер)" if int(al_dict.get("leader_id", 0)) == _country_id else ""
+	_union_title_lbl.text = "СОЮЗ: %s%s%s" % [al_name, tag_s, role_s]
+	var parts: Array[String] = []
+	if al_lang != "":
+		parts.append("Язык: " + al_lang)
+	if al_ccode != "":
+		var cn_s := ("%s (%s)" % [al_cname, al_ccode]) if al_cname != "" else al_ccode
+		parts.append("Единая валюта: %s (-50%% комиссий, +3%% торг.)" % cn_s)
+	else:
+		parts.append("Валюта: национальные")
+	_union_meta_lbl.text = "  |  ".join(parts)
+	_union_open_btn.text = "Открыть"
 
 
 func _refresh_formables_section() -> void:
@@ -617,20 +865,41 @@ func _on_move_capital_pressed() -> void:
 	refresh_content(true)
 
 
+func _cur_selected_layout_id() -> String:
+	var idx := clampi(_layout_opt.selected, 0, FlagGenerator.FLAG_LAYOUTS.size() - 1)
+	return str(FlagGenerator.FLAG_LAYOUTS[idx]["id"])
+
+
+func _cur_selected_emblem_id() -> String:
+	var idx := clampi(_emblem_opt.selected, 0, FlagGenerator.EMBLEM_CATALOG.size() - 1)
+	return str(FlagGenerator.EMBLEM_CATALOG[idx]["id"])
+
+
+func _cur_selected_pos() -> Dictionary:
+	var idx := clampi(_emblem_pos_opt.selected, 0, FlagGenerator.EMBLEM_POSITIONS.size() - 1)
+	return FlagGenerator.EMBLEM_POSITIONS[idx]
+
+
 func _update_preview_flag() -> void:
-	var emb: String = str(EMBLEM_KEYS[clampi(_emblem_opt.selected, 0, EMBLEM_KEYS.size() - 1)])
-	var lay: String = str(LAYOUT_KEYS[clampi(_layout_opt.selected, 0, LAYOUT_KEYS.size() - 1)])
+	var emb := _cur_selected_emblem_id()
+	var lay := _cur_selected_layout_id()
+	var ecol := "#" + _emblem_col_btn.color.to_html(false).to_upper()
+	var eout := _emblem_outline_chk.button_pressed
+	var esc := _emblem_scale_slider.value
+	var pos := _cur_selected_pos()
 	_flag_rect.texture = FlagGenerator.get_flag_texture(
 		lay,
 		"#" + _c1_btn.color.to_html(false),
 		"#" + _c2_btn.color.to_html(false),
 		"#" + _c3_btn.color.to_html(false),
-		emb, 96, 64, "", true
+		emb, 192, 128, "", true,
+		ecol, eout, esc, float(pos["x"]), float(pos["y"]), false
 	)
-	_emblem_rect.texture = FlagGenerator.get_emblem_texture(emb if emb != "none" else "shield", 56)
+	_emblem_rect.texture = FlagGenerator.get_emblem_texture(emb if emb != "none" else "shield", 56, ecol, eout)
 
 
 func _apply_passport_edits() -> void:
+	var pos := _cur_selected_pos()
 	var passport := {
 		"name": _name_edit.text.strip_edges(),
 		"leader": _leader_edit.text.strip_edges(),
@@ -639,11 +908,17 @@ func _apply_passport_edits() -> void:
 		"bonus": _bonus_edit.text.strip_edges(),
 		"government": GOV_KEYS[clampi(_gov_opt.selected, 0, GOV_KEYS.size() - 1)],
 		"color": "#" + _map_col_btn.color.to_html(false),
-		"flag_layout": LAYOUT_KEYS[clampi(_layout_opt.selected, 0, LAYOUT_KEYS.size() - 1)],
+		"flag_layout": _cur_selected_layout_id(),
 		"flag_c1": "#" + _c1_btn.color.to_html(false),
 		"flag_c2": "#" + _c2_btn.color.to_html(false),
 		"flag_c3": "#" + _c3_btn.color.to_html(false),
-		"flag_emblem": EMBLEM_KEYS[clampi(_emblem_opt.selected, 0, EMBLEM_KEYS.size() - 1)],
+		"flag_emblem": _cur_selected_emblem_id(),
+		"flag_emblem_color": "#" + _emblem_col_btn.color.to_html(false).to_upper(),
+		"flag_emblem_outline": _emblem_outline_chk.button_pressed,
+		"flag_emblem_scale": _emblem_scale_slider.value,
+		"flag_emblem_pos_x": float(pos["x"]),
+		"flag_emblem_pos_y": float(pos["y"]),
+		"map_flag_overlay": _map_flag_chk.button_pressed,
 		"has_custom_flag": true,
 	}
 	GameBridge.submit_command({
@@ -652,6 +927,6 @@ func _apply_passport_edits() -> void:
 		"passport": passport,
 	})
 	_flag_dirty_by_user = false
-	_show_feedback("Изменения паспорта и флага применены.", true)
+	_show_feedback("Изменения паспорта, герба и флага применены.", true)
 	AudioSynth.play_confirm()
 	refresh_content(true)

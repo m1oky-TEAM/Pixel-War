@@ -30,6 +30,9 @@ var _pan_slider: HSlider
 var _pan_val_lbl: Label
 var _zoom_slider: HSlider
 var _zoom_val_lbl: Label
+var _relief_opt: OptionButton
+var _sea_opt: OptionButton
+var _flag_fill_opt: OptionButton
 var _fs_check: CheckBox
 
 
@@ -359,6 +362,62 @@ func _build_ui() -> void:
 	DesignTokens.apply_mono(_zoom_val_lbl, 12, true, DesignTokens.ACCENT_AMBER)
 	zr.add_child(_zoom_val_lbl)
 
+	var rr := HBoxContainer.new()
+	rr.add_theme_constant_override("separation", 8)
+	gvb.add_child(rr)
+	var rl := Label.new()
+	rl.text = "Рельеф карты (3D):"
+	rl.custom_minimum_size = Vector2(230, 0)
+	DesignTokens.apply_ui(rl, 12, "regular", DesignTokens.TEXT_PRIMARY)
+	rr.add_child(rl)
+	_relief_opt = OptionButton.new()
+	_relief_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_relief_opt.add_item("Выкл (плоская карта)", 0)
+	_relief_opt.add_item("Обычный (нормали + AO)", 1)
+	_relief_opt.add_item("Высокий (нормали + AO + тени)", 2)
+	_relief_opt.item_selected.connect(func(idx: int):
+		GameBridge.set_map_relief_quality(idx)
+		AudioSynth.play_click()
+	)
+	rr.add_child(_relief_opt)
+
+	var sr := HBoxContainer.new()
+	sr.add_theme_constant_override("separation", 8)
+	gvb.add_child(sr)
+	var sl := Label.new()
+	sl.text = "Анимация моря:"
+	sl.custom_minimum_size = Vector2(230, 0)
+	DesignTokens.apply_ui(sl, 12, "regular", DesignTokens.TEXT_PRIMARY)
+	sr.add_child(sl)
+	_sea_opt = OptionButton.new()
+	_sea_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sea_opt.add_item("Выкл (статичная вода)", 0)
+	_sea_opt.add_item("Обычный (волны и пена у берега)", 1)
+	_sea_opt.add_item("Высокий (волны, блики, живность, следы кораблей)", 2)
+	_sea_opt.item_selected.connect(func(idx: int):
+		GameBridge.set_sea_animation_quality(idx)
+		AudioSynth.play_click()
+	)
+	sr.add_child(_sea_opt)
+
+	var fr := HBoxContainer.new()
+	fr.add_theme_constant_override("separation", 8)
+	gvb.add_child(fr)
+	var fl := Label.new()
+	fl.text = "Фон территорий на карте:"
+	fl.custom_minimum_size = Vector2(230, 0)
+	DesignTokens.apply_ui(fl, 12, "regular", DesignTokens.TEXT_PRIMARY)
+	fr.add_child(fl)
+	_flag_fill_opt = OptionButton.new()
+	_flag_fill_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_flag_fill_opt.add_item("Цвет страны (и флаг по галочке в паспорте)", 0)
+	_flag_fill_opt.add_item("Флаги всех стран на карте мира", 1)
+	_flag_fill_opt.item_selected.connect(func(idx: int):
+		GameBridge.set_map_flag_fill_global(idx == 1)
+		AudioSynth.play_click()
+	)
+	fr.add_child(_flag_fill_opt)
+
 	_fs_check = CheckBox.new()
 	_fs_check.text = "Полноэкранный режим (переключение: %s)" % KeybindManager.get_badge_text("sys_fullscreen")
 	DesignTokens.apply_ui(_fs_check, 12, "medium", DesignTokens.TEXT_PRIMARY)
@@ -391,6 +450,12 @@ func _sync_general_controls() -> void:
 	if _zoom_slider != null:
 		_zoom_slider.set_value_no_signal(GameBridge.cam_zoom_speed)
 		_zoom_val_lbl.text = "%.1fx" % GameBridge.cam_zoom_speed
+	if _relief_opt != null:
+		_relief_opt.selected = clampi(GameBridge.map_relief_quality, 0, 2)
+	if _sea_opt != null:
+		_sea_opt.selected = clampi(GameBridge.sea_animation_quality, 0, 2)
+	if _flag_fill_opt != null:
+		_flag_fill_opt.selected = 1 if GameBridge.map_flag_fill_global else 0
 	if _fs_check != null:
 		var wm := DisplayServer.window_get_mode()
 		_fs_check.set_pressed_no_signal(wm == DisplayServer.WINDOW_MODE_FULLSCREEN or wm == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN)

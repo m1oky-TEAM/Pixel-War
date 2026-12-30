@@ -7,6 +7,7 @@ const TransferAidDialogScript := preload("res://scripts/ui/TransferAidDialog.gd"
 const TechTreeViewScript := preload("res://scripts/ui/TechTreeView.gd")
 const SettingsKeybindsDialogScript := preload("res://scripts/ui/SettingsKeybindsDialog.gd")
 const QuickHelpDialogScript := preload("res://scripts/ui/QuickHelpDialog.gd")
+const UnionDialogScript := preload("res://scripts/ui/UnionDialog.gd")
 
 var map_ctrl: WorldMapController
 var city_overlay: CityOverlay
@@ -25,6 +26,7 @@ var transfer_aid_dlg: Control
 var tech_tree_dlg: Control
 var settings_dlg: Control
 var quick_help_dlg: Control
+var union_dlg: Control
 
 # Clean Digital HQ sync/loading overlay for MP READY_BARRIER & RECONNECTING
 var _sync_overlay: PanelContainer
@@ -129,6 +131,10 @@ func _ready() -> void:
 	quick_help_dlg.name = "QuickHelpDialog"
 	ui_layer.add_child(quick_help_dlg)
 
+	union_dlg = UnionDialogScript.new()
+	union_dlg.name = "UnionDialog"
+	ui_layer.add_child(union_dlg)
+
 	_build_sync_overlay(ui_layer)
 
 	if not GameBridge.native_loaded:
@@ -136,7 +142,7 @@ func _ready() -> void:
 
 	hud.bind_controllers(map_ctrl, passport_dlg, country_action_dlg, war_analyzer_dlg, un_charter_dlg, military_base_dlg, peace_treaty_dlg, territory_deal_dlg, economy_trade_dlg)
 	if hud.has_method("bind_extended_dialogs"):
-		hud.bind_extended_dialogs(transfer_aid_dlg, tech_tree_dlg, settings_dlg, quick_help_dlg)
+		hud.bind_extended_dialogs(transfer_aid_dlg, tech_tree_dlg, settings_dlg, quick_help_dlg, union_dlg)
 
 	menu_lobby.start_modern_world.connect(_on_start_modern_world)
 	menu_lobby.start_custom_editor.connect(_on_start_custom_editor)
@@ -152,6 +158,11 @@ func _ready() -> void:
 		passport_dlg.pick_capital_on_map_requested.connect(func(cid: int):
 			if map_ctrl != null and map_ctrl.has_method("start_capital_pick_mode"):
 				map_ctrl.start_capital_pick_mode(cid)
+		)
+	if passport_dlg != null and passport_dlg.has_signal("open_union_requested"):
+		passport_dlg.open_union_requested.connect(func(aid: int):
+			if union_dlg != null and union_dlg.has_method("open_dialog"):
+				union_dlg.call("open_dialog", aid)
 		)
 	if map_ctrl != null and map_ctrl.has_signal("capital_region_picked"):
 		map_ctrl.capital_region_picked.connect(func(rid: int):
@@ -454,6 +465,8 @@ func _close_all_session_dialogs() -> void:
 		settings_dlg.close_dialog()
 	if quick_help_dlg != null:
 		quick_help_dlg.close_dialog()
+	if union_dlg != null:
+		union_dlg.close_dialog()
 
 
 func _show_sync_overlay(title_txt: String, detail_txt: String, reset_bar: bool = false) -> void:

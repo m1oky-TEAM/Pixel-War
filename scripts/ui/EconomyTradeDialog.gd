@@ -1646,10 +1646,19 @@ func _refresh_tab0_key_resources() -> void:
 	var g_home := int(snap.get("gold_home_qty", 0))
 	var g_for := int(snap.get("gold_foreign_qty", 0))
 	var g_frz := int(snap.get("gold_frozen_qty", 0))
-	_t0_summary_lbl.text = "Казна: %s (%s%s/д)  |  Золото (дом/заруб/замор): %.1f / %.1f / %.1f  |  Инфляция: %.1f%%  |  Рейтинг: %s  |  Внутр. долг: %s" % [
+	var union_cur_suffix := ""
+	if bool(snap.get("union_currency_active", false)):
+		var uc_code := str(snap.get("union_currency_code", ""))
+		var uc_name := str(snap.get("union_currency_name", ""))
+		var uc_disc := int(snap.get("union_currency_fx_discount_pct", 50))
+		var uc_eff := int(snap.get("union_currency_trade_bonus_pct", 3))
+		union_cur_suffix = "\nЕдиная валюта союза (%s): %s (%s) — скидка -%d%% на расчётные комиссии союза, +%d%% к торговой эффективности" % [
+			str(snap.get("union_name", "")), uc_name if uc_name != "" else uc_code, uc_code, uc_disc, uc_eff
+		]
+	_t0_summary_lbl.text = "Казна: %s (%s%s/д)  |  Золото (дом/заруб/замор): %.1f / %.1f / %.1f  |  Инфляция: %.1f%%  |  Рейтинг: %s  |  Внутр. долг: %s%s" % [
 		_fmt_money(tr_c), "+" if net_c >= 0 else "", _fmt_money(net_c),
 		float(g_home) / 100.0, float(g_for) / 100.0, float(g_frz) / 100.0,
-		float(inf_bps) / 100.0, rating, _fmt_money(dom_debt)
+		float(inf_bps) / 100.0, rating, _fmt_money(dom_debt), union_cur_suffix
 	]
 
 	var strip: Dictionary = GameBridge.sim.call("get_resource_strip_snapshot", cid) if GameBridge.sim.has_method("get_resource_strip_snapshot") else {}
