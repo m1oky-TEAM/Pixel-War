@@ -5,7 +5,7 @@
   "channel": "stable",
   "commit_sha": "",
   "build_number": 0,
-  "published_at": "2026-12-30T12:32:19Z",
+  "published_at": "2026-12-30T15:03:42Z",
   "release_base_url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0",
   "engine": {
     "version": "4.5.1-stable",
@@ -18,19 +18,19 @@
   "game_pck": {
     "path": "game.pck",
     "asset_name": "game.pck",
-    "size": 7827172,
-    "sha256": "b699a9ea37236685c35a243c0a8852930ddf87688979745dd8aa841d5ade3b30",
+    "size": 11294876,
+    "sha256": "2803940b4f7faeddcc45d5c7b6856131db8ca0880670d8b49c1953bb3f4039d0",
     "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/game.pck"
   },
   "native": {
-    "core_build_hash": "e97d63c2a986",
+    "core_build_hash": "efd0dbb491d5",
     "platforms": {
       "windows": [
         {
           "path": "bin/libpixelwar_core.windows.template_release.x86_64.dll",
           "asset_name": "libpixelwar_core.windows.template_release.x86_64.dll",
-          "size": 3106304,
-          "sha256": "e97d63c2a9863b2d5bd5dcecf0e651c506a0e56be36c1c9c48c8519b61cf4def",
+          "size": 6290944,
+          "sha256": "efd0dbb491d5b4028a0454585adae1a100bf3c5f72330bbb51136f28e33449dc",
           "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/libpixelwar_core.windows.template_release.x86_64.dll"
         },
         {
