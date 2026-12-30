@@ -29,6 +29,7 @@ var _tier2_ids: PackedInt32Array = PackedInt32Array()
 var _buckets_t3: Array = []
 var _buckets_t4: Array = []
 
+var _country_cids: PackedInt32Array = PackedInt32Array()
 var _country_pos: PackedVector2Array = PackedVector2Array()
 var _country_span: PackedFloat32Array = PackedFloat32Array()
 var _country_area: PackedFloat32Array = PackedFloat32Array()
@@ -134,28 +135,56 @@ func load_cities_compact(json_path: String, grid_w: int, grid_h: int, scale_val:
 
 func load_country_labels(countries_summary: Array, scale_val: float) -> void:
 	map_scale = scale_val
-	var sorted: Array = countries_summary.duplicate()
-	sorted.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+	var filtered: Array = []
+	for item in countries_summary:
+		if not (item is Dictionary):
+			continue
+		var d: Dictionary = item
+		if float(d.get("area_px", 0.0)) <= 0.0:
+			continue
+		if d.has("alive") and not bool(d.get("alive", true)):
+			continue
+		filtered.append(d)
+	filtered.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		var aa := float(a.get("area_px", 100))
 		var ab := float(b.get("area_px", 100))
 		if absf(aa - ab) > 1.0:
 			return aa > ab
 		return float(a.get("gdp", 0.0)) > float(b.get("gdp", 0.0))
 	)
-	var n := sorted.size()
+	var n := filtered.size()
+	_country_cids.resize(n)
 	_country_pos.resize(n)
 	_country_span.resize(n)
 	_country_area.resize(n)
 	_country_names.resize(n)
 	for i in range(n):
-		var c: Dictionary = sorted[i]
+		var c: Dictionary = filtered[i]
 		var lx := float(c.get("label_x", c.get("cap_x", 0.0)))
 		var ly := float(c.get("label_y", c.get("cap_y", 0.0)))
+		_country_cids[i] = int(c.get("id", 0))
 		_country_pos[i] = Vector2(lx * map_scale, ly * map_scale)
 		_country_span[i] = float(c.get("label_span", 80.0)) * map_scale
 		_country_area[i] = float(c.get("area_px", 100))
 		_country_names[i] = str(c.get("name", "")).to_upper()
 	queue_redraw()
+
+
+func get_country_label_entry(cid: int) -> Dictionary:
+	var inv_s := 1.0 / maxf(0.001, map_scale)
+	for i in range(_country_cids.size()):
+		if _country_cids[i] == cid:
+			return {
+				"found": true,
+				"id": cid,
+				"name": _country_names[i],
+				"grid_x": _country_pos[i].x * inv_s,
+				"grid_y": _country_pos[i].y * inv_s,
+				"world_pos": _country_pos[i],
+				"span": _country_span[i] * inv_s,
+				"area_px": _country_area[i],
+			}
+	return {"found": false, "id": cid}
 
 
 func _clear_cities() -> void:

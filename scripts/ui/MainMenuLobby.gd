@@ -26,6 +26,58 @@ var _pending_mp_mode: String = "solo"
 var _pending_host_ip: String = ""
 var _pending_save_path: String = ""
 
+# Live 3D-relief Digital HQ backdrop & 2.5D animation state
+const MENU_SECTORS := [
+	{"name": "АЛЬПЫ / ЕВРОПА", "tag": "АЛЬПЫ", "uv": Vector2(0.533, 0.271), "zoom": 2.75},
+	{"name": "КАВКАЗ / ВОСТОК", "tag": "КАВКАЗ", "uv": Vector2(0.625, 0.342), "zoom": 2.65},
+	{"name": "ГИМАЛАИ / АЗИЯ", "tag": "ГИМАЛАИ", "uv": Vector2(0.728, 0.356), "zoom": 2.55},
+	{"name": "УРАЛ / ЕВРАЗИЯ", "tag": "УРАЛ", "uv": Vector2(0.633, 0.211), "zoom": 2.60},
+]
+const HQ_TACTICAL_HUBS := [
+	Vector2(0.499, 0.228), # London
+	Vector2(0.535, 0.270), # Milan / Alps
+	Vector2(0.580, 0.303), # Istanbul
+	Vector2(0.624, 0.298), # Tbilisi / Caucasus
+	Vector2(0.643, 0.340), # Tehran
+	Vector2(0.630, 0.418), # Riyadh
+	Vector2(0.714, 0.389), # New Delhi / Himalayas
+	Vector2(0.823, 0.310), # Beijing
+	Vector2(0.604, 0.199), # Moscow
+]
+const HQ_TACTICAL_ARCS := [
+	[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [4, 6], [6, 7], [1, 8], [8, 3]
+]
+
+var _menu_world_tex: Texture2D = null
+var _menu_relief_tex: Texture2D = null
+var _brand_logo_tex: Texture2D = null
+var _bg_shader_rect: ColorRect = null
+var _bg_shader_mat: ShaderMaterial = null
+var _tactical_bg_canvas: Control = null
+var _start_left_rail: PanelContainer = null
+var _start_telemetry_panel: PanelContainer = null
+var _sector_title_lbl: Label = null
+var _sector_coord_lbl: Label = null
+var _sector_btns: Array[Button] = []
+var _start_menu_entries: Array = []
+var _start_brand_plate: Control = null
+var _start_brand_inner: Control = null
+var _start_foot_lbl: Label = null
+var _settings_relief_opt: OptionButton = null
+var _active_screen_key: String = "start"
+
+var _menu_time: float = 0.0
+var _enter_anim_time: float = 0.0
+var _enter_anim_active: bool = false
+var _cam_uv_cur: Vector2 = Vector2(0.533, 0.271)
+var _cam_zoom_cur: float = 2.75
+var _sector_manual_idx: int = -1
+var _sector_manual_timer: float = 0.0
+var _parallax_cur: Vector2 = Vector2.ZERO
+var _parallax_target: Vector2 = Vector2.ZERO
+var _dust_motes: Array = []
+var _tactical_font: Font = null
+
 # Preview map & clickable country ID lookup (compact 640x320 Image -> < 850 KB RAM)
 var _preview_tex: Texture2D = null
 var _id_lookup_img: Image = null
@@ -162,11 +214,16 @@ var _probe_timer: float = 0.0
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_tactical_font = IconLibrary.get_mono_font(false)
+	_init_dust_motes()
 	_load_preview_assets()
 	_build_all_screens()
 	_show_screen("start")
+	visibility_changed.connect(_on_lobby_visibility_changed)
+	GameBridge.graphics_settings_changed.connect(_on_graphics_settings_changed)
 	get_viewport().size_changed.connect(_apply_menu_responsive_layout)
 	call_deferred("_apply_menu_responsive_layout")
+	_on_lobby_visibility_changed()
 	_scan_radmin_quietly()
 	_refresh_save_list()
 	if GameBridge.radmin != null:
@@ -202,17 +259,29 @@ func _load_preview_assets() -> void:
 			_default_country_meta_by_id = _country_meta_by_id.duplicate(true)
 			_default_pop_by_cid = _pop_by_cid.duplicate(true)
 
-	var prev_path := "res://data/world_map/preview_political.png"
-	if FileAccess.file_exists(prev_path):
-		var pf := FileAccess.open(prev_path, FileAccess.READ)
-		var pi := Image.new()
-		if pi.load_png_from_buffer(pf.get_buffer(pf.get_length())) == OK:
-			_preview_tex = ImageTexture.create_from_image(pi)
-		pf.close()
-	elif ResourceLoader.exists(prev_path):
-		var ptex := load(prev_path) as Texture2D
-		if ptex != null:
-			_preview_tex = ptex
+	if ResourceLoader.exists("res://data/world_map/menu_world_hq.png"):
+		_menu_world_tex = load("res://data/world_map/menu_world_hq.png") as Texture2D
+	if ResourceLoader.exists("res://data/world_map/relief_baked.png"):
+		_menu_relief_tex = load("res://data/world_map/relief_baked.png") as Texture2D
+	if ResourceLoader.exists("res://assets/branding/pixel-war_logo_256.png"):
+		_brand_logo_tex = load("res://assets/branding/pixel-war_logo_256.png") as Texture2D
+	elif ResourceLoader.exists("res://assets/branding/pixel-war_logo.png"):
+		_brand_logo_tex = load("res://assets/branding/pixel-war_logo.png") as Texture2D
+
+	if _menu_world_tex != null:
+		_preview_tex = _menu_world_tex
+	else:
+		var prev_path := "res://data/world_map/preview_political.png"
+		if ResourceLoader.exists(prev_path):
+			var ptex := load(prev_path) as Texture2D
+			if ptex != null:
+				_preview_tex = ptex
+		elif FileAccess.file_exists(prev_path):
+			var pf := FileAccess.open(prev_path, FileAccess.READ)
+			var pi := Image.new()
+			if pi.load_png_from_buffer(pf.get_buffer(pf.get_length())) == OK:
+				_preview_tex = ImageTexture.create_from_image(pi)
+			pf.close()
 
 	# Load compact downscaled ownership ID map for instant mouse click -> country selection on preview map
 	var own_path := "res://data/world_map/ownership_init.png"
@@ -275,27 +344,76 @@ func _make_stat_pill(parent: Control, title_txt: String, icon_name: String) -> L
 	return vl
 
 
+func _init_dust_motes() -> void:
+	_dust_motes.clear()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20260412
+	for i in range(26):
+		_dust_motes.append({
+			"pos": Vector2(rng.randf(), rng.randf()),
+			"vel": Vector2(rng.randf_range(0.004, 0.014), rng.randf_range(-0.009, -0.002)),
+			"depth": rng.randf_range(0.45, 1.35),
+			"size": rng.randf_range(1.1, 2.3),
+			"phase": rng.randf_range(0.0, TAU),
+			"warm": (i % 3 != 0),
+		})
+
+
+func _on_lobby_visibility_changed() -> void:
+	var active := visible
+	set_process(active)
+	if _bg_shader_rect != null:
+		_bg_shader_rect.visible = active
+	if _tactical_bg_canvas != null:
+		_tactical_bg_canvas.visible = active and _active_screen_key == "start"
+	if active and _active_screen_key == "start":
+		_trigger_start_entrance()
+
+
+func _on_graphics_settings_changed() -> void:
+	if _bg_shader_mat != null:
+		_bg_shader_mat.set_shader_parameter("relief_quality", GameBridge.map_relief_quality)
+	if _settings_relief_opt != null:
+		_settings_relief_opt.selected = clampi(GameBridge.map_relief_quality, 0, 2)
+
+
 func _build_all_screens() -> void:
-	# Styled global backdrop: warm dark graphite table + muted political world map + tactical vignette
+	# Live aspect-preserving COVER 3D-relief GPU map backdrop (zero stretching on 4:3, 16:9, 16:10, 21:9!)
 	var bg_base := ColorRect.new()
 	bg_base.color = Color("#0D0E0C")
 	bg_base.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg_base.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bg_base)
 
-	if _preview_tex != null:
-		var bg_map := TextureRect.new()
-		bg_map.texture = _preview_tex
-		bg_map.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		bg_map.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		bg_map.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-		bg_map.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		bg_map.modulate = Color(0.52, 0.51, 0.46, 0.34)
-		add_child(bg_map)
+	var bg_sh: Shader = load("res://shaders/menu_hq_backdrop.gdshader") as Shader if ResourceLoader.exists("res://shaders/menu_hq_backdrop.gdshader") else null
+	if bg_sh != null and _menu_world_tex != null and _menu_relief_tex != null:
+		_bg_shader_mat = ShaderMaterial.new()
+		_bg_shader_mat.shader = bg_sh
+		_bg_shader_mat.set_shader_parameter("menu_world_tex", _menu_world_tex)
+		_bg_shader_mat.set_shader_parameter("relief_tex", _menu_relief_tex)
+		_bg_shader_mat.set_shader_parameter("viewport_size", Vector2(1600.0, 900.0))
+		_bg_shader_mat.set_shader_parameter("cam_center_uv", _cam_uv_cur)
+		_bg_shader_mat.set_shader_parameter("cam_zoom", _cam_zoom_cur)
+		_bg_shader_mat.set_shader_parameter("parallax_uv", Vector2.ZERO)
+		_bg_shader_mat.set_shader_parameter("time_sec", 0.0)
+		_bg_shader_mat.set_shader_parameter("scrim_strength", 0.0)
+		_bg_shader_mat.set_shader_parameter("relief_quality", GameBridge.map_relief_quality)
 
-	var scrim := ColorRect.new()
-	scrim.color = Color(0.06, 0.063, 0.056, 0.68)
-	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(scrim)
+		_bg_shader_rect = ColorRect.new()
+		_bg_shader_rect.name = "MenuReliefBackdrop"
+		_bg_shader_rect.color = Color.WHITE
+		_bg_shader_rect.material = _bg_shader_mat
+		_bg_shader_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_bg_shader_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(_bg_shader_rect)
+
+	# Tactical overlay layer: world-locked command arcs, compass ticks, and ambient parallax motes
+	_tactical_bg_canvas = Control.new()
+	_tactical_bg_canvas.name = "MenuTacticalAtmosphere"
+	_tactical_bg_canvas.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_tactical_bg_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tactical_bg_canvas.draw.connect(_draw_tactical_bg_atmosphere)
+	add_child(_tactical_bg_canvas)
 
 	_build_start_screen()
 	_build_country_select_screen()
@@ -305,44 +423,56 @@ func _build_all_screens() -> void:
 
 
 # =========================================================================
-# SCREEN 1: TACTICAL COMMAND TABLE START SCREEN
+# SCREEN 1: DIGITAL HQ COMMAND TABLE START SCREEN (2.5D ANIMATED)
 # =========================================================================
 func _build_start_screen() -> void:
 	_screen_start = Control.new()
 	_screen_start.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(_screen_start)
+	_start_menu_entries.clear()
+	_sector_btns.clear()
 
-	var left_rail := PanelContainer.new()
-	left_rail.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
-	left_rail.offset_left = 44
-	left_rail.offset_top = 42
-	left_rail.offset_right = 444
-	left_rail.offset_bottom = -42
-	left_rail.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(26, 24))
-	DesignTokens.attach_glass_blur(left_rail, 0.86, 2.0, DesignTokens.BORDER_HOVER, true)
-	DesignTokens.attach_corner_ticks(left_rail, DesignTokens.ACCENT_AMBER, 12.0, 1.5)
-	_screen_start.add_child(left_rail)
+	_start_left_rail = PanelContainer.new()
+	_start_left_rail.name = "StartLeftRail"
+	_start_left_rail.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
+	_start_left_rail.offset_left = 44
+	_start_left_rail.offset_top = 38
+	_start_left_rail.offset_right = 448
+	_start_left_rail.offset_bottom = -38
+	_start_left_rail.add_theme_stylebox_override("panel", DesignTokens.make_flat(Color(0.082, 0.086, 0.078, 0.88), DesignTokens.BORDER_HOVER, 1, 1, 24, 22, 10))
+	DesignTokens.attach_glass_blur(_start_left_rail, 0.84, 2.2, DesignTokens.BORDER_HOVER, true)
+	DesignTokens.attach_corner_ticks(_start_left_rail, DesignTokens.ACCENT_AMBER, 12.0, 1.5)
+	_screen_start.add_child(_start_left_rail)
 
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 12)
-	left_rail.add_child(vb)
+	vb.add_theme_constant_override("separation", 10)
+	_start_left_rail.add_child(vb)
 
-	var brand_plate := PanelContainer.new()
-	brand_plate.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(14, 12))
-	DesignTokens.attach_chamfer_header(brand_plate, DesignTokens.BG_RECESSED, DesignTokens.ACCENT_AMBER, 12.0)
-	vb.add_child(brand_plate)
+	# Brand plate with authentic green logo (NEVER recolored!) + dynamic project version
+	_start_brand_plate = PanelContainer.new()
+	_start_brand_plate.clip_contents = true
+	_start_brand_plate.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(Color(0.062, 0.066, 0.058, 0.94), DesignTokens.ACCENT_AMBER, 3, 1, 1, 1, 1, 14, 12))
+	vb.add_child(_start_brand_plate)
 
 	var brand_row := HBoxContainer.new()
-	brand_row.add_theme_constant_override("separation", 12)
-	brand_plate.add_child(brand_row)
+	brand_row.add_theme_constant_override("separation", 14)
+	brand_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_start_brand_plate.add_child(brand_row)
+	_start_brand_inner = brand_row
 
-	var g_ic := TextureRect.new()
-	g_ic.texture = IconLibrary.get_icon("globe")
-	g_ic.custom_minimum_size = Vector2(38, 38)
-	g_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	g_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	g_ic.modulate = DesignTokens.ACCENT_AMBER
-	brand_row.add_child(g_ic)
+	var logo_frame := PanelContainer.new()
+	logo_frame.custom_minimum_size = Vector2(54, 54)
+	logo_frame.add_theme_stylebox_override("panel", DesignTokens.make_flat(Color(0.05, 0.055, 0.05, 0.96), DesignTokens.BORDER_GRID, 1, 1, 4, 4))
+	brand_row.add_child(logo_frame)
+
+	var logo_ic := TextureRect.new()
+	logo_ic.name = "BrandLogoIcon"
+	logo_ic.texture = _brand_logo_tex if _brand_logo_tex != null else IconLibrary.get_icon("globe")
+	logo_ic.custom_minimum_size = Vector2(44, 44)
+	logo_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	logo_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	logo_ic.modulate = Color.WHITE # Authentic green brand emblem — strictly preserved without recoloring!
+	logo_frame.add_child(logo_ic)
 
 	var tbox := VBoxContainer.new()
 	tbox.add_theme_constant_override("separation", 2)
@@ -355,41 +485,120 @@ func _build_start_screen() -> void:
 	tbox.add_child(title)
 
 	var sub := Label.new()
-	sub.text = "Глобальная стратегия в реальном времени"
+	sub.text = "Глобальная стратегия"
 	DesignTokens.apply_ui(sub, 12, "medium", DesignTokens.TEXT_SECONDARY)
 	tbox.add_child(sub)
 
+	var ver_lbl := Label.new()
+	ver_lbl.text = "ВЕРСИЯ %s  //  ЦИФРОВОЙ ШТАБ" % GameBridge.get_display_version()
+	DesignTokens.apply_mono(ver_lbl, 10, true, DesignTokens.ACCENT_AMBER)
+	tbox.add_child(ver_lbl)
+
 	var spacer_top := Control.new()
-	spacer_top.custom_minimum_size = Vector2(0, 4)
+	spacer_top.custom_minimum_size = Vector2(0, 6)
 	vb.add_child(spacer_top)
 
+	# Navigation buttons with stationary outer hitbox + mouse-ignored animated inner visual & amber accent bar
 	var menu_items := [
-		["ОДИНОЧНАЯ ИГРА", "play", true, "solo"],
-		["Сетевая игра (Radmin VPN)", "network", false, "mp"],
-		["Загрузить сохранение", "load", false, "saves"],
-		["Редактор своей страны и карты", "edit", false, "editor"],
-		["Настройки", "settings", false, "settings"],
-		["Выход", "close", false, "quit"],
+		["ОДИНОЧНАЯ ИГРА", "play", true, "solo", "01"],
+		["МУЛЬТИПЛЕЕР", "network", false, "mp", "02"],
+		["СОХРАНЁННЫЕ ПАРТИИ", "load", false, "saves", "03"],
+		["РЕДАКТОР КАРТЫ", "edit", false, "editor", "04"],
+		["НАСТРОЙКИ", "settings", false, "settings", "05"],
+		["ВЫХОД", "close", false, "quit", "06"],
 	]
 
-	for item in menu_items:
+	for idx in range(menu_items.size()):
+		var item: Array = menu_items[idx]
+		var is_primary := bool(item[2])
+		var act_key := str(item[3])
+
 		var btn := Button.new()
-		btn.text = "  " + str(item[0])
-		btn.icon = IconLibrary.get_icon(str(item[1]))
-		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.custom_minimum_size = Vector2(0, 46)
-		if bool(item[2]):
-			DesignTokens.style_chamfer_cta(btn, "amber", 10.0, 16, 8)
-			btn.add_theme_font_size_override("font_size", 15)
+		btn.name = "MenuBtn_%s" % act_key
+		btn.text = ""
+		btn.clip_contents = true
+		btn.custom_minimum_size = Vector2(0, 48 if is_primary else 44)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.set_meta("label_text", str(item[0]))
+		if is_primary:
+			DesignTokens.style_chamfer_cta(btn, "amber", 10.0, 0, 0)
 		else:
-			DesignTokens.style_button(btn, "normal", 14, 8)
-			DesignTokens.apply_ui(btn, 14, "medium", DesignTokens.TEXT_PRIMARY)
-		var act_key: String = str(item[3])
+			var n_bg := Color(0.11, 0.116, 0.104, 0.90)
+			var h_bg := Color(0.16, 0.155, 0.132, 0.95)
+			var p_bg := Color(0.085, 0.088, 0.080, 0.96)
+			btn.add_theme_stylebox_override("normal", DesignTokens.make_flat(n_bg, DesignTokens.BORDER_GRID, 1, 1, 0, 0))
+			btn.add_theme_stylebox_override("hover", DesignTokens.make_flat(h_bg, DesignTokens.ACCENT_AMBER, 1, 1, 0, 0))
+			btn.add_theme_stylebox_override("pressed", DesignTokens.make_flat(p_bg, DesignTokens.ACCENT_AMBER, 1, 1, 0, 0))
+			btn.add_theme_stylebox_override("focus", DesignTokens.make_flat(h_bg, DesignTokens.ACCENT_AMBER, 1, 1, 0, 0))
+
+		# Animated left amber indicator bar (strictly visual, mouse_filter=IGNORE)
+		var accent_bar := ColorRect.new()
+		accent_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		accent_bar.color = DesignTokens.ACCENT_AMBER
+		accent_bar.anchor_left = 0.0
+		accent_bar.anchor_right = 0.0
+		accent_bar.anchor_top = 0.10
+		accent_bar.anchor_bottom = 0.90
+		accent_bar.offset_left = 0.0
+		accent_bar.offset_right = 3.5 if is_primary else 0.0
+		btn.add_child(accent_bar)
+
+		# Inner visual row that glides smoothly via anchor offsets while outer Button hitbox stays 100% fixed!
+		var inner_pad := MarginContainer.new()
+		inner_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		inner_pad.add_theme_constant_override("margin_left", 16)
+		inner_pad.add_theme_constant_override("margin_right", 14)
+		inner_pad.add_theme_constant_override("margin_top", 4)
+		inner_pad.add_theme_constant_override("margin_bottom", 4)
+		btn.add_child(inner_pad)
+		inner_pad.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+		var row := HBoxContainer.new()
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.alignment = BoxContainer.ALIGNMENT_CENTER
+		row.add_theme_constant_override("separation", 12)
+		inner_pad.add_child(row)
+
+		var ic := TextureRect.new()
+		ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ic.texture = IconLibrary.get_icon(str(item[1]))
+		ic.custom_minimum_size = Vector2(18, 18)
+		ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ic.modulate = DesignTokens.ACCENT_AMBER if is_primary else (DesignTokens.ACCENT_RED if act_key == "quit" else DesignTokens.ACCENT_AMBER)
+		row.add_child(ic)
+
+		var lbl := Label.new()
+		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lbl.text = str(item[0])
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.clip_text = true
+		lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		if is_primary:
+			DesignTokens.apply_display(lbl, 15, true, DesignTokens.TEXT_BRIGHT)
+		else:
+			DesignTokens.apply_display(lbl, 13, true, DesignTokens.TEXT_PRIMARY)
+		row.add_child(lbl)
+
+		var idx_lbl := Label.new()
+		idx_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		idx_lbl.text = str(item[4])
+		DesignTokens.apply_mono(idx_lbl, 10, true, DesignTokens.ACCENT_AMBER if is_primary else DesignTokens.TEXT_SECONDARY)
+		row.add_child(idx_lbl)
+
 		btn.pressed.connect(func():
 			AudioSynth.play_click()
 			_on_start_menu_action(act_key)
 		)
 		vb.add_child(btn)
+		_start_menu_entries.append({
+			"btn": btn,
+			"visual": inner_pad,
+			"bar": accent_bar,
+			"hover_t": 0.0,
+			"enter_delay": 0.06 + float(idx) * 0.045,
+			"is_primary": is_primary,
+		})
 
 	var sp_bot := Control.new()
 	sp_bot.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -397,10 +606,178 @@ func _build_start_screen() -> void:
 
 	vb.add_child(HSeparator.new())
 
-	var foot := Label.new()
-	foot.text = "СОВРЕМЕННЫЙ МИР  //  %d ГОСУДАРСТВ" % _meta_countries.size()
-	DesignTokens.apply_mono(foot, 11, false, DesignTokens.TEXT_SECONDARY)
-	vb.add_child(foot)
+	_start_foot_lbl = Label.new()
+	_start_foot_lbl.text = "СОВРЕМЕННЫЙ МИР  //  %d ГОСУДАРСТВ" % _meta_countries.size()
+	DesignTokens.apply_mono(_start_foot_lbl, 11, false, DesignTokens.TEXT_SECONDARY)
+	vb.add_child(_start_foot_lbl)
+
+	# Bottom-right compact HQ sector telemetry & quick relief camera switcher
+	_start_telemetry_panel = PanelContainer.new()
+	_start_telemetry_panel.name = "StartSectorTelemetry"
+	_start_telemetry_panel.anchor_left = 1.0
+	_start_telemetry_panel.anchor_right = 1.0
+	_start_telemetry_panel.anchor_top = 1.0
+	_start_telemetry_panel.anchor_bottom = 1.0
+	_start_telemetry_panel.offset_left = -354
+	_start_telemetry_panel.offset_right = -28
+	_start_telemetry_panel.offset_top = -104
+	_start_telemetry_panel.offset_bottom = -28
+	_start_telemetry_panel.add_theme_stylebox_override("panel", DesignTokens.make_flat(Color(0.075, 0.080, 0.072, 0.84), DesignTokens.BORDER_GRID, 1, 1, 12, 9))
+	DesignTokens.attach_corner_ticks(_start_telemetry_panel, DesignTokens.ACCENT_AMBER, 8.0, 1.2)
+	_screen_start.add_child(_start_telemetry_panel)
+
+	var tvb := VBoxContainer.new()
+	tvb.add_theme_constant_override("separation", 6)
+	_start_telemetry_panel.add_child(tvb)
+
+	var thdr := HBoxContainer.new()
+	thdr.add_theme_constant_override("separation", 8)
+	tvb.add_child(thdr)
+
+	_sector_title_lbl = Label.new()
+	_sector_title_lbl.text = "СЕКТОР: АЛЬПЫ И ЕВРОПА"
+	_sector_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sector_title_lbl.clip_text = true
+	DesignTokens.apply_display(_sector_title_lbl, 11, true, DesignTokens.ACCENT_AMBER)
+	thdr.add_child(_sector_title_lbl)
+
+	_sector_coord_lbl = Label.new()
+	_sector_coord_lbl.text = "45.5° N  //  12.0° E"
+	DesignTokens.apply_mono(_sector_coord_lbl, 10, false, DesignTokens.TEXT_SECONDARY)
+	thdr.add_child(_sector_coord_lbl)
+
+	var srow := HBoxContainer.new()
+	srow.add_theme_constant_override("separation", 5)
+	tvb.add_child(srow)
+	for si in range(3):
+		var sdef: Dictionary = MENU_SECTORS[si]
+		var sb := Button.new()
+		sb.text = str(sdef["tag"])
+		sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sb.custom_minimum_size = Vector2(0, 24)
+		DesignTokens.style_button(sb, "recessed", 6, 2)
+		DesignTokens.apply_mono(sb, 10, true, DesignTokens.TEXT_PRIMARY)
+		var cap_si := si
+		sb.pressed.connect(func():
+			_sector_manual_idx = cap_si
+			_sector_manual_timer = 14.0
+			_update_sector_btn_styles(cap_si)
+			AudioSynth.play_click()
+		)
+		srow.add_child(sb)
+		_sector_btns.append(sb)
+	_update_sector_btn_styles(0)
+	_trigger_start_entrance()
+
+
+func _update_sector_btn_styles(active_idx: int) -> void:
+	for i in range(_sector_btns.size()):
+		DesignTokens.style_button(_sector_btns[i], "amber" if i == active_idx else "recessed", 6, 2)
+
+
+func _trigger_start_entrance() -> void:
+	_enter_anim_time = 0.0
+	_enter_anim_active = true
+	if _start_brand_inner != null:
+		_start_brand_inner.modulate.a = 0.0
+	for entry in _start_menu_entries:
+		var vis: Control = entry["visual"]
+		if vis != null:
+			vis.offset_left = -18.0
+			vis.offset_right = -18.0
+			vis.modulate.a = 0.0
+	if _start_foot_lbl != null:
+		_start_foot_lbl.modulate.a = 0.0
+
+
+func _map_uv_to_screen(muv: Vector2, vp: Vector2) -> Vector2:
+	var vp_aspect := maxf(0.5, vp.x / maxf(1.0, vp.y))
+	var eff_zoom := maxf(1.08, _cam_zoom_cur)
+	var v_span := 1.0 / eff_zoom
+	var u_span := v_span * vp_aspect * 0.5
+	var center_u := _cam_uv_cur.x + _parallax_cur.x
+	var center_v := _cam_uv_cur.y + _parallax_cur.y
+	var du := fposmod(muv.x - center_u + 0.5, 1.0) - 0.5
+	var dv := muv.y - center_v
+	return Vector2((0.5 + du / u_span) * vp.x, (0.5 + dv / v_span) * vp.y)
+
+
+func _draw_tactical_bg_atmosphere() -> void:
+	if _tactical_bg_canvas == null or not _tactical_bg_canvas.visible:
+		return
+	var vp := _tactical_bg_canvas.size
+	if vp.x < 100.0 or vp.y < 100.0:
+		return
+
+	# 1. Subtle world-locked command arcs & regional HQ hub reticles
+	var arc_col := Color(0.85, 0.61, 0.15, 0.22)
+	var pulse_col := Color(0.95, 0.78, 0.36, 0.62)
+	var hub_col := Color(0.88, 0.66, 0.22, 0.42)
+	var view_pad := Rect2(Vector2(-120, -120), vp + Vector2(240, 240))
+
+	for ai in range(HQ_TACTICAL_ARCS.size()):
+		var pair: Array = HQ_TACTICAL_ARCS[ai]
+		var p0 := _map_uv_to_screen(HQ_TACTICAL_HUBS[int(pair[0])], vp)
+		var p2 := _map_uv_to_screen(HQ_TACTICAL_HUBS[int(pair[1])], vp)
+		if not view_pad.has_point(p0) and not view_pad.has_point(p2):
+			continue
+		if p0.distance_to(p2) > vp.x * 1.15:
+			continue
+		var mid := (p0 + p2) * 0.5
+		var perp := (p2 - p0).orthogonal().normalized()
+		if perp.y > 0.0:
+			perp = -perp
+		var ctrl := mid + perp * minf(68.0, p0.distance_to(p2) * 0.22)
+		var segs := 18
+		var prev := p0
+		for s in range(1, segs + 1):
+			var t := float(s) / float(segs)
+			var omt := 1.0 - t
+			var pt := omt * omt * p0 + 2.0 * omt * t * ctrl + t * t * p2
+			if (s & 1) == 1:
+				_tactical_bg_canvas.draw_line(prev, pt, arc_col, 1.1, true)
+			prev = pt
+		# Traveling signal pulse along arc
+		var pt_t := fposmod(_menu_time * 0.16 + float(ai) * 0.23, 1.0)
+		var pomt := 1.0 - pt_t
+		var sig_pt := pomt * pomt * p0 + 2.0 * pomt * pt_t * ctrl + pt_t * pt_t * p2
+		if view_pad.has_point(sig_pt):
+			_tactical_bg_canvas.draw_circle(sig_pt, 2.2, pulse_col)
+			_tactical_bg_canvas.draw_arc(sig_pt, 5.2, 0.0, TAU, 12, Color(0.95, 0.78, 0.36, 0.24), 1.0, true)
+
+	for hub_uv: Vector2 in HQ_TACTICAL_HUBS:
+		var hp := _map_uv_to_screen(hub_uv, vp)
+		if not view_pad.has_point(hp):
+			continue
+		_tactical_bg_canvas.draw_arc(hp, 4.0, 0.0, TAU, 14, hub_col, 1.0, true)
+		_tactical_bg_canvas.draw_rect(Rect2(hp - Vector2(1.5, 1.5), Vector2(3.0, 3.0)), Color(0.94, 0.88, 0.74, 0.55), true)
+
+	# 2. Delicate top-right HQ staff ruler / meridian ticks
+	var tick_col := Color(0.74, 0.68, 0.54, 0.22)
+	var ruler_x0 := maxf(470.0, vp.x * 0.36)
+	var ruler_x1 := vp.x - 28.0
+	if ruler_x1 - ruler_x0 > 180.0:
+		_tactical_bg_canvas.draw_line(Vector2(ruler_x0, 22.0), Vector2(ruler_x1, 22.0), tick_col, 1.0)
+		var x_cur := ruler_x0
+		var ti := 0
+		while x_cur <= ruler_x1:
+			var h_tick := 7.0 if (ti % 4 == 0) else 3.5
+			_tactical_bg_canvas.draw_line(Vector2(x_cur, 22.0), Vector2(x_cur, 22.0 + h_tick), tick_col, 1.0)
+			x_cur += 28.0
+			ti += 1
+
+	# 3. Multi-depth ambient amber/ivory dust motes with gentle cursor parallax
+	var para_px := _parallax_cur * Vector2(vp.x * 3.8, vp.y * 3.8)
+	for m in _dust_motes:
+		var mp: Vector2 = m["pos"]
+		var depth: float = float(m["depth"])
+		var sz: float = float(m["size"])
+		var phase: float = float(m["phase"])
+		var sx := fposmod(mp.x * vp.x - para_px.x * depth, vp.x)
+		var sy := fposmod(mp.y * vp.y - para_px.y * depth, vp.y)
+		var alpha := (0.14 + 0.14 * sin(_menu_time * 0.9 + phase)) * clampf(sx / maxf(1.0, vp.x * 0.45), 0.25, 1.0)
+		var col := Color(0.92, 0.70, 0.28, alpha) if bool(m["warm"]) else Color(0.88, 0.86, 0.78, alpha * 0.75)
+		_tactical_bg_canvas.draw_circle(Vector2(sx, sy), sz, col)
 
 
 func _on_start_menu_action(act_key: String) -> void:
@@ -1438,6 +1815,27 @@ func _build_settings_screen() -> void:
 	zm_sl.value_changed.connect(func(v): GameBridge.cam_zoom_speed = float(v))
 	zm_row.add_child(zm_l); zm_row.add_child(zm_sl)
 
+	# 3D Map Relief quality
+	var rel_row := HBoxContainer.new()
+	rel_row.add_theme_constant_override("separation", 12)
+	vb.add_child(rel_row)
+	var rel_l := Label.new()
+	rel_l.text = "Рельеф карты (3D):"
+	rel_l.custom_minimum_size = Vector2(215, 0)
+	DesignTokens.apply_ui(rel_l, 12, "medium", DesignTokens.TEXT_SECONDARY)
+	_settings_relief_opt = OptionButton.new()
+	_settings_relief_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_relief_opt.add_item("Выкл (плоская карта)", 0)
+	_settings_relief_opt.add_item("Обычный (нормали + AO)", 1)
+	_settings_relief_opt.add_item("Высокий (нормали + AO + тени)", 2)
+	_settings_relief_opt.selected = clampi(GameBridge.map_relief_quality, 0, 2)
+	_settings_relief_opt.item_selected.connect(func(idx: int):
+		GameBridge.set_map_relief_quality(idx)
+		AudioSynth.play_click()
+	)
+	rel_row.add_child(rel_l)
+	rel_row.add_child(_settings_relief_opt)
+
 	# Sound mute
 	var mute_cb := CheckBox.new()
 	mute_cb.text = "Включить звуковые эффекты"
@@ -1478,11 +1876,20 @@ func _build_settings_screen() -> void:
 # SCREEN NAVIGATION & COUNTRY SELECTION LOGIC
 # =========================================================================
 func _show_screen(key: String) -> void:
+	_active_screen_key = key
 	_screen_start.visible = (key == "start")
 	_screen_select.visible = (key == "select")
 	_screen_mp.visible = (key == "mp")
 	_screen_saves.visible = (key == "saves")
 	_screen_settings.visible = (key == "settings")
+	if _tactical_bg_canvas != null:
+		_tactical_bg_canvas.visible = visible and (key == "start")
+	if _bg_shader_mat != null:
+		_bg_shader_mat.set_shader_parameter("scrim_strength", 0.0 if key == "start" else 0.62)
+	if key == "start" and visible:
+		_trigger_start_entrance()
+	if key == "settings" and _settings_relief_opt != null:
+		_settings_relief_opt.selected = clampi(GameBridge.map_relief_quality, 0, 2)
 	if key == "select" and _map_canvas != null:
 		_map_canvas.queue_redraw()
 
@@ -2612,6 +3019,8 @@ func _draw_preview_map() -> void:
 func _process(delta: float) -> void:
 	if not visible:
 		return
+	var dt := clampf(delta, 0.0, 0.05)
+	_step_menu_backdrop_and_animations(dt)
 	if _screen_mp.visible and GameBridge.radmin != null:
 		_probe_timer += delta
 		if _probe_timer >= 1.0:
@@ -2629,6 +3038,146 @@ func _process(delta: float) -> void:
 		if _mp_connect_timer >= 6.0 and _mp_status_lbl != null:
 			_mp_status_lbl.text = "Хост не отвечает (%s). Убедитесь, что хост открыл лобби и разрешил доступ в брандмауэре." % _pending_host_ip
 			_mp_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED)
+
+
+func _step_menu_backdrop_and_animations(dt: float) -> void:
+	_menu_time += dt
+	var vp := get_viewport_rect().size
+	if vp.x < 100.0 or vp.y < 100.0:
+		return
+
+	# 1. Smooth Ken Burns continuous pan over Eurasia 3D relief theaters (zero jump cuts!)
+	var target_uv: Vector2
+	var target_zoom: float
+	var active_sector_idx := 0
+	if _sector_manual_idx >= 0 and _sector_manual_idx < MENU_SECTORS.size():
+		_sector_manual_timer -= dt
+		var sdef: Dictionary = MENU_SECTORS[_sector_manual_idx]
+		target_uv = (sdef["uv"] as Vector2) + Vector2(sin(_menu_time * 0.12) * 0.012, cos(_menu_time * 0.09) * 0.008)
+		target_zoom = float(sdef["zoom"]) + 0.10 * sin(_menu_time * 0.22)
+		active_sector_idx = _sector_manual_idx
+		if _sector_manual_timer <= 0.0:
+			_sector_manual_idx = -1
+	else:
+		# Continuous 48-second smooth tour: Alps -> Caucasus -> Himalayas -> Urals -> Alps
+		var phase: float = fposmod(_menu_time / 12.0, float(MENU_SECTORS.size()))
+		var i0: int = int(floorf(phase)) % MENU_SECTORS.size()
+		var i1: int = (i0 + 1) % MENU_SECTORS.size()
+		var frac: float = phase - floorf(phase)
+		var smooth_t: float = frac * frac * (3.0 - 2.0 * frac)
+		var s0: Dictionary = MENU_SECTORS[i0]
+		var s1: Dictionary = MENU_SECTORS[i1]
+		target_uv = (s0["uv"] as Vector2).lerp(s1["uv"] as Vector2, smooth_t)
+		target_zoom = lerpf(float(s0["zoom"]), float(s1["zoom"]), smooth_t) + 0.12 * sin(_menu_time * 0.24)
+		active_sector_idx = i0 if frac < 0.55 else i1
+
+	var cam_blend := 1.0 - exp(-2.2 * dt)
+	_cam_uv_cur = _cam_uv_cur.lerp(target_uv, cam_blend)
+	_cam_zoom_cur = lerpf(_cam_zoom_cur, target_zoom, cam_blend)
+
+	# 2. Delicate cursor parallax (clamped dt + exponential damping + clean snap to rest)
+	if _screen_start != null and _screen_start.visible:
+		var mpos := get_viewport().get_mouse_position()
+		if Rect2(Vector2.ZERO, vp).has_point(mpos):
+			var norm := ((mpos / vp) - Vector2(0.5, 0.5)) * 2.0
+			_parallax_target = Vector2(clampf(norm.x, -1.0, 1.0) * 0.011, clampf(norm.y, -1.0, 1.0) * 0.008)
+		else:
+			_parallax_target = Vector2.ZERO
+	else:
+		_parallax_target = Vector2.ZERO
+
+	var p_blend := 1.0 - exp(-6.5 * dt)
+	_parallax_cur = _parallax_cur.lerp(_parallax_target, p_blend)
+	if _parallax_cur.distance_to(_parallax_target) < 0.00004:
+		_parallax_cur = _parallax_target
+
+	# 3. Push live uniforms to GPU relief backdrop shader
+	if _bg_shader_mat != null:
+		_bg_shader_mat.set_shader_parameter("viewport_size", vp)
+		_bg_shader_mat.set_shader_parameter("cam_center_uv", _cam_uv_cur)
+		_bg_shader_mat.set_shader_parameter("cam_zoom", _cam_zoom_cur)
+		_bg_shader_mat.set_shader_parameter("parallax_uv", _parallax_cur)
+		_bg_shader_mat.set_shader_parameter("time_sec", _menu_time)
+
+	# 4. Animate ambient dust motes & redraw tactical overlay ONLY on Start screen
+	if _screen_start != null and _screen_start.visible:
+		for m in _dust_motes:
+			var p: Vector2 = m["pos"]
+			var v: Vector2 = m["vel"]
+			p.x = fposmod(p.x + v.x * dt, 1.0)
+			p.y = fposmod(p.y + v.y * dt, 1.0)
+			m["pos"] = p
+		if _tactical_bg_canvas != null and _tactical_bg_canvas.visible:
+			_tactical_bg_canvas.queue_redraw()
+
+		# Update live HQ sector telemetry readout
+		if _sector_title_lbl != null and _sector_coord_lbl != null:
+			var sname := str(MENU_SECTORS[active_sector_idx]["name"])
+			var hdr_txt := "СЕКТОР: %s" % sname
+			if _sector_title_lbl.text != hdr_txt:
+				_sector_title_lbl.text = hdr_txt
+				_update_sector_btn_styles(active_sector_idx if active_sector_idx < 3 else 0)
+			var lon := (_cam_uv_cur.x * 360.0) - 180.0
+			var lat := 84.0 - (_cam_uv_cur.y * 142.0)
+			var lat_s := "%.1f° %s" % [absf(lat), "N" if lat >= 0.0 else "S"]
+			var lon_s := "%.1f° %s" % [absf(lon), "E" if lon >= 0.0 else "W"]
+			_sector_coord_lbl.text = "%s  //  %s" % [lat_s, lon_s]
+
+		# 5. Staggered entrance choreography (quintic ease-out, snaps cleanly to 0 px / alpha 1.0)
+		if _enter_anim_active:
+			_enter_anim_time += dt
+			var all_done := true
+			if _start_brand_inner != null:
+				var bt := clampf(_enter_anim_time / 0.36, 0.0, 1.0)
+				var be := 1.0 - pow(1.0 - bt, 4.0)
+				_start_brand_inner.modulate.a = 1.0 if bt >= 1.0 else be
+				if bt < 1.0:
+					all_done = false
+			if _start_foot_lbl != null:
+				var ft := clampf((_enter_anim_time - 0.28) / 0.30, 0.0, 1.0)
+				_start_foot_lbl.modulate.a = 1.0 if ft >= 1.0 else ft
+				if ft < 1.0:
+					all_done = false
+			for entry in _start_menu_entries:
+				var delay := float(entry["enter_delay"])
+				var et := clampf((_enter_anim_time - delay) / 0.34, 0.0, 1.0)
+				if et < 1.0:
+					all_done = false
+				var ee := 1.0 - pow(1.0 - et, 4.0)
+				var vis: Control = entry["visual"]
+				if vis != null:
+					vis.modulate.a = 1.0 if et >= 1.0 else ee
+			if all_done:
+				_enter_anim_active = false
+
+		# 6. Stationary-hitbox 2.5D button hover glide & left amber bar reveal (zero jitter at rest!)
+		var h_blend := 1.0 - exp(-16.0 * dt)
+		for entry in _start_menu_entries:
+			var btn: Button = entry["btn"]
+			var vis: Control = entry["visual"]
+			var bar: ColorRect = entry["bar"]
+			var is_prim: bool = bool(entry["is_primary"])
+			var target_h := 1.0 if (btn.is_hovered() or btn.has_focus()) else 0.0
+			var cur_h := lerpf(float(entry["hover_t"]), target_h, h_blend)
+			if absf(cur_h - target_h) < 0.004:
+				cur_h = target_h
+			entry["hover_t"] = cur_h
+
+			var enter_off := 0.0
+			if _enter_anim_active:
+				var et := clampf((_enter_anim_time - float(entry["enter_delay"])) / 0.34, 0.0, 1.0)
+				var ee := 1.0 - pow(1.0 - et, 4.0)
+				enter_off = lerpf(-18.0, 0.0, ee)
+			var glide_x := cur_h * (4.0 if is_prim else 6.0) + enter_off
+			if absf(glide_x) < 0.05:
+				glide_x = 0.0
+			if vis != null and (absf(vis.offset_left - glide_x) > 0.01 or absf(vis.offset_right - glide_x) > 0.01):
+				vis.offset_left = glide_x
+				vis.offset_right = glide_x
+			if bar != null:
+				var target_w := (4.5 if cur_h > 0.05 else 3.5) if is_prim else (3.5 * cur_h)
+				if absf(bar.offset_right - target_w) > 0.05:
+					bar.offset_right = target_w
 
 
 func _refresh_upnp_status_label() -> void:
@@ -2765,6 +3314,33 @@ func _apply_menu_responsive_layout() -> void:
 	if vp.x < 100.0:
 		return
 	var compact := vp.x < 1380.0
+	var tight_h := vp.y < 760.0
+	if _bg_shader_mat != null:
+		_bg_shader_mat.set_shader_parameter("viewport_size", vp)
+	if _start_left_rail != null:
+		var margin_x := 22.0 if vp.x < 1120.0 else (34.0 if compact else 44.0)
+		var margin_y := 22.0 if tight_h else 38.0
+		var rail_w := clampf(vp.x * 0.34, 340.0, 412.0)
+		_start_left_rail.offset_left = margin_x
+		_start_left_rail.offset_right = margin_x + rail_w
+		_start_left_rail.offset_top = margin_y
+		_start_left_rail.offset_bottom = -margin_y
+		var btn_h_prim := 44.0 if tight_h else 50.0
+		var btn_h_norm := 39.0 if tight_h else 44.0
+		for entry in _start_menu_entries:
+			var btn: Button = entry["btn"]
+			if btn != null:
+				btn.custom_minimum_size.y = btn_h_prim if bool(entry["is_primary"]) else btn_h_norm
+	if _start_telemetry_panel != null:
+		var show_tele := vp.x >= 940.0
+		_start_telemetry_panel.visible = show_tele
+		if show_tele:
+			var tw := minf(336.0, maxf(248.0, vp.x - (_start_left_rail.offset_right + 56.0)))
+			var pad_r := 20.0 if compact else 28.0
+			_start_telemetry_panel.offset_right = -pad_r
+			_start_telemetry_panel.offset_left = -(pad_r + tw)
+			_start_telemetry_panel.offset_bottom = -20.0 if tight_h else -28.0
+			_start_telemetry_panel.offset_top = _start_telemetry_panel.offset_bottom - 76.0
 	if _select_left_card != null:
 		_select_left_card.custom_minimum_size.x = 304.0 if compact else 348.0
 	if _select_right_col != null and _select_right_col.get_parent() is Control:

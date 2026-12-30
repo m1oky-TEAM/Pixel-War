@@ -5,7 +5,7 @@
   "channel": "stable",
   "commit_sha": "",
   "build_number": 0,
-  "published_at": "2026-12-29T16:21:50Z",
+  "published_at": "2026-12-30T12:32:19Z",
   "release_base_url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0",
   "engine": {
     "version": "4.5.1-stable",
@@ -15,16 +15,22 @@
     "size": 76685794,
     "exe_relpath": "Godot_v4.5.1-stable_win64.exe"
   },
-  "game_pck": {},
+  "game_pck": {
+    "path": "game.pck",
+    "asset_name": "game.pck",
+    "size": 7827172,
+    "sha256": "b699a9ea37236685c35a243c0a8852930ddf87688979745dd8aa841d5ade3b30",
+    "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/game.pck"
+  },
   "native": {
-    "core_build_hash": "cdf3823dc2f3",
+    "core_build_hash": "e97d63c2a986",
     "platforms": {
       "windows": [
         {
           "path": "bin/libpixelwar_core.windows.template_release.x86_64.dll",
           "asset_name": "libpixelwar_core.windows.template_release.x86_64.dll",
-          "size": 2890240,
-          "sha256": "cdf3823dc2f33fdcd8b01dd7ea4a391df2f385000b2e835cc61c9858a23bd5b7",
+          "size": 3106304,
+          "sha256": "e97d63c2a9863b2d5bd5dcecf0e651c506a0e56be36c1c9c48c8519b61cf4def",
           "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/libpixelwar_core.windows.template_release.x86_64.dll"
         },
         {
@@ -43,66 +49,9 @@
     "asset_name": "Pixel-War-Launcher.exe",
     "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/Pixel-War-Launcher.exe",
     "size": 946688,
-    "sha256": "300cc9aed5dd2a893b8ad878eeedaf571ade8ec1233ac46041dc33880fa7a60c"
+    "sha256": "5fae5cfce4eca1dc437b6b4f6c0711abe7c9417921f8d69bb408bbe021b55eb3"
   },
-  "files": [
-    {
-      "path": "project.godot",
-      "asset_name": "project.godot",
-      "size": 1434,
-      "sha256": "92d019c655c0bb3761e985662bea23aa97fad14378e2e100cbc011091381f762",
-      "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/project.godot"
-    },
-    {
-      "path": "data/technologies.json",
-      "asset_name": "technologies.json",
-      "size": 10258,
-      "sha256": "6dfea2bcde8c751013cc8710de42e6e1ae8c28c5667f04d3ff8076cc02509cb2",
-      "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/technologies.json"
-    },
-    {
-      "path": "data/units.json",
-      "asset_name": "units.json",
-      "size": 15671,
-      "sha256": "a345cc49ee5e7645847e77e0cfdd2a91c934c54c254a6139cf15613afcec86fd",
-      "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/units.json"
-    },
-    {
-      "path": "data/world_map/world_metadata.json",
-      "asset_name": "world_metadata.json",
-      "size": 1710141,
-      "sha256": "e52c15f8edb7487621c2976b5052d69e07e58f3c674b150c2645c2c37e59bf8d",
-      "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/world_metadata.json"
-    },
-    {
-      "path": "data/world_map/ownership_init.png",
-      "asset_name": "ownership_init.png",
-      "size": 214235,
-      "sha256": "b87914d507e66ba13b12ccf96794cbaa548a0b9b62bb1a18fa0ef3671e715957",
-      "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/ownership_init.png"
-    },
-    {
-      "path": "data/world_map/regions.png",
-      "asset_name": "regions.png",
-      "size": 474099,
-      "sha256": "4b3c93bdf54e73a5a9062cf049caad8f96266ea14f331b1df500399965a6d41e",
-      "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/regions.png"
-    },
-    {
-      "path": "data/world_map/terrain.png",
-      "asset_name": "terrain.png",
-      "size": 2160000,
-      "sha256": "a53d73f91409a4aa72d84be0ca54bc36a3fcd16b13aaa0b047b1df86710845f9",
-      "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/terrain.png"
-    },
-    {
-      "path": "data/world_map/preview_political.png",
-      "asset_name": "preview_political.png",
-      "size": 190138,
-      "sha256": "857fec2f002653c5726c29623aee08b67e486f49a794b40e26be50891c735317",
-      "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/preview_political.png"
-    }
-  ],
+  "files": [],
   "changelog": [
     {
       "version": "0.5.0",
