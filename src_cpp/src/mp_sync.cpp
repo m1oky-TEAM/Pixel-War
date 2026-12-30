@@ -509,20 +509,38 @@ int64_t PixelWarSim::compute_baked_map_checksum(const String &regions_png_path, 
 Dictionary PixelWarSim::compute_subsystem_hashes() const {
     // 1. MAP HASH (order-independent over regions + strided cell_owner & cell_fallout_lvl)
     uint64_t map_sum = 0, map_xor = 0;
-    for (const auto &rkv : regions) {
-        const RegionData &r = rkv.second;
-        uint64_t rh = 14695981039346656037ULL;
-        rh = fnv_mix(rh, static_cast<uint64_t>(r.id));
-        rh = fnv_mix(rh, static_cast<uint64_t>(r.owner_id));
-        rh = fnv_mix(rh, static_cast<uint64_t>(r.civ_factories));
-        rh = fnv_mix(rh, static_cast<uint64_t>(r.mil_factories));
-        rh = fnv_mix(rh, static_cast<uint64_t>(r.dockyards));
-        rh = fnv_mix(rh, static_cast<uint64_t>(r.bunkers));
-        rh = fnv_mix(rh, static_cast<uint64_t>(r.aa_batteries));
-        rh = fnv_mix(rh, static_cast<uint64_t>(r.nuclear_silos));
-        uint64_t m = splitmix64(rh);
-        map_sum += m;
-        map_xor ^= m;
+    if (!regions_dense.empty()) {
+        for (const RegionData *rp : regions_dense) {
+            const RegionData &r = *rp;
+            uint64_t rh = 14695981039346656037ULL;
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.id));
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.owner_id));
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.civ_factories));
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.mil_factories));
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.dockyards));
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.bunkers));
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.aa_batteries));
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.nuclear_silos));
+            uint64_t m = splitmix64(rh);
+            map_sum += m;
+            map_xor ^= m;
+        }
+    } else {
+        for (const auto &rkv : regions) {
+            const RegionData &r = rkv.second;
+            uint64_t rh = 14695981039346656037ULL;
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.id));
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.owner_id));
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.civ_factories));
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.mil_factories));
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.dockyards));
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.bunkers));
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.aa_batteries));
+            rh = fnv_mix(rh, static_cast<uint64_t>(r.nuclear_silos));
+            uint64_t m = splitmix64(rh);
+            map_sum += m;
+            map_xor ^= m;
+        }
     }
     uint64_t map_h = 14695981039346656037ULL;
     map_h = fnv_mix(map_h, static_cast<uint64_t>(grid_w));
@@ -530,10 +548,24 @@ Dictionary PixelWarSim::compute_subsystem_hashes() const {
     map_h = fnv_mix(map_h, map_sum);
     map_h = fnv_mix(map_h, map_xor);
     const size_t csz = cell_owner.size();
-    for (size_t i = 0; i < csz; i += 64) {
-        uint64_t cv = static_cast<uint64_t>(cell_owner[i]);
-        if (i < cell_fallout_lvl.size()) cv |= (static_cast<uint64_t>(cell_fallout_lvl[i]) << 16);
-        map_h = fnv_mix(map_h, cv);
+    const uint16_t *own_p = cell_owner.data();
+    const uint8_t *fl_p = (cell_fallout_lvl.size() >= csz) ? cell_fallout_lvl.data() : nullptr;
+    if (fl_p && !active_fallout.empty()) {
+        for (size_t i = 0; i < csz; i += 64) {
+            uint64_t cv = static_cast<uint64_t>(own_p[i]) | (static_cast<uint64_t>(fl_p[i]) << 16);
+            map_h = fnv_mix(map_h, cv);
+        }
+    } else if (fl_p) {
+        for (size_t i = 0; i < csz; i += 64) {
+            map_h = fnv_mix(map_h, static_cast<uint64_t>(own_p[i]));
+        }
+    } else {
+        const size_t fl_sz = cell_fallout_lvl.size();
+        for (size_t i = 0; i < csz; i += 64) {
+            uint64_t cv = static_cast<uint64_t>(own_p[i]);
+            if (i < fl_sz) cv |= (static_cast<uint64_t>(cell_fallout_lvl[i]) << 16);
+            map_h = fnv_mix(map_h, cv);
+        }
     }
 
     // 2. UNITS HASH (order-independent over authoritative reliable unit roster/state)
@@ -609,8 +641,7 @@ Dictionary PixelWarSim::compute_subsystem_hashes() const {
 
     // 4. DIPLOMACY HASH (order-independent countries wars/alliances + action ledger + aid)
     uint64_t d_sum = 0, d_xor = 0;
-    for (const auto &ckv : countries) {
-        const CountryData &c = ckv.second;
+    auto hash_one_country = [&](const CountryData &c) {
         uint64_t ch = 14695981039346656037ULL;
         ch = fnv_mix(ch, static_cast<uint64_t>(c.id));
         ch = fnv_mix(ch, c.alive ? 1ULL : 0ULL);
@@ -640,6 +671,11 @@ Dictionary PixelWarSim::compute_subsystem_hashes() const {
         uint64_t m = splitmix64(ch);
         d_sum += m;
         d_xor ^= m;
+    };
+    if (!countries_dense.empty()) {
+        for (const CountryData *cp : countries_dense) hash_one_country(*cp);
+    } else {
+        for (const auto &ckv : countries) hash_one_country(ckv.second);
     }
     uint64_t diplo_h = 14695981039346656037ULL;
     diplo_h = fnv_mix(diplo_h, d_sum);
@@ -749,8 +785,7 @@ void PixelWarSim::reset_network_delta_trackers() {
     net_last_eco_hash.clear();
     net_last_eco_core_stocks.clear();
     net_last_eco_core_escrow.clear();
-    net_dirty_cells.clear();
-    net_dirty_set.clear();
+    clear_net_dirty_cells();
     net_dirty_regions.clear();
     net_territory_ops.clear();
     net_teleported_units.clear();
@@ -1512,8 +1547,7 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
             }
             runs.push_back({idx, 1, own, cf, cap, fl});
         }
-        net_dirty_cells.clear();
-        net_dirty_set.clear();
+        clear_net_dirty_cells();
 
         constexpr size_t MAX_RUNS_PER_PKT = 65; // 65 * 11B = 715B -> strictly < 900B!
         for (size_t off = 0; off < runs.size(); off += MAX_RUNS_PER_PKT) {
@@ -1544,7 +1578,6 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
             net_last_unit_kin.erase(it->first);
             for (auto &pkv : peer_unit_sync) {
                 pkv.second.last_sent.erase(it->first);
-                pkv.second.last_sent_ms.erase(it->first);
             }
             it = net_known_unit_meta.erase(it);
         } else {
@@ -2611,6 +2644,8 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
             int32_t frm = r.pod<int32_t>();
             if (r.ok && regions.count(rid)) {
                 RegionData &reg = regions[rid];
+                const bool bnk_changed = (reg.bunkers != bnk);
+                const bool aa_changed = (reg.aa_batteries != aa);
                 reg.owner_id = own; reg.core_owner_id = core_own; reg.is_capital = is_cap;
                 reg.population = pop; reg.housing_capacity = hcap;
                 reg.housing_districts = hdis; reg.civ_factories = civ; reg.mil_factories = mil;
@@ -2618,6 +2653,8 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
                 reg.bunkers = bnk; reg.aa_batteries = aa; reg.shelters = shl;
                 reg.nuclear_silos = sil; reg.oil_wells = oilw; reg.steel_mines = stlm;
                 reg.tungsten_mines = tngm; reg.uranium_mines = urnm; reg.farms = frm;
+                if (bnk_changed) paint_bunker_or_aa_in_region(rid, false, static_cast<uint8_t>(std::max(0, bnk)));
+                if (aa_changed) paint_bunker_or_aa_in_region(rid, true, static_cast<uint8_t>(std::max(0, aa)));
                 any_upd = true;
             }
         }
@@ -3563,9 +3600,8 @@ Array PixelWarSim::build_unreliable_unit_slices_for_peer(int32_t peer_id, int32_
         k.combat_weapon = static_cast<uint8_t>((u.combat_state & 0x0Fu) | ((u.weapon_type & 0x0Fu) << 4));
 
         auto it = pstate.last_sent.find(u.id);
-        auto tit = pstate.last_sent_ms.find(u.id);
-        const uint64_t age_ms = (tit != pstate.last_sent_ms.end() && now_ms >= tit->second)
-            ? (now_ms - tit->second) : 60000ULL;
+        const uint64_t age_ms = (it != pstate.last_sent.end() && now_ms >= it->second.sent_ms)
+            ? (now_ms - it->second.sent_ms) : 60000ULL;
 
         const bool is_moving = (k.vx_q != 0 || k.vy_q != 0);
         uint8_t mask = 0u;
@@ -3574,7 +3610,7 @@ Array PixelWarSim::build_unreliable_unit_slices_for_peer(int32_t peer_id, int32_
             mask = 0x1Fu; // First sync for this peer: send all fields!
             major_state_evt = true;
         } else {
-            const NetUnitKinematics &pk = it->second;
+            const NetUnitKinematics &pk = it->second.kin;
             if (pk.x_q != k.x_q || pk.y_q != k.y_q ||
                 std::abs(static_cast<int>(pk.vx_q) - static_cast<int>(k.vx_q)) >= 2 ||
                 std::abs(static_cast<int>(pk.vy_q) - static_cast<int>(k.vy_q)) >= 2) {
@@ -3726,8 +3762,7 @@ Array PixelWarSim::build_unreliable_unit_slices_for_peer(int32_t peer_id, int32_
                 w.pod(c.k.combat_weapon);
             }
             // Commit last_sent ONLY for units actually transmitted to THIS peer!
-            pstate.last_sent[static_cast<uint64_t>(c.id)] = c.k;
-            pstate.last_sent_ms[static_cast<uint64_t>(c.id)] = now_ms;
+            pstate.last_sent[static_cast<uint64_t>(c.id)] = PeerUnitEntry{c.k, now_ms};
         }
         if (emit_meta) {
             uint8_t bcnt = static_cast<uint8_t>(std::min<size_t>(active_battles.size(), 10));
@@ -4447,6 +4482,7 @@ PackedByteArray PixelWarSim::serialize_net_snapshot_bytes(bool allow_omit_static
 bool PixelWarSim::deserialize_net_snapshot_bytes(const PackedByteArray &compressed,
                                                  const String &regions_png_path,
                                                  const String &terrain_png_path) {
+    wait_for_async_saves();
     if (compressed.is_empty()) return false;
     PackedByteArray raw = pwsn_zstd_decompress_framed(compressed);
     if (raw.size() < 8) return false;

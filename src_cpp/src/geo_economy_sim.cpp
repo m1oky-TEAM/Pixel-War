@@ -945,6 +945,15 @@ void PixelWarSim::step_economy_day_prepare() {
     scratch_mkt_demand.fill(0);
     scratch_mkt_reserves.fill(0);
 
+    // Precompute per-country infantry wage multiplier ONCE (235 pow() calls instead of 1500+!)
+    scratch_wage_m_by_cid.assign(csz, 1.0);
+    for (const CountryData *cp : countries_dense) {
+        if (!cp || cp->id <= 0 || static_cast<size_t>(cp->id) >= csz) continue;
+        double gdp_p10m = std::max(1.0, cp->gdp_billions) /
+                          std::max(0.25, static_cast<double>(std::max<int64_t>(1, cp->total_population)) / 10000000.0);
+        scratch_wage_m_by_cid[static_cast<size_t>(cp->id)] = std::clamp(std::pow(gdp_p10m / 120.0, 0.28), 0.36, 1.15);
+    }
+
     for (const UnitData &u : units.dense()) {
         if (u.country_id <= 0 || static_cast<size_t>(u.country_id) >= csz || u.hp <= 0.0f) continue;
         auto &a = scratch_eco_acc[static_cast<size_t>(u.country_id)];
@@ -955,9 +964,7 @@ void PixelWarSim::step_economy_day_prepare() {
         // garrisoning in a MilitaryBase ALWAYS grants a clean -45% upkeep reduction (0.55x)!
         double field_up_m = at_war ? (u.in_combat ? 1.12 : 0.82) : 0.42;
         if (ucp && u.domain == 0 && !u.cached_is_armor) {
-            double gdp_p10m = std::max(1.0, ucp->gdp_billions) / std::max(0.25, static_cast<double>(std::max<int64_t>(1, ucp->total_population)) / 10000000.0);
-            double wage_m = std::clamp(std::pow(gdp_p10m / 120.0, 0.28), 0.36, 1.15);
-            field_up_m *= wage_m;
+            field_up_m *= scratch_wage_m_by_cid[static_cast<size_t>(u.country_id)];
         }
         double base_up_m = (u.garrison_base_id > 0) ? (field_up_m * 0.55) : field_up_m;
         double base_oil_m = at_war ? 0.72 : 0.38; // Peacetime barracks vs wartime readiness
@@ -980,6 +987,7 @@ void PixelWarSim::step_economy_day_prepare() {
         a.active_army += static_cast<int64_t>(std::llround(static_cast<double>(p_full) * hp_frac));
     }
 
+    const bool any_fallout_active = !active_fallout.empty() && !cell_fallout_lvl.empty();
     for (RegionData *rp : regions_dense) {
         RegionData &r = *rp;
         CountryData *cp = get_country_ptr(r.owner_id);
@@ -987,11 +995,13 @@ void PixelWarSim::step_economy_day_prepare() {
         const CountryData &c = *cp;
 
         double rad_i = 0.0;
-        const int rcx = std::clamp(static_cast<int>(std::round(r.cx)), 0, grid_w - 1);
-        const int rcy = std::clamp(static_cast<int>(std::round(r.cy)), 0, grid_h - 1);
-        const size_t rc_idx = static_cast<size_t>(rcy) * static_cast<size_t>(grid_w) + static_cast<size_t>(rcx);
-        if (rc_idx < cell_fallout_lvl.size() && cell_fallout_lvl[rc_idx] > 0) {
-            rad_i = static_cast<double>(cell_fallout_lvl[rc_idx]) / 15.0;
+        if (any_fallout_active) {
+            const int rcx = std::clamp(static_cast<int>(std::round(r.cx)), 0, grid_w - 1);
+            const int rcy = std::clamp(static_cast<int>(std::round(r.cy)), 0, grid_h - 1);
+            const size_t rc_idx = static_cast<size_t>(rcy) * static_cast<size_t>(grid_w) + static_cast<size_t>(rcx);
+            if (rc_idx < cell_fallout_lvl.size() && cell_fallout_lvl[rc_idx] > 0) {
+                rad_i = static_cast<double>(cell_fallout_lvl[rc_idx]) / 15.0;
+            }
         }
         const double eco_rad_m = 1.0 - 0.48 * rad_i;
 
@@ -4165,15 +4175,16 @@ void PixelWarSim::refresh_country_daily_income_preview(int32_t cid) {
     CountryEcoProfile &e = *ep;
 
     const bool at_war = !c.wars_with.empty();
+    const double gdp_p10m = std::max(1.0, c.gdp_billions) /
+                            std::max(0.25, static_cast<double>(std::max<int64_t>(1, c.total_population)) / 10000000.0);
+    const double c_wage_m = std::clamp(std::pow(gdp_p10m / 120.0, 0.28), 0.36, 1.15);
     CountryEcoAcc a;
     for (const UnitData &u : units.dense()) {
         if (u.country_id != cid || u.hp <= 0.0f) continue;
         a.unit_cnt++;
         double field_up_m = at_war ? (u.in_combat ? 1.12 : 0.82) : 0.42;
         if (u.domain == 0 && !u.cached_is_armor) {
-            double gdp_p10m = std::max(1.0, c.gdp_billions) / std::max(0.25, static_cast<double>(std::max<int64_t>(1, c.total_population)) / 10000000.0);
-            double wage_m = std::clamp(std::pow(gdp_p10m / 120.0, 0.28), 0.36, 1.15);
-            field_up_m *= wage_m;
+            field_up_m *= c_wage_m;
         }
         double base_up_m = (u.garrison_base_id > 0) ? (field_up_m * 0.55) : field_up_m;
         a.upkeep += u.cached_daily_upkeep * base_up_m;

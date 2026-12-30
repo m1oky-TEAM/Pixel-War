@@ -1739,10 +1739,13 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
         std::abs(cam_rect.size.y - render_last_cam_rect.size.y) > 0.05f ||
         std::abs(z - render_last_zoom) > 0.0005f;
     const bool sel_changed = (sel_hash != render_last_sel_hash) || (player_cid != render_last_player_cid);
+    const bool mouse_tgt_changed = render_last_had_targeting &&
+        (std::abs(mouse_world.x - render_last_mouse_world.x) > 0.5f ||
+         std::abs(mouse_world.y - render_last_mouse_world.y) > 0.5f);
 
     // Quick visibility probe if nothing camera/selection changed and no visible anim/VFX:
-    // Avoid rebuilding canvas commands over empty ocean even on 5x!
-    if (!force_redraw && !cam_changed && !sel_changed && !any_visible_anim && !any_visible_vfx && !render_last_had_motion) {
+    // Avoid rebuilding canvas commands over empty ocean or static paused frames even on 5x!
+    if (!force_redraw && !cam_changed && !sel_changed && !mouse_tgt_changed && !any_visible_anim && !any_visible_vfx && !render_last_had_motion) {
         if (!tick_changed) {
             return audio_out;
         }
@@ -1796,6 +1799,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
     render_last_zoom = z;
     render_last_sel_hash = sel_hash;
     render_last_player_cid = player_cid;
+    render_last_mouse_world = mouse_world;
 
     // 4. Clear staging vectors (retains heap capacity -> ZERO mallocs!)
     rb_pts_cities.clear(); rb_col_cities.clear(); rb_uv_cities.clear(); rb_idx_cities.clear();
@@ -2272,6 +2276,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
     const float u_half = u_world_sz * 0.5f;
     const float hover_r2 = (u_world_sz * 0.9f) * (u_world_sz * 0.9f);
     bool any_smoke_anim = false;
+    bool any_vis_targeting = false;
 
     for (auto &skv : stack_buckets) {
         StackBucket &sb = skv.second;
@@ -2323,6 +2328,7 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
 
         // Direct-fire dashed targeting line -> Layer 2 ground
         if (lead.target_unit_id > 0) {
+            any_vis_targeting = true;
             const float mdx = px - mouse_world.x;
             const float mdy = py - mouse_world.y;
             const bool is_hov = (mdx * mdx + mdy * mdy <= hover_r2);
@@ -2870,9 +2876,11 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
     }
     rs->canvas_item_add_set_transform(canvas_item, Transform2D());
 
+    // Only force next-frame redraw when active animations/VFX/smoke/missiles/clouds exist;
+    // static units/cities/ground retain their CanvasItem GPU buffer across idle/paused frames!
+    render_last_had_targeting = any_vis_targeting;
     render_last_had_motion = any_visible_anim || any_visible_vfx || any_smoke_anim ||
-                             !active_missiles.empty() || !render_nuke_clouds.empty() ||
-                             !rb_idx_sprites.empty() || !rb_idx_ground.empty() || !rb_idx_cities.empty();
+                             !active_missiles.empty() || !render_nuke_clouds.empty();
     return audio_out;
 }
 

@@ -1335,6 +1335,8 @@ private:
     std::vector<WarRecord *> active_wars_dense;
     std::vector<uint8_t> scratch_sup_warring;
     std::vector<uint8_t> scratch_sup_lo;
+    std::vector<uint32_t> scratch_sup_stamp;
+    uint32_t scratch_sup_gen = 0;
     std::vector<uint16_t> scratch_own_lo;
     std::vector<uint32_t> scratch_sup_q;
     std::vector<uint32_t> scratch_sup_applied_lo;
@@ -1343,6 +1345,18 @@ private:
     int32_t scratch_sup_sw = 0;
     int32_t scratch_sup_sh = 0;
     std::vector<uint32_t> scratch_front_cands;
+    // Persistent zero-alloc scratch buffers for recompute_dirty_country_labels & tick caches
+    std::vector<uint16_t> scratch_lbl_sgrid;
+    std::vector<int32_t> scratch_lbl_visited;
+    std::vector<int32_t> scratch_lbl_dist;
+    std::vector<int32_t> scratch_lbl_ux;
+    std::vector<int32_t> scratch_lbl_q;
+    std::vector<int32_t> scratch_lbl_cur_comp;
+    std::vector<int32_t> scratch_lbl_best_comp;
+    std::vector<std::vector<int32_t>> scratch_lbl_cells_by_cid;
+    std::vector<uint8_t> scratch_fuel_deficit_by_cid;
+    std::vector<uint8_t> scratch_at_war_by_cid;
+    std::vector<double> scratch_wage_m_by_cid;
     uint32_t repath_rr_cursor = 0;
     uint32_t human_repath_rr_cursor = 0;
     uint32_t war_ai_rr_cursor = 0;
@@ -1476,6 +1490,8 @@ private:
     float render_last_zoom = -1.0f;
     uint64_t render_last_sel_hash = 0;
     bool render_last_had_motion = true;
+    bool render_last_had_targeting = false;
+    Vector2 render_last_mouse_world;
     int32_t render_last_player_cid = -1;
 
     // Client-side smoothness & visible update-rate telemetry (zero overhead in SP!)
@@ -1530,8 +1546,21 @@ private:
     std::vector<uint64_t> dirty_chunk_mask{ ~0ULL, ~0ULL };
     std::vector<uint64_t> dirty_region_chunk_mask{ ~0ULL, ~0ULL };
     std::vector<uint32_t> net_dirty_cells;
-    std::unordered_set<uint32_t> net_dirty_set;
+    std::vector<uint64_t> net_dirty_bits;
     std::unordered_set<int32_t> net_dirty_regions;
+    inline void clear_net_dirty_cells() {
+        if (!net_dirty_bits.empty()) {
+            if (net_dirty_cells.size() * 8u < net_dirty_bits.size()) {
+                for (uint32_t idx : net_dirty_cells) {
+                    const size_t w = static_cast<size_t>(idx) >> 6;
+                    if (w < net_dirty_bits.size()) net_dirty_bits[w] = 0ULL;
+                }
+            } else {
+                std::fill(net_dirty_bits.begin(), net_dirty_bits.end(), 0ULL);
+            }
+        }
+        net_dirty_cells.clear();
+    }
 
     // Compact authoritative territory & border-change delta operations (replaces megabyte full resyncs!)
     enum class NetTerrOpKind : uint8_t {
@@ -1636,8 +1665,38 @@ private:
     uint64_t client_last_label_recompute_ms = 0;
     std::unordered_map<int32_t, uint64_t> net_last_passport_hash;
 
+    struct CountryBriefSnap {
+        int32_t id = 0;
+        std::string iso;
+        std::string name;
+        std::string capital;
+        std::string leader;
+        std::string continent;
+        double gdp = 0.0;
+        int32_t alliance_id = 0;
+        uint32_t color_rgb = 0;
+        std::string flag_layout;
+        uint32_t flag_c1 = 0;
+        uint32_t flag_c2 = 0;
+        uint32_t flag_c3 = 0;
+        std::string flag_emblem;
+        bool has_custom_flag = false;
+        int32_t regions_count = 0;
+        int32_t units_count = 0;
+        int64_t population = 0;
+        float cap_x = 0.0f;
+        float cap_y = 0.0f;
+    };
     struct AsyncSaveJob {
-        std::vector<uint8_t> raw_bytes;
+        std::vector<uint8_t> header_bytes;
+        std::vector<uint16_t> cell_owner_copy;
+        std::vector<uint8_t> cell_flags_copy;
+        std::vector<uint16_t> cell_region_copy;
+        std::vector<uint8_t> cell_terrain_copy;
+        std::vector<uint8_t> tail_bytes;
+        bool read_static_geo_direct = false;
+        size_t total_cells = 0;
+        std::vector<CountryBriefSnap> countries_brief;
         std::filesystem::path dst_path;
         std::filesystem::path tmp_path;
         std::filesystem::path bak_path;
@@ -1659,8 +1718,10 @@ private:
     mutable std::condition_variable async_save_cv;
     mutable std::deque<AsyncSaveJob> async_save_queue;
     mutable std::deque<AsyncSaveResult> async_save_results;
-    mutable std::vector<uint8_t> async_save_reusable_buf;
-    mutable size_t async_save_prewarm_bytes = 0;
+    mutable std::vector<uint16_t> async_save_reusable_owner;
+    mutable std::vector<uint8_t> async_save_reusable_flags;
+    mutable std::vector<uint8_t> async_save_reusable_tail;
+    mutable size_t async_save_prewarm_cells = 0;
     mutable std::thread async_save_thread;
     mutable bool async_save_stop = false;
     mutable bool async_save_in_flight = false;
@@ -1692,9 +1753,12 @@ private:
         bool valid = false;
         uint64_t updated_ms = 0;
     };
+    struct PeerUnitEntry {
+        NetUnitKinematics kin;
+        uint64_t sent_ms = 0;
+    };
     struct PeerUnitSyncState {
-        std::unordered_map<uint64_t, NetUnitKinematics> last_sent;
-        std::unordered_map<uint64_t, uint64_t> last_sent_ms;
+        std::unordered_map<uint64_t, PeerUnitEntry> last_sent;
         uint32_t bg_rr_cursor = 0;
     };
     struct ChunkedReliableRx {
@@ -1784,8 +1848,8 @@ private:
 
     inline void configure_chunk_grid() {
         if (grid_w >= 4800 && grid_h >= 2400) {
-            chunk_cols = 24;
-            chunk_rows = 12;
+            chunk_cols = 12;
+            chunk_rows = 6;
         } else {
             chunk_cols = 16;
             chunk_rows = 8;
@@ -2342,6 +2406,9 @@ public:
     PackedByteArray serialize_world_bytes() const;
     PackedByteArray serialize_world_bytes_with_players(const std::string *players_json_override) const;
     bool serialize_world_raw_bytes_with_players(const std::string *players_json_override, std::vector<uint8_t> &out_raw) const;
+    bool serialize_world_header_and_tail_with_players(const std::string *players_json_override,
+                                                      std::vector<uint8_t> &out_header,
+                                                      std::vector<uint8_t> &out_tail) const;
     bool deserialize_world_bytes(const PackedByteArray &compressed);
     bool deserialize_world_bytes_internal(const PackedByteArray &compressed, bool allow_rollback);
     PackedByteArray serialize_net_snapshot_bytes(bool allow_omit_static_geo = true) const;
