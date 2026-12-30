@@ -2168,8 +2168,18 @@ Dictionary PixelWarSim::execute_ultimatum_terms(UltimatumOffer &u) {
             cap_regions_dirty = true;
             supply_dirty = true;
             palette_dirty = true;
+            init_country_cell_counts();
+            if (ct->current_cells == 0u) {
+                ct->alive = false;
+            } else {
+                ensure_country_capital_valid(u.target_id);
+            }
+            ensure_country_capital_valid(u.actor_id);
             recompute_country_aggregates();
             rebuild_country_neighbors();
+            mark_country_label_dirty(u.actor_id);
+            mark_country_label_dirty(u.target_id);
+            recompute_dirty_country_labels(true);
             done_parts.push_back(std::to_string(reg_set.size()) + " рег.");
         }
     }
@@ -2857,6 +2867,70 @@ void PixelWarSim::serialize_geo_economy_v10(std::vector<uint8_t> &out_buf) const
     w.pod(kExt1Magic);
     w.pod(static_cast<uint32_t>(ext_buf.size()));
     w.bytes(ext_buf.data(), ext_buf.size());
+
+    // PWSV v12+ Extended Unions, Attack Modes & Flag Customization ("EXT2", length-prefixed & backward-compatible)
+    constexpr uint32_t kExt2Magic = 0x45585432u; // "EXT2"
+    constexpr uint32_t kExt2Version = 1u;
+    constexpr uint32_t kExt2EndSentinel = 0x32545845u; // "2TXE"
+    std::vector<uint8_t> ext2_buf;
+    ext2_buf.reserve(16384);
+    GeoBinW e2{ext2_buf};
+    e2.pod(kExt2Version);
+
+    // 1. Country extended flag customization, map flag overlay & attack mode
+    e2.pod(static_cast<uint32_t>(sorted_cids.size()));
+    for (int32_t cid : sorted_cids) {
+        const CountryData &c = countries.at(cid);
+        e2.pod(c.id);
+        e2.pod(c.flag_emblem_color);
+        e2.pod(c.flag_emblem_outline);
+        e2.pod(c.flag_emblem_scale);
+        e2.pod(c.flag_emblem_pos_x);
+        e2.pod(c.flag_emblem_pos_y);
+        e2.pod(c.map_flag_overlay);
+        e2.pod(c.attack_mode);
+    }
+
+    // 2. Alliance / Custom Union extended symbolism, language & shared currency
+    std::vector<int32_t> sorted_aids;
+    sorted_aids.reserve(alliances.size());
+    for (const auto &akv : alliances) sorted_aids.push_back(akv.first);
+    std::sort(sorted_aids.begin(), sorted_aids.end());
+    e2.pod(static_cast<uint32_t>(sorted_aids.size()));
+    for (int32_t aid : sorted_aids) {
+        const AllianceData &al = alliances.at(aid);
+        e2.pod(al.id);
+        e2.str(al.tag);
+        e2.str(al.flag_layout);
+        e2.pod(al.flag_c1);
+        e2.pod(al.flag_c2);
+        e2.pod(al.flag_c3);
+        e2.pod(al.flag_emblem_color);
+        e2.pod(al.flag_emblem_outline);
+        e2.pod(al.flag_emblem_scale);
+        e2.pod(al.flag_emblem_pos_x);
+        e2.pod(al.flag_emblem_pos_y);
+        e2.str(al.official_language);
+        e2.str(al.currency_name);
+        e2.str(al.currency_code);
+    }
+
+    // 3. LassoOrder attack modes
+    std::vector<int32_t> sorted_lids;
+    sorted_lids.reserve(lasso_orders.size());
+    for (const auto &lkv : lasso_orders) sorted_lids.push_back(lkv.first);
+    std::sort(sorted_lids.begin(), sorted_lids.end());
+    e2.pod(static_cast<uint32_t>(sorted_lids.size()));
+    for (int32_t lid : sorted_lids) {
+        const LassoOrder &lo = lasso_orders.at(lid);
+        e2.pod(lo.id);
+        e2.pod(lo.attack_mode);
+    }
+    e2.pod(kExt2EndSentinel);
+
+    w.pod(kExt2Magic);
+    w.pod(static_cast<uint32_t>(ext2_buf.size()));
+    w.bytes(ext2_buf.data(), ext2_buf.size());
 }
 
 bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, size_t &pos) {
@@ -3487,6 +3561,91 @@ bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, 
             r.ok = false;
             return false;
         }
+    }
+
+    // Optional PWSV v12+ EXT2 block (absent in v10/v11 saves -> clean safe defaults!)
+    if (r.peek_u32(peek_m) && peek_m == 0x45585432u) {
+        (void)r.pod<uint32_t>();
+        const uint32_t ext2_len = r.pod<uint32_t>();
+        if (!r.ok || r.pos + static_cast<size_t>(ext2_len) > size) { r.ok = false; return false; }
+        const size_t ext2_end = r.pos + static_cast<size_t>(ext2_len);
+        const uint32_t ext2_ver = r.pod<uint32_t>();
+        if (!r.ok || ext2_ver != 1u) { r.ok = false; return false; }
+
+        uint32_t c2_n = r.pod<uint32_t>();
+        if (!r.check_count(c2_n, 4096u)) return false;
+        for (uint32_t i = 0; i < c2_n && r.ok; ++i) {
+            int32_t cid = r.pod<int32_t>();
+            uint32_t ec = r.pod<uint32_t>();
+            bool eo = r.pod<bool>();
+            float es = r.pod<float>();
+            float epx = r.pod<float>();
+            float epy = r.pod<float>();
+            bool mfo = r.pod<bool>();
+            uint8_t am = r.pod<uint8_t>();
+            if (r.ok && countries.count(cid)) {
+                CountryData &c = countries[cid];
+                c.flag_emblem_color = ec;
+                c.flag_emblem_outline = eo;
+                c.flag_emblem_scale = std::clamp(es, 0.50f, 1.60f);
+                c.flag_emblem_pos_x = std::clamp(epx, 0.18f, 0.82f);
+                c.flag_emblem_pos_y = std::clamp(epy, 0.22f, 0.78f);
+                c.map_flag_overlay = mfo;
+                c.attack_mode = std::min<uint8_t>(am, 3u);
+            }
+        }
+
+        uint32_t a2_n = r.pod<uint32_t>();
+        if (!r.check_count(a2_n, 1024u)) return false;
+        for (uint32_t i = 0; i < a2_n && r.ok; ++i) {
+            int32_t aid = r.pod<int32_t>();
+            std::string tag = r.str();
+            std::string fl = r.str();
+            uint32_t c1 = r.pod<uint32_t>();
+            uint32_t c2 = r.pod<uint32_t>();
+            uint32_t c3 = r.pod<uint32_t>();
+            uint32_t ec = r.pod<uint32_t>();
+            bool eo = r.pod<bool>();
+            float es = r.pod<float>();
+            float epx = r.pod<float>();
+            float epy = r.pod<float>();
+            std::string lang = r.str();
+            std::string cn = r.str();
+            std::string cc = r.str();
+            if (r.ok && alliances.count(aid)) {
+                AllianceData &al = alliances[aid];
+                al.tag = std::move(tag);
+                if (!fl.empty()) al.flag_layout = std::move(fl);
+                al.flag_c1 = c1;
+                al.flag_c2 = c2;
+                al.flag_c3 = c3;
+                al.flag_emblem_color = ec;
+                al.flag_emblem_outline = eo;
+                al.flag_emblem_scale = std::clamp(es, 0.50f, 1.60f);
+                al.flag_emblem_pos_x = std::clamp(epx, 0.18f, 0.82f);
+                al.flag_emblem_pos_y = std::clamp(epy, 0.22f, 0.78f);
+                if (!lang.empty()) al.official_language = std::move(lang);
+                al.currency_name = std::move(cn);
+                al.currency_code = std::move(cc);
+            }
+        }
+
+        uint32_t l2_n = r.pod<uint32_t>();
+        if (!r.check_count(l2_n, 8192u)) return false;
+        for (uint32_t i = 0; i < l2_n && r.ok; ++i) {
+            int32_t lid = r.pod<int32_t>();
+            uint8_t am = r.pod<uint8_t>();
+            if (r.ok && lasso_orders.count(lid)) {
+                lasso_orders[lid].attack_mode = std::min<uint8_t>(am, 3u);
+            }
+        }
+
+        uint32_t end2 = r.pod<uint32_t>();
+        if (!r.ok || end2 != 0x32545845u || r.pos != ext2_end) {
+            r.ok = false;
+            return false;
+        }
+        flag_atlas_version++;
     }
     resolve_formables_for_loaded_world();
     sync_all_legacy_from_eco();

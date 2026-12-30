@@ -4,6 +4,7 @@ extends Node
 
 signal state_updated()
 signal map_dirty(dirty_rect: Rect2i)
+signal graphics_settings_changed()
 signal notification_received(category: String, message: String)
 signal event_received(ev: Dictionary)
 signal nuke_launched(from_pos: Vector2, to_pos: Vector2, attacker_id: int, target_id: int)
@@ -76,10 +77,17 @@ var player_nickname: String = "Командир"
 var player_token: String = ""
 var cam_pan_sensitivity: float = 1.0
 var cam_zoom_speed: float = 1.0
+var map_relief_quality: int = 2 # 0=Off, 1=Normal (normal+AO), 2=High (+raymarch shadows)
+var sea_animation_quality: int = 2 # 0=Off, 1=Normal (waves+foam), 2=High (waves+glints+wildlife+wakes)
+var map_flag_fill_global: bool = false # Global map overlay: show country flags on all countries
+var _cached_display_version: String = ""
 var autosave_interval_months: int = 1 # 0=off, 1=monthly, 3=quarterly
 var sp_autosave_slot: int = 0
 var mp_autosave_slot: int = 0
 var _last_autosave_ym: int = -1
+var _pending_autosave_slot: String = ""
+var _pending_autosave_type: String = ""
+var _autosave_prewarmed: bool = false
 var dynamic_world_mode: bool = true
 var sandbox_config: Dictionary = default_sandbox_config()
 var mp_from_save: bool = false
@@ -308,6 +316,9 @@ func _load_profile() -> void:
 		player_token = str(cfg.get_value("profile", "player_token", "")).strip_edges()
 		cam_pan_sensitivity = clampf(float(cfg.get_value("controls", "cam_pan", 1.0)), 0.5, 2.0)
 		cam_zoom_speed = clampf(float(cfg.get_value("controls", "cam_zoom", 1.0)), 0.6, 1.8)
+		map_relief_quality = clampi(int(cfg.get_value("graphics", "relief_quality", 2)), 0, 2)
+		sea_animation_quality = clampi(int(cfg.get_value("graphics", "sea_quality", 2)), 0, 2)
+		map_flag_fill_global = bool(cfg.get_value("graphics", "map_flag_fill_global", false))
 		autosave_interval_months = int(cfg.get_value("saves", "autosave_interval_months", 1))
 		if autosave_interval_months not in [0, 1, 3]:
 			autosave_interval_months = 1
@@ -328,6 +339,9 @@ func save_profile() -> void:
 	cfg.set_value("profile", "player_token", player_token)
 	cfg.set_value("controls", "cam_pan", cam_pan_sensitivity)
 	cfg.set_value("controls", "cam_zoom", cam_zoom_speed)
+	cfg.set_value("graphics", "relief_quality", map_relief_quality)
+	cfg.set_value("graphics", "sea_quality", sea_animation_quality)
+	cfg.set_value("graphics", "map_flag_fill_global", map_flag_fill_global)
 	cfg.set_value("saves", "autosave_interval_months", autosave_interval_months)
 	cfg.set_value("world", "dynamic_world_mode", dynamic_world_mode)
 	if AudioSynth != null and AudioSynth.has_method("get_volume_percent"):
@@ -335,12 +349,69 @@ func save_profile() -> void:
 	cfg.save(PROFILE_CFG_PATH)
 
 
+func save_player_profile() -> void:
+	save_profile()
+
+
+func set_map_relief_quality(q: int) -> void:
+	var clamped := clampi(q, 0, 2)
+	if map_relief_quality == clamped:
+		return
+	map_relief_quality = clamped
+	save_profile()
+	graphics_settings_changed.emit()
+
+
+func set_sea_animation_quality(q: int) -> void:
+	var clamped := clampi(q, 0, 2)
+	if sea_animation_quality == clamped:
+		return
+	sea_animation_quality = clamped
+	if sim != null and sim.has_method("render_set_sea_quality"):
+		sim.call("render_set_sea_quality", clamped)
+	save_profile()
+	graphics_settings_changed.emit()
+
+
+func set_map_flag_fill_global(enabled: bool) -> void:
+	if map_flag_fill_global == enabled:
+		return
+	map_flag_fill_global = enabled
+	save_profile()
+	graphics_settings_changed.emit()
+
+
+func get_display_version() -> String:
+	if _cached_display_version != "":
+		return _cached_display_version
+	for cfg_path in [
+		"res://release_config.json",
+		OS.get_executable_path().get_base_dir().path_join("release_manifest.json"),
+	]:
+		if FileAccess.file_exists(cfg_path):
+			var f := FileAccess.open(cfg_path, FileAccess.READ)
+			if f != null:
+				var parsed = JSON.parse_string(f.get_as_text())
+				f.close()
+				if parsed is Dictionary:
+					var v := str(parsed.get("version", "")).strip_edges()
+					if v != "":
+						_cached_display_version = v
+						return _cached_display_version
+	var ps_ver := str(ProjectSettings.get_setting("application/config/version", "")).strip_edges()
+	if ps_ver != "":
+		_cached_display_version = ps_ver
+		return _cached_display_version
+	_cached_display_version = GAME_VERSION
+	return _cached_display_version
+
+
 func get_local_protocol_version() -> int:
 	if mp_debug_protocol_override >= 0:
 		return mp_debug_protocol_override
 	if sim != null and sim.has_method("get_protocol_version"):
 		return int(sim.call("get_protocol_version"))
-	return 15
+	return 16
 
 
 func get_local_core_build_hash() -> String:
@@ -577,7 +648,26 @@ func _process(delta: float) -> void:
 	if sim == null or not sim.is_initialized():
 		return
 
+	# Pre-warm reusable async autosave RAM pages on background thread once per match (ZERO main-thread page faults!)
+	if not _autosave_prewarmed and autosave_interval_months > 0 and (not is_multiplayer or is_host):
+		_autosave_prewarmed = true
+		if sim.has_method("prewarm_async_save_buffer"):
+			sim.call("prewarm_async_save_buffer")
+
+	# Non-blocking completion poll for background C++20 autosave worker (ZERO main-thread disk I/O!)
+	if sim.has_method("poll_async_save_result"):
+		var ares: Dictionary = sim.call("poll_async_save_result")
+		if bool(ares.get("has_result", false)):
+			var slot_n := str(ares.get("slot_name", ""))
+			var gdate := str(ares.get("game_date", ""))
+			if bool(ares.get("ok", false)):
+				notification_received.emit("save", "Автосохранение выполнено: %s (%s)" % [slot_n, gdate])
+			else:
+				var err_d := str(ares.get("error", ""))
+				notification_received.emit("info_toast", "Ошибка автосохранения «%s»%s" % [slot_n, (": " + err_d) if err_d != "" else "."])
+
 	# Simulation tick: ONLY singleplayer OR host in IN_GAME (NEVER on MP client, NEVER while host waits at READY_BARRIER!)
+	var step_elapsed_us: int = 0
 	var can_step := (not is_multiplayer) or (is_host and net_state == NetState.IN_GAME and mp_waiting_ready_peers.is_empty())
 	if game_speed > 0 and can_step:
 		var speeds: Array[float] = [0.0, 1.0, 1.8, 3.0, 5.0, 8.0]
@@ -593,9 +683,27 @@ func _process(delta: float) -> void:
 				# Per-frame simulation CPU budget (6.5 ms) guarantees smooth FPS on 5x with ZERO spiral of death
 				if ran < target_steps and (Time.get_ticks_usec() - t0_us) >= 6500:
 					break
+			step_elapsed_us = Time.get_ticks_usec() - t0_us
 			sim_tick_accumulator = maxf(0.0, sim_tick_accumulator - float(ran))
 			if ran > 0:
 				_check_autosave_rollover()
+
+	# Stagger queued async autosave off heavy month_roll / simulation frames so calendar_eco and serialization never stack!
+	if _pending_autosave_slot != "" and step_elapsed_us < 3500:
+		var as_slot := _pending_autosave_slot
+		var as_type := _pending_autosave_type
+		_pending_autosave_slot = ""
+		_pending_autosave_type = ""
+		if sim.has_method("save_world_to_file_async"):
+			var ares := save_game_atomic_async(as_slot, as_type)
+			if not bool(ares.get("ok", false)):
+				notification_received.emit("info_toast", str(ares.get("message", "Ошибка автосохранения.")))
+		else:
+			var res := save_game_atomic(as_slot, as_type)
+			if bool(res.get("ok", false)):
+				notification_received.emit("save", "Автосохранение выполнено: %s (%s)" % [as_slot, str(res.get("game_date", ""))])
+			else:
+				notification_received.emit("info_toast", str(res.get("message", "Ошибка автосохранения.")))
 
 	# Smooth, paced, Viewport-AoI-aware host network pump (15-25 Hz visible units, <=3 pkts/frame, ZERO burst dumps!)
 	if is_multiplayer and is_host and net_state == NetState.IN_GAME and net != null and net.call("is_server_running") and int(net.call("get_peer_count")) > 0:
@@ -622,9 +730,12 @@ func _process(delta: float) -> void:
 		for opid_k in _host_peer_ch1_outbox.keys():
 			max_outbox_sz = maxi(max_outbox_sz, (_host_peer_ch1_outbox[opid_k] as Array).size())
 		var send_beacon_now: bool = max_outbox_sz < 96 and (cur_tick - _net_beacon_last_tick) >= SYNC_BEACON_TICK_INTERVAL and _net_beacon_wall_timer >= 3.0
-		var rel_due: bool = (_net_rel_timer >= 0.065) or _delta_push_pending or send_beacon_now
+		var defer_heavy_sync: bool = (step_elapsed_us >= 3500) and (not _delta_push_pending)
+		if defer_heavy_sync and _net_beacon_wall_timer < 3.4:
+			send_beacon_now = false
+		var rel_due: bool = (_net_rel_timer >= (0.12 if defer_heavy_sync else 0.065)) or _delta_push_pending or send_beacon_now
 		var cells_due: bool = (_net_cells_timer >= 0.16) or send_beacon_now
-		var fiscal_due: bool = (_net_fiscal_timer >= 0.50) or send_beacon_now
+		var fiscal_due: bool = ((_net_fiscal_timer >= 0.50) and (not defer_heavy_sync or _net_fiscal_timer >= 0.75)) or send_beacon_now
 
 		var flushed_any := false
 		if rel_due:
@@ -681,7 +792,7 @@ func _process(delta: float) -> void:
 
 	_hud_timer += dt
 	var hud_interval: float = 0.20 if game_speed >= 4 else 0.16
-	if _hud_timer >= hud_interval:
+	if _hud_timer >= hud_interval and (step_elapsed_us < 7000 or _hud_timer >= hud_interval + 0.08):
 		_hud_timer = 0.0
 		_prune_stale_coop_cursors()
 		state_updated.emit()
@@ -2955,7 +3066,14 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 			var uids := PackedInt64Array()
 			for uid in uids_raw:
 				uids.append(int(uid))
-			sim.call("cmd_submit_lasso_for_units", cid, poly2, bool(cmd.get("arrow_mode", false)), uids)
+			var atk_m: int = int(cmd.get("attack_mode", -1))
+			if sim.has_method("cmd_submit_lasso_for_units_ex"):
+				sim.call("cmd_submit_lasso_for_units_ex", cid, poly2, bool(cmd.get("arrow_mode", false)), uids, atk_m)
+			else:
+				sim.call("cmd_submit_lasso_for_units", cid, poly2, bool(cmd.get("arrow_mode", false)), uids)
+		"set_attack_mode":
+			if sim.has_method("cmd_set_attack_mode"):
+				sim.call("cmd_set_attack_mode", cid, int(cmd.get("mode", 1)))
 		"move_unit":
 			sim.call("cmd_move_unit", cid, int(cmd.get("unit_id", -1)), float(cmd.get("x", 0.0)), float(cmd.get("y", 0.0)))
 		"move_units_group":
@@ -3121,6 +3239,22 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 			sim.call("cmd_set_government_and_laws", cid, str(cmd.get("gov", "")), int(cmd.get("conscription", -1)), int(cmd.get("tax", -1)))
 		"create_alliance":
 			sim.call("cmd_create_alliance", cid, str(cmd.get("name", "Новый Блок")), str(cmd.get("emblem", "shield")), str(cmd.get("color", "#3B82F6")))
+		"create_union":
+			if sim.has_method("cmd_create_union"):
+				var cu_res: Dictionary = sim.call("cmd_create_union", cid, cmd.get("cfg", {}))
+				cmd_fb = {"kind": "un", "ok": bool(cu_res.get("ok", false)), "msg": str(cu_res.get("message", ""))}
+		"update_union":
+			if sim.has_method("cmd_update_union"):
+				var uu_res: Dictionary = sim.call("cmd_update_union", cid, int(cmd.get("alliance_id", 0)), cmd.get("cfg", {}))
+				cmd_fb = {"kind": "un", "ok": bool(uu_res.get("ok", false)), "msg": str(uu_res.get("message", ""))}
+		"transfer_union_leader":
+			if sim.has_method("cmd_transfer_union_leadership"):
+				var tl_res: Dictionary = sim.call("cmd_transfer_union_leadership", cid, int(cmd.get("alliance_id", 0)), int(cmd.get("new_leader_id", 0)))
+				cmd_fb = {"kind": "un", "ok": bool(tl_res.get("ok", false)), "msg": str(tl_res.get("message", ""))}
+		"dissolve_union":
+			if sim.has_method("cmd_dissolve_union"):
+				var du_res: Dictionary = sim.call("cmd_dissolve_union", cid, int(cmd.get("alliance_id", 0)))
+				cmd_fb = {"kind": "un", "ok": bool(du_res.get("ok", false)), "msg": str(du_res.get("message", ""))}
 		"create_unit_variant":
 			sim.call("cmd_create_unit_variant", cid, str(cmd.get("base_type", "mbt")), str(cmd.get("name", "Model-X")), float(cmd.get("atk_bonus", 1.15)), float(cmd.get("def_bonus", 1.10)), float(cmd.get("spd_bonus", 1.05)))
 		"update_passport":
@@ -3368,6 +3502,8 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 					or action == "diplomacy" or action == "sign_peace_treaty" or action == "sign_peace_treaty_ex"
 					or action == "execute_territory_deal" or action == "update_passport" or action == "move_capital"
 					or action == "proclaim_formable" or action == "law_change" or action == "create_alliance"
+					or action == "create_union" or action == "update_union" or action == "transfer_union_leader" or action == "dissolve_union"
+					or action == "set_attack_mode" or action == "lasso_for_units"
 					or action == "kick_alliance_member" or action == "leave_alliance" or action == "suppress_colony"
 					or action == "join_ally_war" or action == "respond_diplo_proposal"
 					or action.begins_with("sandbox_")
@@ -3567,6 +3703,43 @@ func save_game_atomic(raw_slot_name: String, save_type: String = "manual") -> Di
 	return {"ok": true, "path": path, "slot_name": safe_slot, "game_date": game_date, "is_client_copy": is_client_copy, "message": ok_msg}
 
 
+func save_game_atomic_async(raw_slot_name: String, save_type: String = "auto") -> Dictionary:
+	if sim == null or not sim.call("is_initialized"):
+		return {"ok": false, "queued": false, "message": "Мир не инициализирован для сохранения."}
+	if not sim.has_method("save_world_to_file_async"):
+		return save_game_atomic(raw_slot_name, save_type)
+	if sim.has_method("is_async_save_busy") and bool(sim.call("is_async_save_busy")):
+		return {"ok": true, "queued": false, "busy": true, "message": ""}
+
+	var saves_dir := get_saves_dir()
+	DirAccess.make_dir_recursive_absolute(saves_dir)
+	var safe_slot := sanitize_save_name(raw_slot_name.strip_edges())
+	if safe_slot == "":
+		safe_slot = build_default_save_slot_name()
+
+	var path := "%s/%s.pwsave" % [saves_dir, safe_slot]
+	var custom_flag := mp_is_custom_map or (sim.has_method("is_custom_map") and bool(sim.call("is_custom_map")))
+	var players_arr := build_save_players_array()
+	if sim.has_method("set_save_meta_players_json"):
+		sim.call("set_save_meta_players_json", JSON.stringify(players_arr))
+
+	var meta_dict := {
+		"slot_name": safe_slot,
+		"save_type": save_type,
+		"main_country_id": player_country_id,
+		"player_nick": player_nickname,
+		"player_token": player_token,
+		"players": players_arr,
+		"is_custom_map": custom_flag,
+	}
+	var queued := bool(sim.call("save_world_to_file_async", path, meta_dict))
+	if not queued:
+		var detail := str(sim.call("get_last_save_error")) if sim.has_method("get_last_save_error") else ""
+		var msg := "Ошибка запуска автосохранения «%s»%s" % [safe_slot, (": " + detail) if detail != "" else "."]
+		return {"ok": false, "queued": false, "message": msg}
+	return {"ok": true, "queued": true, "path": path, "slot_name": safe_slot}
+
+
 func _check_autosave_rollover() -> void:
 	if autosave_interval_months <= 0 or sim == null or not sim.call("is_initialized"):
 		return
@@ -3592,11 +3765,16 @@ func _check_autosave_rollover() -> void:
 		sp_autosave_slot = (sp_autosave_slot % 5) + 1
 		slot_name = "autosave_%d" % sp_autosave_slot
 		stype = "auto"
-	var res := save_game_atomic(slot_name, stype)
-	if bool(res.get("ok", false)):
-		notification_received.emit("save", "Автосохранение выполнено: %s (%s)" % [slot_name, str(res.get("game_date", ""))])
+	if sim.has_method("save_world_to_file_async"):
+		# Queue for next lightweight frame so month_roll calendar_eco and autosave serialization never stack on one frame!
+		_pending_autosave_slot = slot_name
+		_pending_autosave_type = stype
 	else:
-		notification_received.emit("info_toast", str(res.get("message", "Ошибка автосохранения.")))
+		var res := save_game_atomic(slot_name, stype)
+		if bool(res.get("ok", false)):
+			notification_received.emit("save", "Автосохранение выполнено: %s (%s)" % [slot_name, str(res.get("game_date", ""))])
+		else:
+			notification_received.emit("info_toast", str(res.get("message", "Ошибка автосохранения.")))
 
 
 func list_all_saves(verify_crc: bool = false) -> Array:

@@ -970,6 +970,9 @@ void PixelWarSim::step_economy_day_prepare() {
                    (u.domain == 2 && u.naval_mission != static_cast<uint8_t>(NavalMission::IDLE))) {
             base_oil_m = 1.45; // March / naval cruise burn
         }
+        if (at_war || u.in_combat || u.lasso_order_id > 0) {
+            base_oil_m *= get_attack_mode_mods(get_unit_attack_mode(u)).upkeep_oil;
+        }
         a.upkeep += u.cached_daily_upkeep * base_up_m;
         a.oil_upkeep += u.cached_daily_oil * base_oil_m;
         double hp_frac = std::clamp(static_cast<double>(u.hp) / std::max(1.0, static_cast<double>(u.max_hp)), 0.05, 1.0);
@@ -1390,6 +1393,12 @@ void PixelWarSim::step_economy_country_slice(int32_t slice_idx, int32_t num_slic
         if (c.npt_isolation_days > 0) { sanctions_inc_mult *= 0.70; sanctions_pp_mult *= 0.60; }
         if (c.nato_sanctions_days > 0) { sanctions_inc_mult *= 0.88; }
         double fta_bonus = (e.customs_union_id > 0) ? 1.05 : 1.0;
+        if (c.alliance_id > 0 && alliances.count(c.alliance_id)) {
+            const AllianceData &ual = alliances.at(c.alliance_id);
+            if (ual.has_shared_currency() && ual.members.size() >= 2) {
+                fta_bonus *= 1.03; // Transparent +3% intra-union monetary efficiency bonus
+            }
+        }
         double hub_bonus = e.is_financial_hub ? (1.0 + static_cast<double>(e.financial_trust) / 8000.0) : 1.0;
 
         // Tax & budget cashflows in exact int64_t cents! Every economic building directly lifts tax/royalty revenue:
@@ -1712,7 +1721,8 @@ void PixelWarSim::step_trade_and_banking_daily() {
             // Cash / Prepay / Credit settlement with Tariff + Transit Fee + Broker Markup + Pipeline Discount!
             int64_t base_val = safe_mul_div_i64(qty, tc.unit_price_cents, QTY_SCALE);
             bool same_fta = (es->customs_union_id > 0 && es->customs_union_id == eb->customs_union_id);
-            int32_t tariff_bps = same_fta ? 0 : eb->get_tariff_for(tc.seller_id);
+            bool same_union_cur = share_union_currency(tc.seller_id, tc.buyer_id);
+            int32_t tariff_bps = (same_fta || same_union_cur) ? 0 : eb->get_tariff_for(tc.seller_id);
             int32_t total_transit_bps = 0;
             for (int32_t tcid : tc.transit_countries) {
                 if (const CountryEcoProfile *te = get_eco_ptr(tcid)) {
@@ -1723,6 +1733,10 @@ void PixelWarSim::step_trade_and_banking_daily() {
             int32_t broker_bps = (tc.parallel_broker_id > 0) ? 1200 : 0; // +12% gray intermediary markup
             int32_t ins_bps = (tc.incoterm == TradeIncoterm::INSURED) ? 300 : 0;
             int32_t ship_bps = (tc.route_mode == 1) ? std::max(100, 350 - es->pipeline_level * 40) : 280;
+            if (same_union_cur) {
+                // Single union currency removes FX conversion spread (-50% settlement/shipping overhead)
+                ship_bps = ship_bps / 2;
+            }
 
             int64_t transit_cents = safe_mul_div_i64(base_val, total_transit_bps, 10000LL);
             int64_t broker_cents  = safe_mul_div_i64(base_val, broker_bps, 10000LL);
@@ -4280,6 +4294,22 @@ Dictionary PixelWarSim::get_country_economy_snapshot(int32_t country_id) const {
     d["is_financial_hub"] = e.is_financial_hub;
     d["clearing_network_id"] = e.clearing_network_id;
     d["customs_union_id"] = e.customs_union_id;
+    if (cp->alliance_id > 0 && alliances.count(cp->alliance_id) && alliances.at(cp->alliance_id).has_shared_currency()) {
+        const AllianceData &ual = alliances.at(cp->alliance_id);
+        d["union_currency_active"] = true;
+        d["union_currency_code"] = String::utf8(ual.currency_code.c_str());
+        d["union_currency_name"] = String::utf8(ual.currency_name.c_str());
+        d["union_name"] = String::utf8(ual.name.c_str());
+        d["union_currency_trade_bonus_pct"] = (ual.members.size() >= 2) ? 3 : 0;
+        d["union_currency_fx_discount_pct"] = 50;
+    } else {
+        d["union_currency_active"] = false;
+        d["union_currency_code"] = String("");
+        d["union_currency_name"] = String("");
+        d["union_name"] = String("");
+        d["union_currency_trade_bonus_pct"] = 0;
+        d["union_currency_fx_discount_pct"] = 0;
+    }
     d["base_tariff_bps"] = e.base_tariff_bps;
     d["transit_fee_bps"] = e.transit_fee_bps;
     d["pipeline_level"] = e.pipeline_level;

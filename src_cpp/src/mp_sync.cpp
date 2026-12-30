@@ -17,7 +17,7 @@ namespace godot {
 
 namespace {
 
-static constexpr int32_t PW_NET_PROTOCOL_VERSION = 15;
+static constexpr int32_t PW_NET_PROTOCOL_VERSION = 16;
 static constexpr uint32_t PWSN_MAGIC = 0x4E535750u; // "PWSN" (RLE + ZSTD compact network snapshot)
 static constexpr uint32_t PWSN_VERSION = 1u;
 static constexpr uint8_t RSUB_CELLS = 1;
@@ -284,11 +284,19 @@ inline bool read_rle_u8(MpBinR &r, std::vector<uint8_t> &out, size_t total) {
 
 PackedByteArray mp_zstd_pack(const uint8_t *raw_ptr, size_t raw_size) {
     if (!raw_ptr || raw_size == 0) return PackedByteArray();
+    // Skip ZSTD compressor overhead on tiny payloads (<= 220 B): saves ~150+ ZSTD calls/sec on host!
+    if (raw_size <= 220u) {
+        PackedByteArray out;
+        out.resize(static_cast<int64_t>(1 + raw_size));
+        out.ptrw()[0] = 0u; // flag 0 = raw
+        std::memcpy(out.ptrw() + 1, raw_ptr, raw_size);
+        return out;
+    }
     PackedByteArray raw;
     raw.resize(static_cast<int64_t>(raw_size));
     std::memcpy(raw.ptrw(), raw_ptr, raw_size);
     PackedByteArray comp = raw.compress(FileAccess::COMPRESSION_ZSTD);
-    // Use raw uncompressed framing if ZSTD did not shrink tiny payloads (saves CPU + bytes!)
+    // Use raw uncompressed framing if ZSTD did not shrink payloads (saves CPU + bytes!)
     if (comp.size() + 5 >= raw.size() + 1) {
         PackedByteArray out;
         out.resize(1 + raw.size());
@@ -371,7 +379,7 @@ String PixelWarSim::get_core_build_hash() const {
     if (cached_hash.empty()) {
         uint64_t h = 14695981039346656037ULL;
         h = fnv_mix(h, static_cast<uint64_t>(PW_NET_PROTOCOL_VERSION));
-        h = fnv_mix(h, static_cast<uint64_t>(11u)); // PWSV_VERSION = 11
+        h = fnv_mix(h, static_cast<uint64_t>(12u)); // PWSV_VERSION = 12
         h = fnv_mix(h, static_cast<uint64_t>(COMMODITY_COUNT));
         h = fnv_mix(h, static_cast<uint64_t>(sizeof(CountryEcoProfile)));
         h = fnv_mix(h, static_cast<uint64_t>(sizeof(RelationModifier)));
@@ -612,6 +620,18 @@ Dictionary PixelWarSim::compute_subsystem_hashes() const {
         ch = hash_str_fnv(ch, c.capital_name);
         ch = fnv_mix(ch, c.has_custom_flag ? 1ULL : 0ULL);
         ch = fnv_mix(ch, static_cast<uint64_t>(c.color_rgb));
+        ch = hash_str_fnv(ch, c.flag_layout);
+        ch = fnv_mix(ch, static_cast<uint64_t>(c.flag_c1));
+        ch = fnv_mix(ch, static_cast<uint64_t>(c.flag_c2));
+        ch = fnv_mix(ch, static_cast<uint64_t>(c.flag_c3));
+        ch = hash_str_fnv(ch, c.flag_emblem);
+        ch = fnv_mix(ch, static_cast<uint64_t>(c.flag_emblem_color));
+        ch = fnv_mix(ch, c.flag_emblem_outline ? 1ULL : 0ULL);
+        ch = fnv_mix(ch, static_cast<uint64_t>(std::lround(c.flag_emblem_scale * 100.0f)));
+        ch = fnv_mix(ch, static_cast<uint64_t>(std::lround(c.flag_emblem_pos_x * 100.0f)));
+        ch = fnv_mix(ch, static_cast<uint64_t>(std::lround(c.flag_emblem_pos_y * 100.0f)));
+        ch = fnv_mix(ch, c.map_flag_overlay ? 1ULL : 0ULL);
+        ch = fnv_mix(ch, static_cast<uint64_t>(c.attack_mode));
         ch = hash_str_fnv(ch, c.cosmetic_tag);
         uint64_t w_xor = 0;
         for (int32_t w : c.wars_with) w_xor ^= splitmix64(static_cast<uint64_t>(w));
@@ -624,6 +644,39 @@ Dictionary PixelWarSim::compute_subsystem_hashes() const {
     uint64_t diplo_h = 14695981039346656037ULL;
     diplo_h = fnv_mix(diplo_h, d_sum);
     diplo_h = fnv_mix(diplo_h, d_xor);
+    // Include authoritative unions/alliances (name, tag, flag, language, currency, leader, members)
+    {
+        uint64_t al_sum = 0, al_xor = 0;
+        for (const auto &akv : alliances) {
+            const AllianceData &al = akv.second;
+            uint64_t ah = fnv_mix(14695981039346656037ULL, static_cast<uint64_t>(al.id));
+            ah = hash_str_fnv(ah, al.name);
+            ah = hash_str_fnv(ah, al.tag);
+            ah = hash_str_fnv(ah, al.emblem);
+            ah = hash_str_fnv(ah, al.color_hex);
+            ah = hash_str_fnv(ah, al.flag_layout);
+            ah = fnv_mix(ah, static_cast<uint64_t>(al.flag_c1));
+            ah = fnv_mix(ah, static_cast<uint64_t>(al.flag_c2));
+            ah = fnv_mix(ah, static_cast<uint64_t>(al.flag_c3));
+            ah = fnv_mix(ah, static_cast<uint64_t>(al.flag_emblem_color));
+            ah = fnv_mix(ah, al.flag_emblem_outline ? 1ULL : 0ULL);
+            ah = fnv_mix(ah, static_cast<uint64_t>(std::lround(al.flag_emblem_scale * 100.0f)));
+            ah = fnv_mix(ah, static_cast<uint64_t>(std::lround(al.flag_emblem_pos_x * 100.0f)));
+            ah = fnv_mix(ah, static_cast<uint64_t>(std::lround(al.flag_emblem_pos_y * 100.0f)));
+            ah = hash_str_fnv(ah, al.official_language);
+            ah = hash_str_fnv(ah, al.currency_name);
+            ah = hash_str_fnv(ah, al.currency_code);
+            ah = fnv_mix(ah, static_cast<uint64_t>(al.leader_id));
+            ah = fnv_mix(ah, static_cast<uint64_t>(al.members.size()));
+            for (int32_t m : al.members) ah = fnv_mix(ah, static_cast<uint64_t>(m));
+            uint64_t am = splitmix64(ah);
+            al_sum += am;
+            al_xor ^= am;
+        }
+        diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(alliances.size()));
+        diplo_h = fnv_mix(diplo_h, al_sum);
+        diplo_h = fnv_mix(diplo_h, al_xor);
+    }
     diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(diplo_action_ledger.size()));
     for (const auto &rec : diplo_action_ledger) {
         diplo_h = fnv_mix(diplo_h, rec.seq_id);
@@ -712,6 +765,7 @@ void PixelWarSim::reset_network_delta_trackers() {
     net_last_bases_hash = 0;
     net_last_lassos_hash = 0;
     net_last_routes_hash = 0;
+    net_last_scanned_regions_ver = UINT64_MAX;
     net_last_geo_version = geo_net_version;
     net_last_geo_day = total_sim_days;
     net_unit_rr_cursor = 0;
@@ -809,6 +863,13 @@ void PixelWarSim::reset_network_delta_trackers() {
         ph = fnv_mix(ph, static_cast<uint64_t>(c.flag_c2));
         ph = fnv_mix(ph, static_cast<uint64_t>(c.flag_c3));
         ph = hash_str_fnv(ph, c.flag_emblem);
+        ph = fnv_mix(ph, static_cast<uint64_t>(c.flag_emblem_color));
+        ph = fnv_mix(ph, c.flag_emblem_outline ? 1ULL : 0ULL);
+        ph = fnv_mix(ph, static_cast<uint64_t>(std::lround(c.flag_emblem_scale * 100.0f)));
+        ph = fnv_mix(ph, static_cast<uint64_t>(std::lround(c.flag_emblem_pos_x * 100.0f)));
+        ph = fnv_mix(ph, static_cast<uint64_t>(std::lround(c.flag_emblem_pos_y * 100.0f)));
+        ph = fnv_mix(ph, c.map_flag_overlay ? 1ULL : 0ULL);
+        ph = fnv_mix(ph, static_cast<uint64_t>(c.attack_mode));
         ph = fnv_mix(ph, c.has_custom_flag ? 1ULL : 0ULL);
         ph = hash_str_fnv(ph, c.cosmetic_tag);
         ph = fnv_mix(ph, static_cast<uint64_t>(std::llround(c.cap_x * 10.0f)));
@@ -955,6 +1016,14 @@ void PixelWarSim::reset_network_delta_trackers() {
     }
     net_last_bases_hash = bh_init;
 
+    uint64_t lh_init = 14695981039346656037ULL;
+    lh_init = fnv_mix(lh_init, static_cast<uint64_t>(lasso_orders.size()));
+    for (const auto &lkv : lasso_orders) {
+        lh_init = fnv_mix(lh_init, static_cast<uint64_t>(lkv.first));
+        lh_init = fnv_mix(lh_init, static_cast<uint64_t>(lkv.second.attack_mode));
+    }
+    net_last_lassos_hash = lh_init;
+
     net_last_wars_alliances_hash = compute_wars_alliances_sync_hash();
     net_last_sandbox_hash = compute_sandbox_hash();
 }
@@ -991,10 +1060,27 @@ uint64_t PixelWarSim::compute_wars_alliances_sync_hash() const {
     wah = fnv_mix(wah, static_cast<uint64_t>(alliances.size()));
     uint64_t al_sum = 0, al_xor = 0;
     for (const auto &akv : alliances) {
+        const AllianceData &al = akv.second;
         uint64_t ah = fnv_mix(14695981039346656037ULL, static_cast<uint64_t>(akv.first));
-        ah = fnv_mix(ah, static_cast<uint64_t>(akv.second.leader_id));
-        ah = fnv_mix(ah, static_cast<uint64_t>(akv.second.members.size()));
-        for (int32_t m : akv.second.members) ah = fnv_mix(ah, static_cast<uint64_t>(m));
+        ah = hash_str_fnv(ah, al.name);
+        ah = hash_str_fnv(ah, al.tag);
+        ah = hash_str_fnv(ah, al.emblem);
+        ah = hash_str_fnv(ah, al.color_hex);
+        ah = hash_str_fnv(ah, al.flag_layout);
+        ah = fnv_mix(ah, static_cast<uint64_t>(al.flag_c1));
+        ah = fnv_mix(ah, static_cast<uint64_t>(al.flag_c2));
+        ah = fnv_mix(ah, static_cast<uint64_t>(al.flag_c3));
+        ah = fnv_mix(ah, static_cast<uint64_t>(al.flag_emblem_color));
+        ah = fnv_mix(ah, al.flag_emblem_outline ? 1ULL : 0ULL);
+        ah = fnv_mix(ah, static_cast<uint64_t>(std::lround(al.flag_emblem_scale * 100.0f)));
+        ah = fnv_mix(ah, static_cast<uint64_t>(std::lround(al.flag_emblem_pos_x * 100.0f)));
+        ah = fnv_mix(ah, static_cast<uint64_t>(std::lround(al.flag_emblem_pos_y * 100.0f)));
+        ah = hash_str_fnv(ah, al.official_language);
+        ah = hash_str_fnv(ah, al.currency_name);
+        ah = hash_str_fnv(ah, al.currency_code);
+        ah = fnv_mix(ah, static_cast<uint64_t>(al.leader_id));
+        ah = fnv_mix(ah, static_cast<uint64_t>(al.members.size()));
+        for (int32_t m : al.members) ah = fnv_mix(ah, static_cast<uint64_t>(m));
         uint64_t am = splitmix64(ah);
         al_sum += am; al_xor ^= am;
     }
@@ -1054,6 +1140,8 @@ void PixelWarSim::apply_net_territory_op_local(const NetTerritoryOp &op) {
                     mark_cell_dirty_local_only(static_cast<uint32_t>(i), true);
                 }
             }
+            mark_country_label_dirty(op.from_cid);
+            mark_country_label_dirty(op.to_cid);
             break;
         }
         case NetTerrOpKind::REGIONS_TRANSFER: {
@@ -1061,6 +1149,7 @@ void PixelWarSim::apply_net_territory_op_local(const NetTerritoryOp &op) {
             std::unordered_set<uint16_t> rset(op.region_ids.begin(), op.region_ids.end());
             const uint16_t src = static_cast<uint16_t>(std::max(0, op.from_cid));
             const uint16_t dst = static_cast<uint16_t>(op.to_cid);
+            uint16_t last_marked = 0u;
             for (size_t i = 0; i < total; ++i) {
                 if (!rset.count(cell_region[i])) continue;
                 if (src == 0u) {
@@ -1068,10 +1157,19 @@ void PixelWarSim::apply_net_territory_op_local(const NetTerritoryOp &op) {
                 } else {
                     if (cell_owner[i] != src) continue;
                 }
-                cell_owner[i] = dst;
+                const uint16_t prev_own = cell_owner[i];
+                if (prev_own != dst) {
+                    if (prev_own > 0u && prev_own != last_marked) {
+                        mark_country_label_dirty(static_cast<int32_t>(prev_own));
+                        last_marked = prev_own;
+                    }
+                    cell_owner[i] = dst;
+                }
                 clear_cell_capture(static_cast<uint32_t>(i));
                 mark_cell_dirty_local_only(static_cast<uint32_t>(i), true);
             }
+            if (op.from_cid > 0) mark_country_label_dirty(op.from_cid);
+            mark_country_label_dirty(op.to_cid);
             break;
         }
         case NetTerrOpKind::POLYGON_TRANSFER: {
@@ -1100,6 +1198,8 @@ void PixelWarSim::apply_net_territory_op_local(const NetTerritoryOp &op) {
                     }
                 }
             }
+            mark_country_label_dirty(op.from_cid);
+            mark_country_label_dirty(op.to_cid);
             break;
         }
         case NetTerrOpKind::CIRCLE_PAINT: {
@@ -1109,6 +1209,7 @@ void PixelWarSim::apply_net_territory_op_local(const NetTerritoryOp &op) {
             const int32_t gx = wrap_ix(op.gx);
             const int32_t gy = clamp_iy(op.gy);
             const uint16_t dst = static_cast<uint16_t>(op.to_cid);
+            uint16_t last_marked = 0u;
             for (int32_t dy = -rad; dy <= rad; ++dy) {
                 int32_t ny = gy + dy;
                 if (ny < 0 || ny >= grid_h) continue;
@@ -1118,13 +1219,19 @@ void PixelWarSim::apply_net_territory_op_local(const NetTerritoryOp &op) {
                     int32_t nx = wrap_ix(gx + dx);
                     size_t idx = row + static_cast<size_t>(nx);
                     if (idx >= total || cell_terrain[idx] == 0u) continue;
-                    if (cell_owner[idx] != dst) {
+                    const uint16_t prev_own = cell_owner[idx];
+                    if (prev_own != dst) {
+                        if (prev_own > 0u && prev_own != last_marked) {
+                            mark_country_label_dirty(static_cast<int32_t>(prev_own));
+                            last_marked = prev_own;
+                        }
                         cell_owner[idx] = dst;
                         clear_cell_capture(static_cast<uint32_t>(idx));
                         mark_cell_dirty_local_only(static_cast<uint32_t>(idx), true);
                     }
                 }
             }
+            mark_country_label_dirty(op.to_cid);
             break;
         }
         case NetTerrOpKind::RESTORE_CORE_BORDERS: {
@@ -1133,6 +1240,11 @@ void PixelWarSim::apply_net_territory_op_local(const NetTerritoryOp &op) {
             if (a <= 0 || b <= 0) break;
             for (const auto &ov : op.exact_overrides) {
                 if (ov.first < total) {
+                    const uint16_t prev_own = cell_owner[ov.first];
+                    if (prev_own != ov.second) {
+                        if (prev_own > 0u) mark_country_label_dirty(static_cast<int32_t>(prev_own));
+                        if (ov.second > 0u) mark_country_label_dirty(static_cast<int32_t>(ov.second));
+                    }
                     cell_owner[ov.first] = ov.second;
                     clear_cell_capture(ov.first);
                     mark_cell_dirty_local_only(ov.first, true);
@@ -1156,6 +1268,8 @@ void PixelWarSim::apply_net_territory_op_local(const NetTerritoryOp &op) {
                     }
                 }
             }
+            mark_country_label_dirty(a);
+            mark_country_label_dirty(b);
             break;
         }
         default:
@@ -1232,35 +1346,40 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
 
     // 1. RSUB_REGIONS: Structural hash diff across all regions + major population shifts (>= 50k, e.g. nukes)
     //    Emitted BEFORE RSUB_TERRITORY_OPS so core_owner_id/owner_id updates are active before border restores!
-    for (const auto &rkv : regions) {
-        const RegionData &reg = rkv.second;
-        uint64_t rh = 14695981039346656037ULL;
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.owner_id));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.core_owner_id));
-        rh = fnv_mix(rh, reg.is_capital ? 1ULL : 0ULL);
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.housing_capacity));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.housing_districts));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.civ_factories));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.mil_factories));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.dockyards));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.power_plants));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.infrastructure));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.bunkers));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.aa_batteries));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.shelters));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.nuclear_silos));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.oil_wells));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.steel_mines));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.tungsten_mines));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.uranium_mines));
-        rh = fnv_mix(rh, static_cast<uint64_t>(reg.farms));
-        auto it = net_last_region_hash.find(reg.id);
-        auto pit = net_last_region_pop.find(reg.id);
-        bool pop_major = (pit == net_last_region_pop.end()) || (std::abs(reg.population - pit->second) >= 50000LL);
-        if (it == net_last_region_hash.end() || it->second != rh || pop_major) {
-            net_last_region_hash[reg.id] = rh;
-            net_last_region_pop[reg.id] = reg.population;
-            net_dirty_regions.insert(reg.id);
+    //    Skip full 3000-region scan on 15 Hz ticks unless regions_version changed, fiscal sweep (2 Hz), or beacon!
+    if (force_geo_if_dirty || allow_human_fiscal || regions_version != net_last_scanned_regions_ver) {
+        net_last_scanned_regions_ver = regions_version;
+        for (const RegionData *rp : regions_dense) {
+            if (!rp) continue;
+            const RegionData &reg = *rp;
+            uint64_t rh = 14695981039346656037ULL;
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.owner_id));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.core_owner_id));
+            rh = fnv_mix(rh, reg.is_capital ? 1ULL : 0ULL);
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.housing_capacity));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.housing_districts));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.civ_factories));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.mil_factories));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.dockyards));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.power_plants));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.infrastructure));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.bunkers));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.aa_batteries));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.shelters));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.nuclear_silos));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.oil_wells));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.steel_mines));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.tungsten_mines));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.uranium_mines));
+            rh = fnv_mix(rh, static_cast<uint64_t>(reg.farms));
+            auto it = net_last_region_hash.find(reg.id);
+            auto pit = net_last_region_pop.find(reg.id);
+            bool pop_major = (pit == net_last_region_pop.end()) || (std::abs(reg.population - pit->second) >= 50000LL);
+            if (it == net_last_region_hash.end() || it->second != rh || pop_major) {
+                net_last_region_hash[reg.id] = rh;
+                net_last_region_pop[reg.id] = reg.population;
+                net_dirty_regions.insert(reg.id);
+            }
         }
     }
     if (!net_dirty_regions.empty()) {
@@ -1535,6 +1654,13 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
         ph = fnv_mix(ph, static_cast<uint64_t>(c.flag_c2));
         ph = fnv_mix(ph, static_cast<uint64_t>(c.flag_c3));
         ph = hash_str_fnv(ph, c.flag_emblem);
+        ph = fnv_mix(ph, static_cast<uint64_t>(c.flag_emblem_color));
+        ph = fnv_mix(ph, c.flag_emblem_outline ? 1ULL : 0ULL);
+        ph = fnv_mix(ph, static_cast<uint64_t>(std::lround(c.flag_emblem_scale * 100.0f)));
+        ph = fnv_mix(ph, static_cast<uint64_t>(std::lround(c.flag_emblem_pos_x * 100.0f)));
+        ph = fnv_mix(ph, static_cast<uint64_t>(std::lround(c.flag_emblem_pos_y * 100.0f)));
+        ph = fnv_mix(ph, c.map_flag_overlay ? 1ULL : 0ULL);
+        ph = fnv_mix(ph, static_cast<uint64_t>(c.attack_mode));
         ph = fnv_mix(ph, c.has_custom_flag ? 1ULL : 0ULL);
         ph = hash_str_fnv(ph, c.cosmetic_tag);
         ph = fnv_mix(ph, static_cast<uint64_t>(std::llround(c.cap_x * 10.0f)));
@@ -1627,7 +1753,10 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
 
     uint64_t lh = 14695981039346656037ULL;
     lh = fnv_mix(lh, static_cast<uint64_t>(lasso_orders.size()));
-    for (const auto &lkv : lasso_orders) lh = fnv_mix(lh, static_cast<uint64_t>(lkv.first));
+    for (const auto &lkv : lasso_orders) {
+        lh = fnv_mix(lh, static_cast<uint64_t>(lkv.first));
+        lh = fnv_mix(lh, static_cast<uint64_t>(lkv.second.attack_mode));
+    }
     bool send_lassos = (lh != net_last_lassos_hash);
     if (send_lassos) net_last_lassos_hash = lh;
 
@@ -1699,6 +1828,13 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
                     w.pod(c.flag_c2);
                     w.pod(c.flag_c3);
                     w.str(c.flag_emblem);
+                    w.pod(c.flag_emblem_color);
+                    w.pod(c.flag_emblem_outline);
+                    w.pod(c.flag_emblem_scale);
+                    w.pod(c.flag_emblem_pos_x);
+                    w.pod(c.flag_emblem_pos_y);
+                    w.pod(c.map_flag_overlay);
+                    w.pod(c.attack_mode);
                     w.pod(c.has_custom_flag);
                     w.str(c.cosmetic_tag);
                     w.pod(c.cap_x);
@@ -1763,7 +1899,7 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
                 for (const auto &lkv : lasso_orders) {
                     if (li++ >= 256) break;
                     const auto &o = lkv.second;
-                    w.pod(o.id); w.pod(o.country_id); w.pod(o.arrow_mode); w.pod(o.active);
+                    w.pod(o.id); w.pod(o.country_id); w.pod(o.arrow_mode); w.pod(o.active); w.pod(o.attack_mode);
                     w.f32_vec(o.poly_x); w.f32_vec(o.poly_y);
                 }
             }
@@ -1823,7 +1959,11 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
             for (const auto &akv : alliances) {
                 if (ai++ >= 128) break;
                 const auto &al = akv.second;
-                w.pod(al.id); w.str(al.name); w.str(al.emblem); w.str(al.color_hex); w.str(al.charter_type);
+                w.pod(al.id); w.str(al.name); w.str(al.tag); w.str(al.emblem); w.str(al.color_hex); w.str(al.charter_type);
+                w.str(al.flag_layout); w.pod(al.flag_c1); w.pod(al.flag_c2); w.pod(al.flag_c3);
+                w.pod(al.flag_emblem_color); w.pod(al.flag_emblem_outline);
+                w.pod(al.flag_emblem_scale); w.pod(al.flag_emblem_pos_x); w.pod(al.flag_emblem_pos_y);
+                w.str(al.official_language); w.str(al.currency_name); w.str(al.currency_code);
                 w.pod(al.leader_id); w.pod(al.council_cooldown_days); w.pod(al.exercises_cooldown_days);
                 w.i32_vec(al.members);
             }
@@ -1949,7 +2089,7 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
             }
         }
 
-        constexpr size_t MAX_ECO_PER_PKT = 4;
+        constexpr size_t MAX_ECO_PER_PKT = 10;
         for (size_t off = 0; off < changed_eco.size(); off += MAX_ECO_PER_PKT) {
             size_t cnt = std::min(MAX_ECO_PER_PKT, changed_eco.size() - off);
             MpBinW w;
@@ -2313,6 +2453,7 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
 
     if (sub == RSUB_CELLS) {
         uint16_t cnt = r.pod<uint16_t>();
+        bool any_owner_changed = false;
         for (uint16_t i = 0; i < cnt && r.ok; ++i) {
             uint32_t sidx = r.pod<uint32_t>();
             uint16_t rlen = r.pod<uint16_t>();
@@ -2324,6 +2465,22 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
             for (uint16_t k = 0; k < rlen; ++k) {
                 uint32_t idx = sidx + k;
                 if (idx >= cell_owner.size()) break;
+                const uint16_t old_own = cell_owner[idx];
+                if (old_own != own) {
+                    if (old_own > 0u) {
+                        if (CountryData *oc = get_country_ptr(static_cast<int32_t>(old_own))) {
+                            if (oc->current_cells > 0u) oc->current_cells--;
+                        }
+                        mark_country_label_dirty(static_cast<int32_t>(old_own));
+                    }
+                    if (own > 0u) {
+                        if (CountryData *nc = get_country_ptr(static_cast<int32_t>(own))) {
+                            nc->current_cells++;
+                        }
+                        mark_country_label_dirty(static_cast<int32_t>(own));
+                    }
+                    any_owner_changed = true;
+                }
                 cell_owner[idx] = own;
                 cell_flags[idx] = cf;
                 if (idx < cell_fallout_lvl.size()) cell_fallout_lvl[idx] = fl;
@@ -2335,6 +2492,19 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
                     if (idx < cell_capture_prog.size()) cell_capture_prog[idx] = 0u;
                 }
                 mark_cell_dirty_local_only(idx, false);
+            }
+        }
+        if (any_owner_changed) {
+            supply_dirty = true;
+            const uint64_t now_ms = sync_now_msec();
+            if (labels_dirty_any && now_ms >= client_last_label_recompute_ms + 1200ULL) {
+                client_last_label_recompute_ms = now_ms;
+                recompute_dirty_country_labels(true);
+            }
+            if (now_ms >= client_last_supply_recompute_ms + 3500ULL) {
+                client_last_supply_recompute_ms = now_ms;
+                recompute_supply_encirclements();
+                supply_dirty = false;
             }
         }
         return r.ok;
@@ -2398,8 +2568,13 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
             recompute_country_aggregates();
             rebuild_country_neighbors();
             rebuild_diplo_matrix();
+            scratch_sup_applied_lo.clear();
             recompute_supply_encirclements();
-            nav_full_rebuild = true;
+            supply_dirty = false;
+            client_last_supply_recompute_ms = sync_now_msec();
+            recompute_dirty_country_labels(true);
+            client_last_label_recompute_ms = sync_now_msec();
+            flush_nav_grid_updates();
             nav_version++;
             regions_version++;
             palette_dirty = true;
@@ -2593,9 +2768,10 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
             double mti = r.pod<double>();
             int32_t atr = r.pod<int32_t>();
             std::string p_name, p_cap, p_lead, p_curn, p_curc, p_bon, p_gov, p_fl, p_fe, p_ctag;
-            uint32_t p_col = 0, p_fc1 = 0, p_fc2 = 0, p_fc3 = 0;
-            bool p_hcf = false;
-            float p_cx = 0.0f, p_cy = 0.0f;
+            uint32_t p_col = 0, p_fc1 = 0, p_fc2 = 0, p_fc3 = 0, p_fec = 0xFACC15u;
+            bool p_hcf = false, p_feo = true, p_mfo = false;
+            float p_cx = 0.0f, p_cy = 0.0f, p_fes = 1.0f, p_fex = 0.5f, p_fey = 0.5f;
+            uint8_t p_am = 1u;
             int32_t p_cmcd = 0, p_consc = 0, p_tax = 0;
             uint32_t p_scells = 0;
             if (cflags & 2u) {
@@ -2603,7 +2779,11 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
                 p_curn = r.str(); p_curc = r.str(); p_bon = r.str(); p_gov = r.str();
                 p_col = r.pod<uint32_t>(); p_fl = r.str();
                 p_fc1 = r.pod<uint32_t>(); p_fc2 = r.pod<uint32_t>(); p_fc3 = r.pod<uint32_t>();
-                p_fe = r.str(); p_hcf = r.pod<bool>(); p_ctag = r.str();
+                p_fe = r.str();
+                p_fec = r.pod<uint32_t>(); p_feo = r.pod<bool>();
+                p_fes = r.pod<float>(); p_fex = r.pod<float>(); p_fey = r.pod<float>();
+                p_mfo = r.pod<bool>(); p_am = r.pod<uint8_t>();
+                p_hcf = r.pod<bool>(); p_ctag = r.str();
                 p_cx = r.pod<float>(); p_cy = r.pod<float>(); p_cmcd = r.pod<int32_t>();
                 p_consc = r.pod<int32_t>(); p_tax = r.pod<int32_t>(); p_scells = r.pod<uint32_t>();
             }
@@ -2620,6 +2800,7 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
                 if (alive_chg) {
                     palette_dirty = true;
                     flag_atlas_version++;
+                    mark_country_label_dirty(cid);
                 }
                 for (int32_t nw : wars) {
                     if (c.war_started_tick.find(nw) == c.war_started_tick.end()) {
@@ -2646,22 +2827,41 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
                 c.cached_maritime_trade_income = mti; c.cached_active_trade_routes = atr;
                 if (cflags & 2u) {
                     bool fl_chg = (c.flag_layout != p_fl || c.flag_c1 != p_fc1 || c.flag_c2 != p_fc2 ||
-                                   c.flag_c3 != p_fc3 || c.flag_emblem != p_fe || c.has_custom_flag != p_hcf);
+                                   c.flag_c3 != p_fc3 || c.flag_emblem != p_fe || c.flag_emblem_color != p_fec ||
+                                   c.flag_emblem_outline != p_feo || std::abs(c.flag_emblem_scale - p_fes) > 0.005f ||
+                                   std::abs(c.flag_emblem_pos_x - p_fex) > 0.005f || std::abs(c.flag_emblem_pos_y - p_fey) > 0.005f ||
+                                   c.map_flag_overlay != p_mfo || c.has_custom_flag != p_hcf);
                     bool lbl_chg = (c.name != p_name || c.capital_name != p_cap || c.color_rgb != p_col ||
                                     c.cosmetic_tag != p_ctag || std::abs(c.cap_x - p_cx) > 0.05f || std::abs(c.cap_y - p_cy) > 0.05f);
                     c.name = std::move(p_name); c.capital_name = std::move(p_cap); c.leader_name = std::move(p_lead);
                     c.currency_name = std::move(p_curn); c.currency_code = std::move(p_curc); c.bonus_text = std::move(p_bon);
                     c.government = std::move(p_gov); c.color_rgb = p_col;
                     c.flag_layout = std::move(p_fl); c.flag_c1 = p_fc1; c.flag_c2 = p_fc2; c.flag_c3 = p_fc3;
-                    c.flag_emblem = std::move(p_fe); c.has_custom_flag = p_hcf; c.cosmetic_tag = std::move(p_ctag);
+                    c.flag_emblem = std::move(p_fe); c.flag_emblem_color = p_fec; c.flag_emblem_outline = p_feo;
+                    c.flag_emblem_scale = std::clamp(p_fes, 0.50f, 1.60f);
+                    c.flag_emblem_pos_x = std::clamp(p_fex, 0.18f, 0.82f);
+                    c.flag_emblem_pos_y = std::clamp(p_fey, 0.22f, 0.78f);
+                    c.map_flag_overlay = p_mfo;
+                    c.attack_mode = std::min<uint8_t>(p_am, 3u);
+                    c.has_custom_flag = p_hcf; c.cosmetic_tag = std::move(p_ctag);
                     c.cap_x = p_cx; c.cap_y = p_cy; c.capital_move_cooldown_days = p_cmcd;
                     c.conscription_law = p_consc; c.tax_law = p_tax; c.starting_cells = p_scells;
                     palette_dirty = true;
                     if (fl_chg || lbl_chg) flag_atlas_version++;
+                    if (lbl_chg) {
+                        mark_country_label_dirty(cid);
+                        label_layout_version++;
+                    }
                 }
             }
         }
-        if (diplo_changed) rebuild_diplo_matrix();
+        if (diplo_changed) {
+            rebuild_diplo_matrix();
+            supply_dirty = true;
+        }
+        if (labels_dirty_any || labels_dirty_all) {
+            recompute_dirty_country_labels(true);
+        }
 
         uint8_t ext_flags = r.pod<uint8_t>();
         if (r.ok && (ext_flags & 1u)) {
@@ -2708,7 +2908,7 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
             for (uint16_t i = 0; i < ln && r.ok; ++i) {
                 LassoOrder o;
                 o.id = r.pod<int32_t>(); o.country_id = r.pod<int32_t>();
-                o.arrow_mode = r.pod<bool>(); o.active = r.pod<bool>();
+                o.arrow_mode = r.pod<bool>(); o.active = r.pod<bool>(); o.attack_mode = std::min<uint8_t>(r.pod<uint8_t>(), 3u);
                 o.poly_x = r.f32_vec(); o.poly_y = r.f32_vec();
                 lasso_orders[o.id] = std::move(o);
             }
@@ -3185,8 +3385,15 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
         std::unordered_map<int32_t, AllianceData> next_al;
         for (uint16_t i = 0; i < aln && r.ok; ++i) {
             AllianceData al;
-            al.id = r.pod<int32_t>(); al.name = r.str(); al.emblem = r.str(); al.color_hex = r.str();
-            al.charter_type = r.str(); al.leader_id = r.pod<int32_t>();
+            al.id = r.pod<int32_t>(); al.name = r.str(); al.tag = r.str(); al.emblem = r.str(); al.color_hex = r.str();
+            al.charter_type = r.str();
+            al.flag_layout = r.str(); al.flag_c1 = r.pod<uint32_t>(); al.flag_c2 = r.pod<uint32_t>(); al.flag_c3 = r.pod<uint32_t>();
+            al.flag_emblem_color = r.pod<uint32_t>(); al.flag_emblem_outline = r.pod<bool>();
+            al.flag_emblem_scale = std::clamp(r.pod<float>(), 0.50f, 1.60f);
+            al.flag_emblem_pos_x = std::clamp(r.pod<float>(), 0.18f, 0.82f);
+            al.flag_emblem_pos_y = std::clamp(r.pod<float>(), 0.22f, 0.78f);
+            al.official_language = r.str(); al.currency_name = r.str(); al.currency_code = r.str();
+            al.leader_id = r.pod<int32_t>();
             al.council_cooldown_days = r.pod<int32_t>(); al.exercises_cooldown_days = r.pod<int32_t>();
             al.members = r.i32_vec();
             next_al[al.id] = std::move(al);
@@ -4847,7 +5054,6 @@ bool PixelWarSim::deserialize_net_snapshot_bytes(const PackedByteArray &compress
     rebuild_fast_indices();
     rebuild_active_wars_dense();
     recompute_country_aggregates();
-    rebuild_country_neighbors();
     init_country_cell_counts();
 
     pending_diplo_proposals.clear();
@@ -4865,7 +5071,10 @@ bool PixelWarSim::deserialize_net_snapshot_bytes(const PackedByteArray &compress
     recompute_country_aggregates();
     rebuild_country_neighbors();
     rebuild_active_wars_dense();
+    scratch_sup_applied_lo.clear();
     recompute_supply_encirclements();
+    client_last_supply_recompute_ms = sync_now_msec();
+    client_last_label_recompute_ms = sync_now_msec();
     if (ai_country_states.size() < country_by_id.size()) {
         init_ai_doctrines_from_seed();
     }
@@ -4883,7 +5092,8 @@ bool PixelWarSim::deserialize_net_snapshot_bytes(const PackedByteArray &compress
     if (!diff_dirty_chunks) {
         mark_all_chunks_dirty(true);
     }
-    nav_full_rebuild = true;
+    rebuild_nav_grid_full();
+    verify_country_labels_after_load();
     nav_version++;
     regions_version++;
     palette_dirty = true;

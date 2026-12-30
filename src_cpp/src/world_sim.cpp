@@ -18,17 +18,25 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <queue>
 #include <random>
 #include <sstream>
 #include <system_error>
+
+#ifdef _WIN32
+extern "C" {
+__declspec(dllimport) void *__stdcall GetCurrentThread(void);
+__declspec(dllimport) int __stdcall SetThreadPriority(void *hThread, int nPriority);
+}
+#endif
 
 namespace godot {
 
 namespace {
 
 constexpr uint32_t PWSV_MAGIC = 0x56535750u; // "PWSV"
-constexpr uint32_t PWSV_VERSION = 11u;
+constexpr uint32_t PWSV_VERSION = 12u;
 constexpr uint32_t PWCF_MAGIC = 0x46435750u; // "PWCF" (Pixel-War Checked File container)
 constexpr uint32_t PWCF_VERSION = 1u;
 constexpr size_t PWCF_HDR_SIZE = 56u;
@@ -323,6 +331,10 @@ float fbm(float x, float y, int seed) {
 
 PixelWarSim::PixelWarSim() = default;
 
+PixelWarSim::~PixelWarSim() {
+    stop_async_save_worker();
+}
+
 void PixelWarSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("is_initialized"), &PixelWarSim::is_initialized);
     ClassDB::bind_method(D_METHOD("set_human_country", "cid"), &PixelWarSim::set_human_country);
@@ -372,6 +384,10 @@ void PixelWarSim::_bind_methods() {
                          &PixelWarSim::cmd_proclaim_formable);
     ClassDB::bind_method(D_METHOD("get_flag_atlas_version"),
                          &PixelWarSim::get_flag_atlas_version);
+    ClassDB::bind_method(D_METHOD("get_label_layout_version"),
+                         &PixelWarSim::get_label_layout_version);
+    ClassDB::bind_method(D_METHOD("get_country_labels_compact"),
+                         &PixelWarSim::get_country_labels_compact);
     ClassDB::bind_method(D_METHOD("get_building_preview_info", "country_id", "region_id"),
                          &PixelWarSim::get_building_preview_info);
     ClassDB::bind_method(D_METHOD("get_country_oob_stats", "country_id"),
@@ -409,6 +425,12 @@ void PixelWarSim::_bind_methods() {
                          &PixelWarSim::cmd_submit_lasso_order);
     ClassDB::bind_method(D_METHOD("cmd_submit_lasso_for_units", "country_id", "polygon", "arrow_mode", "unit_ids"),
                          &PixelWarSim::cmd_submit_lasso_for_units);
+    ClassDB::bind_method(D_METHOD("cmd_submit_lasso_for_units_ex", "country_id", "polygon", "arrow_mode", "unit_ids", "attack_mode"),
+                         &PixelWarSim::cmd_submit_lasso_for_units_ex);
+    ClassDB::bind_method(D_METHOD("cmd_set_attack_mode", "country_id", "mode"),
+                         &PixelWarSim::cmd_set_attack_mode);
+    ClassDB::bind_method(D_METHOD("get_country_attack_mode", "country_id"),
+                         &PixelWarSim::get_country_attack_mode);
     ClassDB::bind_method(D_METHOD("get_lasso_preview_info", "country_id", "polygon", "arrow_mode"),
                          &PixelWarSim::get_lasso_preview_info);
     ClassDB::bind_method(D_METHOD("cmd_clear_lasso_orders", "country_id"), &PixelWarSim::cmd_clear_lasso_orders);
@@ -462,6 +484,14 @@ void PixelWarSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("is_country_human_controlled", "cid"), &PixelWarSim::is_country_human_controlled);
     ClassDB::bind_method(D_METHOD("cmd_create_alliance", "leader_id", "name", "emblem", "color_hex"),
                          &PixelWarSim::cmd_create_alliance);
+    ClassDB::bind_method(D_METHOD("cmd_create_union", "leader_id", "cfg"),
+                         &PixelWarSim::cmd_create_union);
+    ClassDB::bind_method(D_METHOD("cmd_update_union", "actor_id", "alliance_id", "cfg"),
+                         &PixelWarSim::cmd_update_union);
+    ClassDB::bind_method(D_METHOD("cmd_transfer_union_leadership", "actor_id", "alliance_id", "new_leader_id"),
+                         &PixelWarSim::cmd_transfer_union_leadership);
+    ClassDB::bind_method(D_METHOD("cmd_dissolve_union", "actor_id", "alliance_id"),
+                         &PixelWarSim::cmd_dissolve_union);
     ClassDB::bind_method(D_METHOD("cmd_set_government_and_laws", "country_id", "gov",
                                   "conscription_law", "tax_law"),
                          &PixelWarSim::cmd_set_government_and_laws);
@@ -492,6 +522,7 @@ void PixelWarSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_regions_rgba8"), &PixelWarSim::get_regions_rgba8);
     ClassDB::bind_method(D_METHOD("get_regions_rg8"), &PixelWarSim::get_regions_rg8);
     ClassDB::bind_method(D_METHOD("get_country_palette_rgba8"), &PixelWarSim::get_country_palette_rgba8);
+    ClassDB::bind_method(D_METHOD("get_country_flag_bounds_rgba32f"), &PixelWarSim::get_country_flag_bounds_rgba32f);
     ClassDB::bind_method(D_METHOD("consume_map_dirty"), &PixelWarSim::consume_map_dirty);
     ClassDB::bind_method(D_METHOD("consume_regions_dirty"), &PixelWarSim::consume_regions_dirty);
     ClassDB::bind_method(D_METHOD("consume_palette_dirty"), &PixelWarSim::consume_palette_dirty);
@@ -530,6 +561,8 @@ void PixelWarSim::_bind_methods() {
                                   "flag_atlas_rid", "flag_cids", "flag_uv_min", "flag_uv_max", "font"),
                          &PixelWarSim::render_init_atlases);
     ClassDB::bind_method(D_METHOD("render_reset_visuals"), &PixelWarSim::render_reset_visuals);
+    ClassDB::bind_method(D_METHOD("render_set_sea_quality", "quality"), &PixelWarSim::render_set_sea_quality);
+    ClassDB::bind_method(D_METHOD("render_get_sea_quality"), &PixelWarSim::render_get_sea_quality);
     ClassDB::bind_method(D_METHOD("render_step_and_draw_tactical", "canvas_item", "delta", "time_sec",
                                   "cam_rect", "zoom", "map_scale", "player_cid", "mouse_world",
                                   "selected_unit_ids", "force_redraw"),
@@ -576,6 +609,11 @@ void PixelWarSim::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_last_snapshot_metrics"), &PixelWarSim::get_last_snapshot_metrics);
     ClassDB::bind_method(D_METHOD("save_world_to_file", "path"), &PixelWarSim::save_world_to_file);
     ClassDB::bind_method(D_METHOD("save_world_to_file_ex", "path", "meta_dict"), &PixelWarSim::save_world_to_file_ex);
+    ClassDB::bind_method(D_METHOD("save_world_to_file_async", "path", "meta_dict"), &PixelWarSim::save_world_to_file_async);
+    ClassDB::bind_method(D_METHOD("prewarm_async_save_buffer"), &PixelWarSim::prewarm_async_save_buffer);
+    ClassDB::bind_method(D_METHOD("poll_async_save_result"), &PixelWarSim::poll_async_save_result);
+    ClassDB::bind_method(D_METHOD("is_async_save_busy"), &PixelWarSim::is_async_save_busy);
+    ClassDB::bind_method(D_METHOD("wait_for_async_saves"), &PixelWarSim::wait_for_async_saves);
     ClassDB::bind_method(D_METHOD("load_world_from_file", "path"), &PixelWarSim::load_world_from_file);
     ClassDB::bind_method(D_METHOD("inspect_save_file", "path", "verify_crc"), &PixelWarSim::inspect_save_file, DEFVAL(true));
     ClassDB::bind_method(D_METHOD("get_last_save_error"), &PixelWarSim::get_last_save_error);
@@ -854,6 +892,29 @@ void PixelWarSim::mark_all_chunks_dirty(bool include_regions) {
     }
     nav_full_rebuild = true;
     nav_version++;
+    scratch_sup_applied_lo.clear();
+    scratch_sup_block_dirty.clear();
+}
+
+void PixelWarSim::mark_cell_visual_dirty_only(int32_t x, int32_t y) {
+    map_dirty = true;
+    if (grid_w <= 0 || grid_h <= 0 || chunk_cols <= 0 || chunk_rows <= 0) return;
+    if (y < 0 || y >= grid_h) return;
+    x = wrap_ix(x);
+    const int32_t cx = std::min(chunk_cols - 1, (x * chunk_cols) / grid_w);
+    const int32_t cy = std::min(chunk_rows - 1, (y * chunk_rows) / grid_h);
+    auto flag_chunk = [&](int32_t c_x, int32_t c_y) {
+        if (c_y < 0 || c_y >= chunk_rows) return;
+        c_x = ((c_x % chunk_cols) + chunk_cols) % chunk_cols;
+        const uint32_t cidx = static_cast<uint32_t>(c_y * chunk_cols + c_x);
+        const uint32_t word = cidx >> 6;
+        if (word < dirty_chunk_mask.size()) dirty_chunk_mask[word] |= (1ULL << (cidx & 63u));
+    };
+    flag_chunk(cx, cy);
+    if (x == chunk_x0(cx)) flag_chunk(cx - 1, cy);
+    if (x == chunk_x1(cx) - 1) flag_chunk(cx + 1, cy);
+    if (y == chunk_y0(cy) && cy > 0) flag_chunk(cx, cy - 1);
+    if (y == chunk_y1(cy) - 1 && cy + 1 < chunk_rows) flag_chunk(cx, cy + 1);
 }
 
 void PixelWarSim::mark_cell_dirty_local_only(uint32_t idx, bool region_changed) {
@@ -884,6 +945,11 @@ void PixelWarSim::mark_cell_dirty_local_only(uint32_t idx, bool region_changed) 
         if (!nav_full_rebuild && nav_w > 0 && nav_h > 0) {
             mark_nav_cell_dirty_pixel(x, y);
         }
+        if (!scratch_sup_block_dirty.empty() && scratch_sup_step > 0 && scratch_sup_sw > 0 && scratch_sup_sh > 0) {
+            const int32_t sx = std::clamp(x / scratch_sup_step, 0, scratch_sup_sw - 1);
+            const int32_t sy = std::clamp(y / scratch_sup_step, 0, scratch_sup_sh - 1);
+            scratch_sup_block_dirty[static_cast<size_t>(sy) * static_cast<size_t>(scratch_sup_sw) + static_cast<size_t>(sx)] = 1u;
+        }
     }
     if (region_changed) regions_dirty = true;
 }
@@ -893,6 +959,389 @@ void PixelWarSim::mark_cell_dirty(uint32_t idx, bool region_changed) {
     if (net_dirty_set.insert(idx).second) {
         net_dirty_cells.push_back(idx);
     }
+}
+
+void PixelWarSim::mark_country_label_dirty(int32_t cid) {
+    if (cid <= 0) return;
+    if (static_cast<size_t>(cid) >= dirty_label_cids.size()) {
+        dirty_label_cids.resize(static_cast<size_t>(cid) + 16u, 0u);
+    }
+    dirty_label_cids[static_cast<size_t>(cid)] = 1u;
+    labels_dirty_any = true;
+}
+
+void PixelWarSim::mark_all_country_labels_dirty() {
+    labels_dirty_all = true;
+    labels_dirty_any = true;
+}
+
+void PixelWarSim::recompute_dirty_country_labels(bool force_now) {
+    if (!initialized || grid_w <= 0 || grid_h <= 0 || cell_owner.empty()) return;
+    if (!labels_dirty_any && !labels_dirty_all) return;
+    if (!force_now && sim_tick < last_label_recompute_tick + 24ULL) return;
+
+    const bool do_all = labels_dirty_all;
+    const size_t max_cid = std::max<size_t>(country_by_id.size(), dirty_label_cids.size());
+    std::vector<uint8_t> dirty_mask(max_cid, 0u);
+    bool any_target = do_all;
+    if (!do_all) {
+        for (size_t i = 1; i < dirty_label_cids.size(); ++i) {
+            if (dirty_label_cids[i]) {
+                dirty_mask[i] = 1u;
+                any_target = true;
+            }
+        }
+    }
+    labels_dirty_any = false;
+    labels_dirty_all = false;
+    std::fill(dirty_label_cids.begin(), dirty_label_cids.end(), 0u);
+    last_label_recompute_tick = sim_tick;
+    if (!any_target) return;
+
+    const int32_t stride = (grid_w >= 4096) ? 4 : ((grid_w >= 2048) ? 2 : 1);
+    const int32_t sw = std::max(1, (grid_w + stride - 1) / stride);
+    const int32_t sh = std::max(1, (grid_h + stride - 1) / stride);
+    const size_t stotal = static_cast<size_t>(sw) * static_cast<size_t>(sh);
+
+    std::vector<uint16_t> sgrid(stotal, 0u);
+    std::vector<std::vector<int32_t>> cells_by_cid(max_cid);
+    const int32_t half_s = stride / 2;
+    for (int32_t sy = 0; sy < sh; ++sy) {
+        const int32_t gy = std::min(grid_h - 1, sy * stride + half_s);
+        const size_t grow = static_cast<size_t>(gy) * static_cast<size_t>(grid_w);
+        const size_t srow = static_cast<size_t>(sy) * static_cast<size_t>(sw);
+        for (int32_t sx = 0; sx < sw; ++sx) {
+            const int32_t gx = std::min(grid_w - 1, sx * stride + half_s);
+            const uint16_t own = cell_owner[grow + static_cast<size_t>(gx)];
+            if (own > 0u && static_cast<size_t>(own) < max_cid && (do_all || dirty_mask[own])) {
+                const int32_t sidx = static_cast<int32_t>(srow + static_cast<size_t>(sx));
+                sgrid[static_cast<size_t>(sidx)] = own;
+                cells_by_cid[own].push_back(sidx);
+            }
+        }
+    }
+
+    std::vector<int32_t> visited(stotal, 0);
+    std::vector<int32_t> dist_map(stotal, -1);
+    std::vector<int32_t> ux_map(stotal, 0);
+    std::vector<int32_t> q;
+    std::vector<int32_t> cur_comp;
+    std::vector<int32_t> best_comp;
+    q.reserve(4096);
+    cur_comp.reserve(4096);
+    best_comp.reserve(4096);
+
+    static constexpr int32_t kDx[4] = {1, -1, 0, 0};
+    static constexpr int32_t kDy[4] = {0, 0, 1, -1};
+    const float sc = grid_scale_factor();
+    const float stride_f = static_cast<float>(stride);
+    const float span_scale = stride_f / 4.0f;
+
+    bool any_changed = false;
+    for (CountryData *cp : countries_dense) {
+        if (!cp || cp->id <= 0 || static_cast<size_t>(cp->id) >= max_cid) continue;
+        if (!do_all && !dirty_mask[static_cast<size_t>(cp->id)]) continue;
+        const int32_t cid = cp->id;
+        const uint16_t ucid = static_cast<uint16_t>(cid);
+
+        if (!cp->alive || cp->current_cells == 0u) {
+            if (cp->area_px != 0u || cp->label_span != 0.0f) {
+                cp->area_px = 0u;
+                cp->label_span = 0.0f;
+                any_changed = true;
+            }
+            continue;
+        }
+
+        float new_lx = cp->label_x;
+        float new_ly = cp->label_y;
+        float new_span = cp->label_span;
+        float new_bx0 = cp->flag_bbox_x0;
+        float new_by0 = cp->flag_bbox_y0;
+        float new_bw = cp->flag_bbox_w;
+        float new_bh = cp->flag_bbox_h;
+        const auto &c_cells = cells_by_cid[static_cast<size_t>(cid)];
+
+        if (!c_cells.empty()) {
+            const int32_t cap_sx = std::clamp(wrap_ix(static_cast<int32_t>(std::round(cp->cap_x))) / stride, 0, sw - 1);
+            const int32_t cap_sy = std::clamp(clamp_iy(static_cast<int32_t>(std::round(cp->cap_y))) / stride, 0, sh - 1);
+            const int32_t cap_sidx = cap_sy * sw + cap_sx;
+
+            best_comp.clear();
+            bool best_has_cap = false;
+            int32_t comp_tag = 0;
+
+            for (int32_t seed : c_cells) {
+                if (visited[static_cast<size_t>(seed)] != 0) continue;
+                comp_tag++;
+                cur_comp.clear();
+                q.clear();
+                visited[static_cast<size_t>(seed)] = comp_tag;
+                q.push_back(seed);
+                bool has_cap = (seed == cap_sidx);
+                size_t qh = 0;
+                while (qh < q.size()) {
+                    const int32_t cur = q[qh++];
+                    cur_comp.push_back(cur);
+                    const int32_t cx = cur % sw;
+                    const int32_t cy = cur / sw;
+                    for (int d = 0; d < 4; ++d) {
+                        const int32_t ny = cy + kDy[d];
+                        if (ny < 0 || ny >= sh) continue;
+                        const int32_t nx = (cx + kDx[d] + sw) % sw;
+                        const int32_t nb = ny * sw + nx;
+                        if (visited[static_cast<size_t>(nb)] == 0 && sgrid[static_cast<size_t>(nb)] == ucid) {
+                            visited[static_cast<size_t>(nb)] = comp_tag;
+                            if (nb == cap_sidx) has_cap = true;
+                            q.push_back(nb);
+                        }
+                    }
+                }
+                if (cur_comp.size() > best_comp.size() ||
+                    (cur_comp.size() == best_comp.size() && has_cap && !best_has_cap)) {
+                    best_comp.swap(cur_comp);
+                    best_has_cap = has_cap;
+                }
+            }
+
+            // Unwrap X continuously across the largest connected component (wrap-by-X safe!)
+            int32_t min_ux = 0, max_ux = 0;
+            int32_t min_uy = sh - 1, max_uy = 0;
+            double sum_ux = 0.0, sum_y = 0.0;
+            if (!best_comp.empty()) {
+                for (int32_t idx : best_comp) visited[static_cast<size_t>(idx)] = -1;
+                const int32_t root = best_comp[0];
+                const int32_t root_x = root % sw;
+                const int32_t root_y = root / sw;
+                q.clear();
+                visited[static_cast<size_t>(root)] = -2;
+                ux_map[static_cast<size_t>(root)] = root_x;
+                min_ux = root_x;
+                max_ux = root_x;
+                min_uy = root_y;
+                max_uy = root_y;
+                q.push_back(root);
+                size_t qh = 0;
+                while (qh < q.size()) {
+                    const int32_t cur = q[qh++];
+                    const int32_t cx = cur % sw;
+                    const int32_t cy = cur / sw;
+                    const int32_t cux = ux_map[static_cast<size_t>(cur)];
+                    sum_ux += static_cast<double>(cux);
+                    sum_y += static_cast<double>(cy);
+                    if (cux < min_ux) min_ux = cux;
+                    if (cux > max_ux) max_ux = cux;
+                    if (cy < min_uy) min_uy = cy;
+                    if (cy > max_uy) max_uy = cy;
+                    for (int d = 0; d < 4; ++d) {
+                        const int32_t ny = cy + kDy[d];
+                        if (ny < 0 || ny >= sh) continue;
+                        const int32_t nx = (cx + kDx[d] + sw) % sw;
+                        const int32_t nb = ny * sw + nx;
+                        if (visited[static_cast<size_t>(nb)] == -1) {
+                            visited[static_cast<size_t>(nb)] = -2;
+                            ux_map[static_cast<size_t>(nb)] = cux + kDx[d];
+                            q.push_back(nb);
+                        }
+                    }
+                }
+                const double mean_ux = sum_ux / static_cast<double>(best_comp.size());
+                const double mean_y = sum_y / static_cast<double>(best_comp.size());
+
+                // Pole of Inaccessibility: inward 4-connected BFS distance from boundary of largest landmass
+                q.clear();
+                for (int32_t cur : best_comp) {
+                    const int32_t cx = cur % sw;
+                    const int32_t cy = cur / sw;
+                    bool is_edge = (cy == 0 || cy == sh - 1);
+                    if (!is_edge) {
+                        for (int d = 0; d < 4; ++d) {
+                            const int32_t nx = (cx + kDx[d] + sw) % sw;
+                            const int32_t ny = cy + kDy[d];
+                            if (sgrid[static_cast<size_t>(ny * sw + nx)] != ucid) {
+                                is_edge = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (is_edge) {
+                        dist_map[static_cast<size_t>(cur)] = 0;
+                        q.push_back(cur);
+                    }
+                }
+                qh = 0;
+                while (qh < q.size()) {
+                    const int32_t cur = q[qh++];
+                    const int32_t nd = dist_map[static_cast<size_t>(cur)] + 1;
+                    const int32_t cx = cur % sw;
+                    const int32_t cy = cur / sw;
+                    for (int d = 0; d < 4; ++d) {
+                        const int32_t ny = cy + kDy[d];
+                        if (ny < 0 || ny >= sh) continue;
+                        const int32_t nx = (cx + kDx[d] + sw) % sw;
+                        const int32_t nb = ny * sw + nx;
+                        if (visited[static_cast<size_t>(nb)] == -2 && dist_map[static_cast<size_t>(nb)] < 0) {
+                            dist_map[static_cast<size_t>(nb)] = nd;
+                            q.push_back(nb);
+                        }
+                    }
+                }
+
+                int32_t best_cell = best_comp[0];
+                int32_t best_d = -1;
+                double best_cent_d2 = 1e30;
+                for (int32_t cur : best_comp) {
+                    const int32_t d = dist_map[static_cast<size_t>(cur)];
+                    const double dx = static_cast<double>(ux_map[static_cast<size_t>(cur)]) - mean_ux;
+                    const double dy = static_cast<double>(cur / sw) - mean_y;
+                    const double cd2 = dx * dx + dy * dy;
+                    if (d > best_d || (d == best_d && cd2 < best_cent_d2)) {
+                        best_d = d;
+                        best_cent_d2 = cd2;
+                        best_cell = cur;
+                    }
+                }
+
+                const int32_t bsx = best_cell % sw;
+                const int32_t bsy = best_cell / sw;
+                new_lx = wrap_x((static_cast<float>(bsx) + 0.5f) * stride_f);
+                new_ly = clamp_y((static_cast<float>(bsy) + 0.5f) * stride_f);
+                const float comp_w_px = static_cast<float>(std::max(1, max_ux - min_ux + 1)) * stride_f;
+                const float comp_h_px = static_cast<float>(std::max(1, max_uy - min_uy + 1)) * stride_f;
+                const float pole_span = std::max(24.0f * sc, static_cast<float>(best_d + 1) * 18.0f * span_scale);
+                new_span = std::min(comp_w_px, pole_span);
+                new_bx0 = wrap_x(static_cast<float>(min_ux) * stride_f) / static_cast<float>(grid_w);
+                new_by0 = std::clamp(static_cast<float>(min_uy) * stride_f / static_cast<float>(grid_h), 0.0f, 0.999f);
+                new_bw = std::clamp(comp_w_px / static_cast<float>(grid_w), 0.001f, 1.0f);
+                new_bh = std::clamp(comp_h_px / static_cast<float>(grid_h), 0.001f, 1.0f);
+            }
+
+            // Reset scratch strictly for touched cells (O(country_cells))
+            for (int32_t idx : c_cells) {
+                visited[static_cast<size_t>(idx)] = 0;
+                dist_map[static_cast<size_t>(idx)] = -1;
+            }
+        } else {
+            // Microstate smaller than downsampled stride: exact full-res scan around capital first, then global fallback
+            const int32_t cpx = wrap_ix(static_cast<int32_t>(std::round(cp->cap_x)));
+            const int32_t cpy = clamp_iy(static_cast<int32_t>(std::round(cp->cap_y)));
+            std::vector<std::pair<int32_t, int32_t>> micro_pts;
+            const int32_t win = 64;
+            for (int32_t dy = -win; dy <= win; ++dy) {
+                const int32_t gy = cpy + dy;
+                if (gy < 0 || gy >= grid_h) continue;
+                const size_t grow = static_cast<size_t>(gy) * static_cast<size_t>(grid_w);
+                for (int32_t dx = -win; dx <= win; ++dx) {
+                    const int32_t gx = wrap_ix(cpx + dx);
+                    if (cell_owner[grow + static_cast<size_t>(gx)] == ucid) {
+                        micro_pts.emplace_back(gx, gy);
+                    }
+                }
+            }
+            if (micro_pts.empty()) {
+                for (int32_t gy = 0; gy < grid_h; ++gy) {
+                    const size_t grow = static_cast<size_t>(gy) * static_cast<size_t>(grid_w);
+                    for (int32_t gx = 0; gx < grid_w; ++gx) {
+                        if (cell_owner[grow + static_cast<size_t>(gx)] == ucid) {
+                            micro_pts.emplace_back(gx, gy);
+                        }
+                    }
+                }
+            }
+            if (!micro_pts.empty()) {
+                const float ref_x = static_cast<float>(micro_pts[0].first);
+                double sux = 0.0, suy = 0.0;
+                float m_min_ux = ref_x, m_max_ux = ref_x;
+                int32_t m_min_y = micro_pts[0].second, m_max_y = micro_pts[0].second;
+                for (const auto &pt : micro_pts) {
+                    const float ux = ref_x + wrap_dx(ref_x, static_cast<float>(pt.first));
+                    sux += static_cast<double>(ux);
+                    suy += static_cast<double>(pt.second);
+                    if (ux < m_min_ux) m_min_ux = ux;
+                    if (ux > m_max_ux) m_max_ux = ux;
+                    if (pt.second < m_min_y) m_min_y = pt.second;
+                    if (pt.second > m_max_y) m_max_y = pt.second;
+                }
+                const float mux = static_cast<float>(sux / static_cast<double>(micro_pts.size()));
+                const float muy = static_cast<float>(suy / static_cast<double>(micro_pts.size()));
+                float best_d2 = 1e30f;
+                int32_t bx = micro_pts[0].first, by = micro_pts[0].second;
+                for (const auto &pt : micro_pts) {
+                    const float ux = ref_x + wrap_dx(ref_x, static_cast<float>(pt.first));
+                    const float dx = ux - mux;
+                    const float dy = static_cast<float>(pt.second) - muy;
+                    const float d2 = dx * dx + dy * dy;
+                    if (d2 < best_d2) { best_d2 = d2; bx = pt.first; by = pt.second; }
+                }
+                new_lx = wrap_x(static_cast<float>(bx) + 0.5f);
+                new_ly = clamp_y(static_cast<float>(by) + 0.5f);
+                new_span = std::max(24.0f * sc, std::sqrt(static_cast<float>(micro_pts.size())) * 4.0f);
+                new_bx0 = wrap_x(m_min_ux) / static_cast<float>(grid_w);
+                new_by0 = std::clamp(static_cast<float>(m_min_y) / static_cast<float>(grid_h), 0.0f, 0.999f);
+                new_bw = std::clamp((m_max_ux - m_min_ux + 1.0f) / static_cast<float>(grid_w), 0.001f, 1.0f);
+                new_bh = std::clamp(static_cast<float>(m_max_y - m_min_y + 1) / static_cast<float>(grid_h), 0.001f, 1.0f);
+            }
+        }
+
+        if (std::fabs(cp->label_x - new_lx) > 0.5f || std::fabs(cp->label_y - new_ly) > 0.5f ||
+            std::fabs(cp->label_span - new_span) > 0.5f || cp->area_px != cp->current_cells ||
+            std::fabs(cp->flag_bbox_x0 - new_bx0) > 1e-4f || std::fabs(cp->flag_bbox_y0 - new_by0) > 1e-4f ||
+            std::fabs(cp->flag_bbox_w - new_bw) > 1e-4f || std::fabs(cp->flag_bbox_h - new_bh) > 1e-4f) {
+            cp->label_x = new_lx;
+            cp->label_y = new_ly;
+            cp->label_span = new_span;
+            cp->area_px = cp->current_cells;
+            cp->flag_bbox_x0 = new_bx0;
+            cp->flag_bbox_y0 = new_by0;
+            cp->flag_bbox_w = new_bw;
+            cp->flag_bbox_h = new_bh;
+            any_changed = true;
+        }
+    }
+
+    if (any_changed) {
+        label_layout_version++;
+    }
+}
+
+void PixelWarSim::verify_country_labels_after_load() {
+    if (!initialized || grid_w <= 0 || grid_h <= 0 || cell_owner.empty()) return;
+    for (CountryData *cp : countries_dense) {
+        if (!cp || cp->id <= 0) continue;
+        if (!cp->alive || cp->current_cells == 0u) {
+            if (cp->area_px != 0u || cp->label_span != 0.0f) {
+                mark_country_label_dirty(cp->id);
+            }
+            continue;
+        }
+        const int32_t lx = wrap_ix(static_cast<int32_t>(std::round(cp->label_x)));
+        const int32_t ly = clamp_iy(static_cast<int32_t>(std::round(cp->label_y)));
+        const size_t idx = static_cast<size_t>(ly) * static_cast<size_t>(grid_w) + static_cast<size_t>(lx);
+        if (idx >= cell_owner.size() || cell_owner[idx] != static_cast<uint16_t>(cp->id) ||
+            cp->label_span <= 1.0f || cp->area_px != cp->current_cells ||
+            cp->flag_bbox_w <= 0.0005f || cp->flag_bbox_h <= 0.0005f) {
+            mark_country_label_dirty(cp->id);
+        }
+    }
+    recompute_dirty_country_labels(true);
+    label_layout_version++;
+}
+
+Array PixelWarSim::get_country_labels_compact() const {
+    Array arr;
+    for (const CountryData *cp : countries_dense) {
+        if (!cp || !cp->alive || cp->current_cells == 0u) continue;
+        Dictionary d;
+        d["id"] = cp->id;
+        d["name"] = String::utf8(cp->name.c_str());
+        d["label_x"] = cp->label_x;
+        d["label_y"] = cp->label_y;
+        d["label_span"] = cp->label_span;
+        d["area_px"] = static_cast<int64_t>(cp->current_cells);
+        d["gdp"] = cp->gdp_billions;
+        arr.append(d);
+    }
+    return arr;
 }
 
 uint8_t PixelWarSim::unit_type_to_code(const std::string &tid) {
@@ -2968,6 +3417,9 @@ double PixelWarSim::compute_country_army_upkeep(int32_t country_id, double *out_
         else if (u.combat_state == static_cast<uint8_t>(UnitCombatState::MOVING) ||
                  u.combat_state == static_cast<uint8_t>(UnitCombatState::ADVANCING_IN_COMBAT) ||
                  (u.domain == 2 && u.naval_mission != static_cast<uint8_t>(NavalMission::IDLE))) gar_oil_m = 1.45;
+        if (at_war || u.in_combat || u.lasso_order_id > 0) {
+            gar_oil_m *= get_attack_mode_mods(get_unit_attack_mode(u)).upkeep_oil;
+        }
         base_upkeep += u.cached_daily_upkeep * gar_upk_m;
         oil_need += u.cached_daily_oil * gar_oil_m;
     }
@@ -2998,52 +3450,67 @@ double PixelWarSim::compute_country_military_power(int32_t country_id) const {
 void PixelWarSim::rebuild_country_neighbors() {
     country_neighbors.clear();
     const int32_t strait_reach = std::max(12, static_cast<int32_t>(std::round(18.0f * grid_scale_factor())));
+    const size_t n_cid = std::max<size_t>(1u, country_by_id.size());
+    std::vector<uint8_t> adj(n_cid * n_cid, 0u);
+    auto link_pair = [&](uint16_t a, uint16_t b) {
+        if (a < n_cid && b < n_cid) {
+            adj[static_cast<size_t>(a) * n_cid + static_cast<size_t>(b)] = 1u;
+            adj[static_cast<size_t>(b) * n_cid + static_cast<size_t>(a)] = 1u;
+        } else {
+            country_neighbors[a].insert(b);
+            country_neighbors[b].insert(a);
+        }
+    };
 
+    const uint16_t *own_ptr = cell_owner.data();
     for (int32_t y = 0; y < grid_h; ++y) {
         const size_t row = static_cast<size_t>(y) * static_cast<size_t>(grid_w);
+        const bool has_down = (y + 1 < grid_h);
+        const size_t row_down = has_down ? (row + static_cast<size_t>(grid_w)) : 0u;
+        const bool sample_y = ((y & 3) == 0);
         for (int32_t x = 0; x < grid_w; ++x) {
-            uint16_t c1 = cell_owner[row + x];
-            if (c1 == 0) continue;
+            const uint16_t c1 = own_ptr[row + static_cast<size_t>(x)];
+            if (c1 == 0u) continue;
 
-            {
-                int32_t x_next = (x + 1 < grid_w) ? (x + 1) : 0;
-                uint16_t c2 = cell_owner[row + static_cast<size_t>(x_next)];
-                if (c2 > 0 && c2 != c1) {
-                    country_neighbors[c1].insert(c2);
-                    country_neighbors[c2].insert(c1);
-                }
-            }
-            if (y + 1 < grid_h) {
-                uint16_t c2 = cell_owner[row + grid_w + x];
-                if (c2 > 0 && c2 != c1) {
-                    country_neighbors[c1].insert(c2);
-                    country_neighbors[c2].insert(c1);
-                }
+            const int32_t x_next = (x + 1 < grid_w) ? (x + 1) : 0;
+            const uint16_t cr = own_ptr[row + static_cast<size_t>(x_next)];
+            if (cr > 0u && cr != c1) link_pair(c1, cr);
+
+            if (has_down) {
+                const uint16_t cd = own_ptr[row_down + static_cast<size_t>(x)];
+                if (cd > 0u && cd != c1) link_pair(c1, cd);
             }
 
             // Sample short maritime straits every 4th coastal pixel (wrapping across 180 deg Pacific -> Chukotka <-> Alaska!)
-            if (((x & 3) == 0) && ((y & 3) == 0)) {
+            if (sample_y && ((x & 3) == 0)) {
                 static constexpr int kDx[4] = {1, -1, 0, 0};
                 static constexpr int kDy[4] = {0, 0, 1, -1};
                 for (int d = 0; d < 4; ++d) {
-                    int ny = y + kDy[d];
+                    const int ny = y + kDy[d];
                     if (ny < 0 || ny >= grid_h) continue;
-                    int nx = wrap_ix(x + kDx[d]);
-                    if (cell_owner[static_cast<size_t>(ny) * grid_w + static_cast<size_t>(nx)] != 0) continue;
+                    const int nx = wrap_ix(x + kDx[d]);
+                    if (own_ptr[static_cast<size_t>(ny) * static_cast<size_t>(grid_w) + static_cast<size_t>(nx)] != 0u) continue;
                     for (int step = 2; step <= strait_reach; step += 2) {
-                        int sy = y + kDy[d] * step;
+                        const int sy = y + kDy[d] * step;
                         if (sy < 0 || sy >= grid_h) break;
-                        int sx = wrap_ix(x + kDx[d] * step);
-                        uint16_t hit = cell_owner[static_cast<size_t>(sy) * grid_w + static_cast<size_t>(sx)];
-                        if (hit > 0) {
-                            if (hit != c1) {
-                                country_neighbors[c1].insert(hit);
-                                country_neighbors[hit].insert(c1);
-                            }
+                        const int sx = wrap_ix(x + kDx[d] * step);
+                        const uint16_t hit = own_ptr[static_cast<size_t>(sy) * static_cast<size_t>(grid_w) + static_cast<size_t>(sx)];
+                        if (hit > 0u) {
+                            if (hit != c1) link_pair(c1, hit);
                             break;
                         }
                     }
                 }
+            }
+        }
+    }
+
+    for (size_t a = 1; a < n_cid; ++a) {
+        const uint8_t *arow = adj.data() + a * n_cid;
+        for (size_t b = a + 1; b < n_cid; ++b) {
+            if (arow[b]) {
+                country_neighbors[static_cast<int32_t>(a)].insert(static_cast<int32_t>(b));
+                country_neighbors[static_cast<int32_t>(b)].insert(static_cast<int32_t>(a));
             }
         }
     }
@@ -3507,6 +3974,7 @@ bool PixelWarSim::load_baked_world(const String &ownership_png_path, const Strin
     reset_network_delta_trackers();
     mark_all_chunks_dirty(true);
     rebuild_nav_grid_full();
+    verify_country_labels_after_load();
     palette_dirty = true;
     return true;
 }
@@ -3747,6 +4215,7 @@ bool PixelWarSim::generate_procedural_world(int32_t seed, int32_t width, int32_t
     reset_network_delta_trackers();
     mark_all_chunks_dirty(true);
     rebuild_nav_grid_full();
+    verify_country_labels_after_load();
     palette_dirty = true;
     return true;
 }
@@ -4232,7 +4701,14 @@ int32_t PixelWarSim::create_custom_country(const Dictionary &passport_dict) {
     c.flag_c1 = parse_hex_color(String(passport_dict.get("flag_c1", "#FFFFFF")).utf8().get_data(), 0xFFFFFF);
     c.flag_c2 = parse_hex_color(String(passport_dict.get("flag_c2", "#2563EB")).utf8().get_data(), 0x2563EB);
     c.flag_c3 = parse_hex_color(String(passport_dict.get("flag_c3", "#DC2626")).utf8().get_data(), 0xDC2626);
-    c.flag_emblem = String(passport_dict.get("flag_emblem", "eagle")).utf8().get_data();
+    c.flag_emblem = sanitize_ascii_id(String(passport_dict.get("flag_emblem", "eagle")).utf8().get_data(), 24);
+    if (c.flag_emblem.empty()) c.flag_emblem = "eagle";
+    c.flag_emblem_color = parse_hex_color(String(passport_dict.get("flag_emblem_color", "#FACC15")).utf8().get_data(), 0xFACC15u);
+    c.flag_emblem_outline = static_cast<bool>(passport_dict.get("flag_emblem_outline", true));
+    c.flag_emblem_scale = std::clamp(static_cast<float>(double(passport_dict.get("flag_emblem_scale", 1.0))), 0.50f, 1.60f);
+    c.flag_emblem_pos_x = std::clamp(static_cast<float>(double(passport_dict.get("flag_emblem_pos_x", 0.5))), 0.18f, 0.82f);
+    c.flag_emblem_pos_y = std::clamp(static_cast<float>(double(passport_dict.get("flag_emblem_pos_y", 0.5))), 0.22f, 0.78f);
+    c.map_flag_overlay = static_cast<bool>(passport_dict.get("map_flag_overlay", false));
     c.government = String(passport_dict.get("government", "democracy")).utf8().get_data();
     c.is_ai = false;
     c.alive = true;
@@ -4323,8 +4799,11 @@ void PixelWarSim::editor_paint_territory(int32_t country_id, int32_t region_id, 
     if (regions.count(region_id) && country_id > 0) {
         regions[region_id].owner_id = country_id;
     }
+    init_country_cell_counts();
     rebuild_region_cell_counts();
     recompute_country_aggregates();
+    mark_all_country_labels_dirty();
+    recompute_dirty_country_labels(true);
     neighbors_dirty = true;
     invalidate_nav_diplomacy();
 }
@@ -4380,11 +4859,13 @@ void PixelWarSim::editor_carve_lasso_country(int32_t country_id, int32_t region_
             countries[country_id].area_px = static_cast<uint32_t>(count);
         }
     }
+    init_country_cell_counts();
     rebuild_region_cell_counts();
     recompute_country_aggregates();
     rebuild_country_neighbors();
-    recompute_country_aggregates();
     recompute_supply_encirclements();
+    mark_all_country_labels_dirty();
+    recompute_dirty_country_labels(true);
     invalidate_nav_diplomacy();
 }
 
@@ -4422,13 +4903,13 @@ void PixelWarSim::cmd_update_country_passport(int32_t country_id, const Dictiona
     bool flag_changed = false;
     bool gov_changed = false;
     if (passport.has("name")) {
-        std::string nn = String(passport["name"]).utf8().get_data();
+        std::string nn = sanitize_utf8_text(String(passport["name"]).utf8().get_data(), 48, false);
         if (!nn.empty()) c.name = nn;
     }
-    if (passport.has("leader")) c.leader_name = String(passport["leader"]).utf8().get_data();
-    if (passport.has("currency_name")) c.currency_name = String(passport["currency_name"]).utf8().get_data();
-    if (passport.has("currency_code")) c.currency_code = String(passport["currency_code"]).utf8().get_data();
-    if (passport.has("bonus")) c.bonus_text = String(passport["bonus"]).utf8().get_data();
+    if (passport.has("leader")) c.leader_name = sanitize_utf8_text(String(passport["leader"]).utf8().get_data(), 48, true);
+    if (passport.has("currency_name")) c.currency_name = sanitize_utf8_text(String(passport["currency_name"]).utf8().get_data(), 32, true);
+    if (passport.has("currency_code")) c.currency_code = sanitize_utf8_text(String(passport["currency_code"]).utf8().get_data(), 8, true);
+    if (passport.has("bonus")) c.bonus_text = sanitize_utf8_text(String(passport["bonus"]).utf8().get_data(), 96, true);
     if (passport.has("government")) {
         std::string ng = String(passport["government"]).utf8().get_data();
         if ((ng == "democracy" || ng == "authoritarian" || ng == "communism" ||
@@ -4442,7 +4923,7 @@ void PixelWarSim::cmd_update_country_passport(int32_t country_id, const Dictiona
         if (nc != c.color_rgb) { c.color_rgb = nc; }
     }
     if (passport.has("flag_layout")) {
-        std::string nl = String(passport["flag_layout"]).utf8().get_data();
+        std::string nl = sanitize_ascii_id(String(passport["flag_layout"]).utf8().get_data(), 24);
         if (!nl.empty() && nl != c.flag_layout) { c.flag_layout = nl; flag_changed = true; }
     }
     if (passport.has("flag_c1")) {
@@ -4458,8 +4939,36 @@ void PixelWarSim::cmd_update_country_passport(int32_t country_id, const Dictiona
         if (nc3 != c.flag_c3) { c.flag_c3 = nc3; flag_changed = true; }
     }
     if (passport.has("flag_emblem")) {
-        std::string ne = String(passport["flag_emblem"]).utf8().get_data();
+        std::string ne = sanitize_ascii_id(String(passport["flag_emblem"]).utf8().get_data(), 24);
+        if (ne.empty()) ne = "none";
         if (ne != c.flag_emblem) { c.flag_emblem = ne; flag_changed = true; }
+    }
+    if (passport.has("flag_emblem_color")) {
+        uint32_t nec = parse_hex_color(String(passport["flag_emblem_color"]).utf8().get_data(), c.flag_emblem_color);
+        if (nec != c.flag_emblem_color) { c.flag_emblem_color = nec; flag_changed = true; }
+    }
+    if (passport.has("flag_emblem_outline")) {
+        bool neo = static_cast<bool>(passport["flag_emblem_outline"]);
+        if (neo != c.flag_emblem_outline) { c.flag_emblem_outline = neo; flag_changed = true; }
+    }
+    if (passport.has("flag_emblem_scale")) {
+        float nes = std::clamp(static_cast<float>(double(passport["flag_emblem_scale"])), 0.50f, 1.60f);
+        if (std::fabs(nes - c.flag_emblem_scale) > 0.005f) { c.flag_emblem_scale = nes; flag_changed = true; }
+    }
+    if (passport.has("flag_emblem_pos_x")) {
+        float npx = std::clamp(static_cast<float>(double(passport["flag_emblem_pos_x"])), 0.18f, 0.82f);
+        if (std::fabs(npx - c.flag_emblem_pos_x) > 0.005f) { c.flag_emblem_pos_x = npx; flag_changed = true; }
+    }
+    if (passport.has("flag_emblem_pos_y")) {
+        float npy = std::clamp(static_cast<float>(double(passport["flag_emblem_pos_y"])), 0.22f, 0.78f);
+        if (std::fabs(npy - c.flag_emblem_pos_y) > 0.005f) { c.flag_emblem_pos_y = npy; flag_changed = true; }
+    }
+    if (passport.has("map_flag_overlay")) {
+        c.map_flag_overlay = static_cast<bool>(passport["map_flag_overlay"]);
+    }
+    if (passport.has("attack_mode")) {
+        int32_t nam = std::clamp(static_cast<int32_t>(passport["attack_mode"]), 0, 3);
+        c.attack_mode = static_cast<uint8_t>(nam);
     }
     if (flag_changed || static_cast<bool>(passport.get("has_custom_flag", false))) {
         c.has_custom_flag = true;
@@ -4522,6 +5031,9 @@ Dictionary PixelWarSim::cmd_move_capital(int32_t country_id, int32_t target_regi
     cap_regions_dirty = true;
     palette_dirty = true;
     regions_version++;
+    mark_country_label_dirty(country_id);
+    recompute_dirty_country_labels(true);
+    label_layout_version++;
     geo_net_version++;
     geo_net_dirty = true;
     refresh_capitulation_region_counts();
@@ -6446,13 +6958,23 @@ bool PixelWarSim::cmd_demobilize_citizens(int32_t country_id, int64_t count) {
 
 int32_t PixelWarSim::cmd_submit_lasso_order(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode) {
     // STRICT: Lasso NEVER auto-declares war on touched neutral neighbors!
-    return submit_lasso_internal(country_id, polygon, arrow_mode, false, PackedInt64Array());
+    return submit_lasso_internal(country_id, polygon, arrow_mode, false, PackedInt64Array(), -1);
 }
 
 int32_t PixelWarSim::cmd_submit_lasso_for_units(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode,
                                                 const PackedInt64Array &unit_ids) {
+    return cmd_submit_lasso_for_units_ex(country_id, polygon, arrow_mode, unit_ids, -1);
+}
+
+int32_t PixelWarSim::cmd_submit_lasso_for_units_ex(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode,
+                                                   const PackedInt64Array &unit_ids, int32_t attack_mode) {
     // STRICT: Lasso NEVER auto-declares war on touched neutral neighbors!
-    int32_t res = submit_lasso_internal(country_id, polygon, arrow_mode, false, unit_ids);
+    if (attack_mode >= 0 && attack_mode <= 3) {
+        if (CountryData *cp = get_country_ptr(country_id)) {
+            cp->attack_mode = static_cast<uint8_t>(attack_mode);
+        }
+    }
+    int32_t res = submit_lasso_internal(country_id, polygon, arrow_mode, false, unit_ids, attack_mode);
     if (res > 0) {
         for (int64_t i = 0; i < unit_ids.size(); ++i) {
             if (unit_ids[i] > 0) {
@@ -6463,6 +6985,48 @@ int32_t PixelWarSim::cmd_submit_lasso_for_units(int32_t country_id, const Packed
         }
     }
     return res;
+}
+
+bool PixelWarSim::cmd_set_attack_mode(int32_t country_id, int32_t mode) {
+    CountryData *cp = get_country_ptr(country_id);
+    if (!cp || !cp->alive) return false;
+    uint8_t clamped = static_cast<uint8_t>(std::clamp(mode, 0, 3));
+    cp->attack_mode = clamped;
+    for (auto &lkv : lasso_orders) {
+        if (lkv.second.active && lkv.second.country_id == country_id) {
+            lkv.second.attack_mode = clamped;
+        }
+    }
+    geo_net_version++;
+    geo_net_dirty = true;
+    return true;
+}
+
+int32_t PixelWarSim::get_country_attack_mode(int32_t country_id) const {
+    const CountryData *cp = get_country_ptr(country_id);
+    return cp ? static_cast<int32_t>(cp->attack_mode) : 1;
+}
+
+uint8_t PixelWarSim::get_unit_attack_mode(const UnitData &u) const {
+    if (u.lasso_order_id > 0) {
+        auto lit = lasso_orders.find(u.lasso_order_id);
+        if (lit != lasso_orders.end() && lit->second.active) {
+            return std::min<uint8_t>(lit->second.attack_mode, 3u);
+        }
+    }
+    const CountryData *cp = get_country_ptr(u.country_id);
+    return cp ? std::min<uint8_t>(cp->attack_mode, 3u) : 1u;
+}
+
+bool PixelWarSim::share_union_currency(int32_t a, int32_t b, std::string *out_code) const {
+    if (a <= 0 || b <= 0 || a == b) return false;
+    const CountryData *ca = get_country_ptr(a);
+    const CountryData *cb = get_country_ptr(b);
+    if (!ca || !cb || ca->alliance_id <= 0 || ca->alliance_id != cb->alliance_id) return false;
+    auto ait = alliances.find(ca->alliance_id);
+    if (ait == alliances.end() || !ait->second.has_shared_currency()) return false;
+    if (out_code) *out_code = ait->second.currency_code;
+    return true;
 }
 
 bool PixelWarSim::sanitize_lasso_polygon(const PackedVector2Array &raw, bool arrow_mode,
@@ -6536,6 +7100,554 @@ bool PixelWarSim::sanitize_lasso_polygon(const PackedVector2Array &raw, bool arr
         max_y = std::max(max_y, out_y[i]);
     }
     if (!arrow_mode && (max_x - min_x < 2.0f || max_y - min_y < 2.0f)) return false;
+    return true;
+}
+
+bool PixelWarSim::compute_war_theater_reachability_for_targets(
+        int32_t country_id, const std::vector<Vector2> &seed_pts,
+        const std::vector<uint32_t> &target_cells,
+        uint32_t &out_reach_stamp,
+        std::vector<uint8_t> *out_seed_reachable,
+        bool compute_depth) const {
+    out_reach_stamp = 0u;
+    if (out_seed_reachable) out_seed_reachable->assign(seed_pts.size(), 0u);
+    if (seed_pts.empty() || target_cells.empty() || nav_w <= 0 || nav_h <= 0 || nav_stride <= 0) return false;
+
+    const int32_t ntotal = nav_w * nav_h;
+    nav_scratch.ensure_size(ntotal);
+
+    auto pixel_war_land = [&](int32_t px, int32_t py) -> bool {
+        if (py < 0 || py >= grid_h || grid_w <= 0) return false;
+        px = wrap_ix(px);
+        const size_t idx = static_cast<size_t>(py) * static_cast<size_t>(grid_w) + static_cast<size_t>(px);
+        if (cell_terrain[idx] == 0u) return false;
+        const uint16_t own = cell_owner[idx];
+        if (own == 0u) return false;
+        if (own == static_cast<uint16_t>(country_id)) return true;
+        const uint8_t df = get_diplo_flags(country_id, static_cast<int32_t>(own));
+        return ((df & (DIPLO_ENTER | DIPLO_WAR)) != 0u);
+    };
+
+    auto pixel_friendly_land = [&](int32_t px, int32_t py) -> bool {
+        if (py < 0 || py >= grid_h || grid_w <= 0) return false;
+        px = wrap_ix(px);
+        const size_t idx = static_cast<size_t>(py) * static_cast<size_t>(grid_w) + static_cast<size_t>(px);
+        if (cell_terrain[idx] == 0u) return false;
+        const uint16_t own = cell_owner[idx];
+        if (own == 0u) return false;
+        if (own == static_cast<uint16_t>(country_id)) return true;
+        const uint8_t df = get_diplo_flags(country_id, static_cast<int32_t>(own));
+        return ((df & DIPLO_ENTER) != 0u);
+    };
+
+    auto war_los = [&](float x0, float y0, float x1, float y1) -> bool {
+        const float dx = wrap_dx(x0, x1);
+        const float dy = y1 - y0;
+        const int32_t steps = static_cast<int32_t>(std::ceil(std::max(std::fabs(dx), std::fabs(dy))));
+        if (steps <= 0) return pixel_war_land(static_cast<int32_t>(std::round(x1)), static_cast<int32_t>(std::round(y1)));
+        int32_t prev_x = wrap_ix(static_cast<int32_t>(std::round(x0)));
+        int32_t prev_y = clamp_iy(static_cast<int32_t>(std::round(y0)));
+        const float inv_s = 1.0f / static_cast<float>(steps);
+        for (int32_t s = 1; s <= steps; ++s) {
+            const float t = static_cast<float>(s) * inv_s;
+            const int32_t px = wrap_ix(static_cast<int32_t>(std::round(x0 + dx * t)));
+            const int32_t py = clamp_iy(static_cast<int32_t>(std::round(y0 + dy * t)));
+            if (!pixel_war_land(px, py)) return false;
+            prev_x = px;
+            prev_y = py;
+            (void)prev_x;
+            (void)prev_y;
+        }
+        return true;
+    };
+
+    const uint32_t eval_st = nav_scratch.next_stamp();
+    auto eval_war_nav = [&](int32_t gx, int32_t gy, Vector2 &out_anchor) -> bool {
+        if (gy < 0 || gy >= nav_h) return false;
+        gx = ((gx % nav_w) + nav_w) % nav_w;
+        const int32_t nid = gy * nav_w + gx;
+        const size_t u_nid = static_cast<size_t>(nid);
+        if (nav_scratch.eval_stamp[u_nid] == eval_st) {
+            if (!nav_scratch.eval_ok[u_nid]) return false;
+            out_anchor = nav_scratch.eval_wpt[u_nid];
+            return true;
+        }
+        nav_scratch.eval_stamp[u_nid] = eval_st;
+        const uint8_t flags = nav_flags[u_nid];
+        if ((flags & NAV_ALL_WATER) != 0u) {
+            nav_scratch.eval_ok[u_nid] = 0u;
+            return false;
+        }
+        if ((flags & (NAV_ANY_WATER | NAV_MIXED_OWNER)) == 0u) {
+            const uint16_t own = nav_primary_owner[u_nid];
+            const bool ok = (own > 0u && (own == static_cast<uint16_t>(country_id) ||
+                            (get_diplo_flags(country_id, static_cast<int32_t>(own)) & (DIPLO_ENTER | DIPLO_WAR)) != 0u));
+            nav_scratch.eval_ok[u_nid] = ok ? 1u : 0u;
+            if (ok) {
+                const uint8_t oxy = nav_anchor_xy[u_nid];
+                out_anchor = Vector2(static_cast<float>(gx * nav_stride + static_cast<int32_t>(oxy & 0x0Fu)),
+                                     static_cast<float>(gy * nav_stride + static_cast<int32_t>(oxy >> 4)));
+                nav_scratch.eval_wpt[u_nid] = out_anchor;
+            }
+            return ok;
+        }
+        const int32_t x0 = gx * nav_stride;
+        const int32_t y0 = gy * nav_stride;
+        const int32_t x1 = std::min(grid_w, x0 + nav_stride);
+        const int32_t y1 = std::min(grid_h, y0 + nav_stride);
+        int32_t bx = -1, by = -1, bsc = -100000;
+        const int32_t cx_m = (x0 + x1) / 2;
+        const int32_t cy_m = (y0 + y1) / 2;
+        for (int32_t y = y0; y < y1; ++y) {
+            for (int32_t x = x0; x < x1; ++x) {
+                if (!pixel_war_land(x, y)) continue;
+                const int32_t sc_pt = -(std::abs(x - cx_m) + std::abs(y - cy_m));
+                if (sc_pt > bsc) { bsc = sc_pt; bx = x; by = y; }
+            }
+        }
+        if (bx < 0) {
+            nav_scratch.eval_ok[u_nid] = 0u;
+            return false;
+        }
+        out_anchor = Vector2(static_cast<float>(bx), static_cast<float>(by));
+        nav_scratch.eval_ok[u_nid] = 1u;
+        nav_scratch.eval_wpt[u_nid] = out_anchor;
+        return true;
+    };
+
+    // Pixel-exact local seam check for narrow peninsulas/isthmuses when straight-line/elbow LOS clips a curved coast
+    auto war_seam_connected = [&](int32_t cx, int32_t cy, int32_t nx, int32_t ny, int d) -> bool {
+        const int32_t ax0 = cx * nav_stride;
+        const int32_t ay0 = cy * nav_stride;
+        const int32_t ax1 = std::min(grid_w, ax0 + nav_stride);
+        const int32_t ay1 = std::min(grid_h, ay0 + nav_stride);
+        const int32_t bx0 = nx * nav_stride;
+        const int32_t by0 = ny * nav_stride;
+        const int32_t bx1 = std::min(grid_w, bx0 + nav_stride);
+        const int32_t by1 = std::min(grid_h, by0 + nav_stride);
+        if (d == 0 || d == 1) { // East / West shared vertical seam
+            const int32_t ax_edge = (d == 0) ? (ax1 - 1) : ax0;
+            const int32_t bx_edge = (d == 0) ? bx0 : (bx1 - 1);
+            const int32_t y_lo = std::max(ay0, by0);
+            const int32_t y_hi = std::min(ay1, by1);
+            for (int32_t y = y_lo; y < y_hi; ++y) {
+                if (!pixel_war_land(ax_edge, y)) continue;
+                if (pixel_war_land(bx_edge, y)) return true;
+                if (y > y_lo && pixel_war_land(bx_edge, y - 1)) return true;
+                if (y + 1 < y_hi && pixel_war_land(bx_edge, y + 1)) return true;
+            }
+        } else if (d == 2 || d == 3) { // South / North shared horizontal seam
+            const int32_t ay_edge = (d == 2) ? (ay1 - 1) : ay0;
+            const int32_t by_edge = (d == 2) ? by0 : (by1 - 1);
+            const int32_t x_lo = std::max(ax0, bx0);
+            const int32_t x_hi = std::min(ax1, bx1);
+            for (int32_t x = x_lo; x < x_hi; ++x) {
+                if (!pixel_war_land(x, ay_edge)) continue;
+                if (pixel_war_land(x, by_edge)) return true;
+                if (x > x_lo && pixel_war_land(x - 1, by_edge)) return true;
+                if (x + 1 < x_hi && pixel_war_land(x + 1, by_edge)) return true;
+            }
+        }
+        return false;
+    };
+
+    auto war_edge_ok = [&](int32_t cx, int32_t cy, uint8_t cur_flags, const Vector2 &cur_wpt,
+                           int32_t nx, int32_t ny, uint8_t nb_flags, const Vector2 &nb_wpt, int d) -> bool {
+        if (((cur_flags | nb_flags) & (NAV_ANY_WATER | NAV_MIXED_OWNER)) == 0u) return true;
+        if (war_los(cur_wpt.x, cur_wpt.y, nb_wpt.x, nb_wpt.y)) return true;
+        if (d < 4) {
+            if ((war_los(cur_wpt.x, cur_wpt.y, nb_wpt.x, cur_wpt.y) && war_los(nb_wpt.x, cur_wpt.y, nb_wpt.x, nb_wpt.y)) ||
+                (war_los(cur_wpt.x, cur_wpt.y, cur_wpt.x, nb_wpt.y) && war_los(cur_wpt.x, nb_wpt.y, nb_wpt.x, nb_wpt.y))) {
+                return true;
+            }
+            if (war_seam_connected(cx, cy, nx, ny, d)) return true;
+        }
+        return false;
+    };
+
+    // 1. Collect unique valid target nav cells inside the lasso polygon
+    std::vector<int32_t> target_nids;
+    target_nids.reserve(std::min<size_t>(target_cells.size(), 4096));
+    const uint32_t tgt_mark_st = nav_scratch.next_stamp();
+    for (uint32_t idx : target_cells) {
+        const int32_t px = static_cast<int32_t>(idx % static_cast<uint32_t>(grid_w));
+        const int32_t py = static_cast<int32_t>(idx / static_cast<uint32_t>(grid_w));
+        const int32_t gx = std::clamp(px / nav_stride, 0, nav_w - 1);
+        const int32_t gy = std::clamp(py / nav_stride, 0, nav_h - 1);
+        const int32_t nid = gy * nav_w + gx;
+        if (nav_scratch.visit_stamp[static_cast<size_t>(nid)] != tgt_mark_st) {
+            Vector2 wpt;
+            if (eval_war_nav(gx, gy, wpt)) {
+                nav_scratch.visit_stamp[static_cast<size_t>(nid)] = tgt_mark_st;
+                target_nids.push_back(nid);
+            }
+        }
+    }
+    if (target_nids.empty()) return false;
+
+    // 2. Map all ground unit seeds onto nav grid cells (storing unique seed nav cells + reverse map to seed indices)
+    std::vector<int32_t> seed_primary_nid(seed_pts.size(), -1);
+    std::unordered_map<int32_t, std::vector<size_t>> nid_to_seeds;
+    nid_to_seeds.reserve(seed_pts.size() * 2 + 1);
+    std::vector<std::pair<int32_t, int32_t>> unique_seed_coords;
+    unique_seed_coords.reserve(seed_pts.size());
+    std::unordered_set<int32_t> seen_seed_nid;
+    seen_seed_nid.reserve(seed_pts.size() * 2 + 1);
+
+    for (size_t si = 0; si < seed_pts.size(); ++si) {
+        const float sx = wrap_x(seed_pts[si].x);
+        const float sy = clamp_y(seed_pts[si].y);
+        const int32_t sgx = std::clamp(static_cast<int32_t>(sx) / nav_stride, 0, nav_w - 1);
+        const int32_t sgy = std::clamp(static_cast<int32_t>(sy) / nav_stride, 0, nav_h - 1);
+        for (int32_t dy = -1; dy <= 1; ++dy) {
+            const int32_t gy = sgy + dy;
+            if (gy < 0 || gy >= nav_h) continue;
+            for (int32_t dx = -1; dx <= 1; ++dx) {
+                const int32_t gx = (sgx + dx + nav_w) % nav_w;
+                Vector2 wpt;
+                if (!eval_war_nav(gx, gy, wpt)) continue;
+                if ((dx != 0 || dy != 0) && !war_los(sx, sy, wpt.x, wpt.y)) continue;
+                const int32_t nid = gy * nav_w + gx;
+                if (seed_primary_nid[si] < 0 || (dx == 0 && dy == 0)) seed_primary_nid[si] = nid;
+                nid_to_seeds[nid].push_back(si);
+                if (seen_seed_nid.insert(nid).second) {
+                    unique_seed_coords.emplace_back(gx, gy);
+                }
+            }
+        }
+    }
+    if (unique_seed_coords.empty()) return false;
+
+    static constexpr int32_t kDx[8] = {1, -1, 0, 0, 1, -1, 1, -1};
+    static constexpr int32_t kDy[8] = {0, 0, 1, -1, 1, 1, -1, -1};
+    static constexpr float kStep[8] = {1.0f, 1.0f, 1.0f, 1.0f, 1.41421356f, 1.41421356f, 1.41421356f, 1.41421356f};
+
+    // 3. Partition target_nids into local connected components inside the target polygon (fast O(|target_nids|))
+    std::vector<std::vector<int32_t>> target_comps;
+    std::unordered_set<int32_t> comp_seen;
+    comp_seen.reserve(target_nids.size() * 2 + 1);
+    std::vector<int32_t> bfs_q;
+    bfs_q.reserve(1024);
+    for (int32_t start_t : target_nids) {
+        if (!comp_seen.insert(start_t).second) continue;
+        std::vector<int32_t> comp;
+        bfs_q.clear();
+        bfs_q.push_back(start_t);
+        size_t qh = 0;
+        while (qh < bfs_q.size()) {
+            const int32_t cur = bfs_q[qh++];
+            comp.push_back(cur);
+            const int32_t cx = cur % nav_w;
+            const int32_t cy = cur / nav_w;
+            Vector2 cur_wpt;
+            if (!eval_war_nav(cx, cy, cur_wpt)) continue;
+            const uint8_t cur_flags = nav_flags[static_cast<size_t>(cur)];
+            for (int d = 0; d < 4; ++d) {
+                const int32_t ny = cy + kDy[d];
+                if (ny < 0 || ny >= nav_h) continue;
+                const int32_t nx = (cx + kDx[d] + nav_w) % nav_w;
+                const int32_t nb = ny * nav_w + nx;
+                if (nav_scratch.visit_stamp[static_cast<size_t>(nb)] != tgt_mark_st) continue;
+                if (comp_seen.count(nb)) continue;
+                Vector2 nb_wpt;
+                if (!eval_war_nav(nx, ny, nb_wpt)) continue;
+                if (!war_edge_ok(cx, cy, cur_flags, cur_wpt, nx, ny, nav_flags[static_cast<size_t>(nb)], nb_wpt, d)) continue;
+                comp_seen.insert(nb);
+                bfs_q.push_back(nb);
+            }
+        }
+        target_comps.push_back(std::move(comp));
+    }
+
+    // 4. For each distinct target component, run target-to-seed A* across full wrap-by-X war_passable_land!
+    //    - Guided by wrap-safe octile distance to nearest seeds -> finds Baghdad/Caucasus/Sinai in <0.2ms with ZERO Siberia starvation!
+    //    - Unbounded wave limit up to full nav grid -> isolated overseas islands exhaust their own small landmass & return false!
+    std::vector<int32_t> reachable_target_nids;
+    reachable_target_nids.reserve(target_nids.size());
+    std::vector<int32_t> reached_seed_nids;
+    std::unordered_set<int32_t> known_reachable_nids;
+    std::unordered_set<int32_t> known_dead_nids;
+
+    for (const auto &comp : target_comps) {
+        if (comp.empty()) continue;
+
+        // Pick representative centroid of this target component to select up to 16 nearest seed guide targets
+        const int32_t ref_x = comp[0] % nav_w;
+        int64_t sum_ux = 0, sum_y = 0;
+        for (int32_t nid : comp) {
+            const int32_t nx = nid % nav_w;
+            int32_t dx = nx - ref_x;
+            if (dx > nav_w / 2) dx -= nav_w;
+            else if (dx < -nav_w / 2) dx += nav_w;
+            sum_ux += static_cast<int64_t>(ref_x + dx);
+            sum_y += static_cast<int64_t>(nid / nav_w);
+        }
+        const int32_t comp_cx = ((static_cast<int32_t>(sum_ux / static_cast<int64_t>(comp.size())) % nav_w) + nav_w) % nav_w;
+        const int32_t comp_cy = static_cast<int32_t>(sum_y / static_cast<int64_t>(comp.size()));
+
+        std::vector<std::pair<int32_t, std::pair<int32_t, int32_t>>> guide_cands;
+        guide_cands.reserve(unique_seed_coords.size());
+        for (const auto &sc_pt : unique_seed_coords) {
+            const int32_t rdx = std::abs(sc_pt.first - comp_cx);
+            const int32_t wdx = std::min(rdx, nav_w - rdx);
+            const int32_t wdy = std::abs(sc_pt.second - comp_cy);
+            guide_cands.push_back({wdx + wdy, sc_pt});
+        }
+        const size_t n_guides = std::min<size_t>(guide_cands.size(), 16u);
+        std::partial_sort(guide_cands.begin(), guide_cands.begin() + static_cast<ptrdiff_t>(n_guides), guide_cands.end(),
+                          [](const auto &a, const auto &b) { return a.first < b.first; });
+        std::vector<std::pair<int32_t, int32_t>> guides;
+        guides.reserve(n_guides);
+        for (size_t gi = 0; gi < n_guides; ++gi) guides.push_back(guide_cands[gi].second);
+
+        auto heuristic_to_seeds = [&](int32_t gx, int32_t gy) -> float {
+            float best_h = 1e30f;
+            for (const auto &gp : guides) {
+                const int32_t rdx = std::abs(gx - gp.first);
+                const float adx = static_cast<float>(std::min(rdx, nav_w - rdx));
+                const float ady = static_cast<float>(std::abs(gy - gp.second));
+                const float mn = std::min(adx, ady);
+                const float mx = std::max(adx, ady);
+                const float h = mx + 0.41421356f * mn;
+                if (h < best_h) best_h = h;
+            }
+            return best_h;
+        };
+
+        bool comp_reachable = false;
+        int32_t hit_seed_nid = -1;
+        for (int32_t nid : comp) {
+            if (nid_to_seeds.count(nid)) {
+                comp_reachable = true;
+                hit_seed_nid = nid;
+                break;
+            }
+            if (known_reachable_nids.count(nid)) {
+                comp_reachable = true;
+                break;
+            }
+            if (known_dead_nids.count(nid)) {
+                comp_reachable = false;
+                hit_seed_nid = -2;
+                break;
+            }
+        }
+
+        if (!comp_reachable && hit_seed_nid != -2) {
+            const uint32_t astar_st = nav_scratch.next_stamp();
+            nav_scratch.heap.clear();
+            std::vector<int32_t> expanded_nodes;
+            expanded_nodes.reserve(1024);
+
+            // Seed A* from the component node closest to the nearest guide seed (plus up to 8 spread boundary nodes)
+            const size_t step_c = std::max<size_t>(1u, comp.size() / 8u);
+            for (size_t ci = 0; ci < comp.size(); ci += step_c) {
+                const int32_t nid = comp[ci];
+                nav_scratch.visit_stamp[static_cast<size_t>(nid)] = astar_st;
+                nav_scratch.g_score[static_cast<size_t>(nid)] = 0.0f;
+                nav_scratch.heap_push(heuristic_to_seeds(nid % nav_w, nid / nav_w), nid);
+            }
+
+            while (!nav_scratch.heap.empty()) {
+                const NavHeapNode top = nav_scratch.heap_pop();
+                const int32_t cur = top.id;
+                if (nav_scratch.closed_stamp[static_cast<size_t>(cur)] == astar_st) continue;
+                nav_scratch.closed_stamp[static_cast<size_t>(cur)] = astar_st;
+                expanded_nodes.push_back(cur);
+
+                if (nid_to_seeds.count(cur)) {
+                    comp_reachable = true;
+                    hit_seed_nid = cur;
+                    break;
+                }
+                if (known_reachable_nids.count(cur)) {
+                    comp_reachable = true;
+                    break;
+                }
+                if (known_dead_nids.count(cur)) {
+                    break;
+                }
+
+                const int32_t cx = cur % nav_w;
+                const int32_t cy = cur / nav_w;
+                Vector2 cur_wpt;
+                if (!eval_war_nav(cx, cy, cur_wpt)) continue;
+                const float cur_g = nav_scratch.g_score[static_cast<size_t>(cur)];
+                const uint8_t cur_flags = nav_flags[static_cast<size_t>(cur)];
+                bool ortho_ok[4] = {false, false, false, false};
+
+                for (int d = 0; d < 8; ++d) {
+                    const int32_t ny = cy + kDy[d];
+                    if (ny < 0 || ny >= nav_h) continue;
+                    const int32_t nx = (cx + kDx[d] + nav_w) % nav_w;
+                    if (d == 4 && (!ortho_ok[0] || !ortho_ok[2])) continue;
+                    if (d == 5 && (!ortho_ok[1] || !ortho_ok[2])) continue;
+                    if (d == 6 && (!ortho_ok[0] || !ortho_ok[3])) continue;
+                    if (d == 7 && (!ortho_ok[1] || !ortho_ok[3])) continue;
+
+                    const int32_t nb = ny * nav_w + nx;
+                    if (nav_scratch.closed_stamp[static_cast<size_t>(nb)] == astar_st) {
+                        if (d < 4) ortho_ok[d] = true;
+                        continue;
+                    }
+                    Vector2 nb_wpt;
+                    if (!eval_war_nav(nx, ny, nb_wpt)) continue;
+                    if (!war_edge_ok(cx, cy, cur_flags, cur_wpt, nx, ny, nav_flags[static_cast<size_t>(nb)], nb_wpt, d)) {
+                        continue;
+                    }
+                    if (d < 4) ortho_ok[d] = true;
+                    const float ng = cur_g + kStep[d];
+                    if (nav_scratch.visit_stamp[static_cast<size_t>(nb)] != astar_st ||
+                        ng < nav_scratch.g_score[static_cast<size_t>(nb)]) {
+                        nav_scratch.visit_stamp[static_cast<size_t>(nb)] = astar_st;
+                        nav_scratch.g_score[static_cast<size_t>(nb)] = ng;
+                        nav_scratch.heap_push(ng + heuristic_to_seeds(nx, ny), nb);
+                    }
+                }
+            }
+
+            if (comp_reachable) {
+                for (int32_t nid : comp) known_reachable_nids.insert(nid);
+                if (hit_seed_nid >= 0) reached_seed_nids.push_back(hit_seed_nid);
+            } else {
+                // Entire connected component exhausted with zero seeds -> cache dead nodes!
+                for (int32_t nid : expanded_nodes) known_dead_nids.insert(nid);
+                for (int32_t nid : comp) known_dead_nids.insert(nid);
+            }
+        } else if (comp_reachable) {
+            for (int32_t nid : comp) known_reachable_nids.insert(nid);
+            if (hit_seed_nid >= 0) reached_seed_nids.push_back(hit_seed_nid);
+        }
+
+        if (comp_reachable) {
+            for (int32_t nid : comp) reachable_target_nids.push_back(nid);
+        }
+    }
+
+    if (reachable_target_nids.empty()) return false;
+
+    // 5. Optional: identify ALL ground seeds in the same connected war_passable_land component(s)
+    //    so submit_lasso_internal & get_lasso_preview_info pick ONLY reachable divisions (never trapped across sea/neutral!)
+    if (out_seed_reachable && !reached_seed_nids.empty()) {
+        const uint32_t seed_st = nav_scratch.next_stamp();
+        bfs_q.clear();
+        for (int32_t snid : reached_seed_nids) {
+            if (nav_scratch.visit_stamp[static_cast<size_t>(snid)] != seed_st) {
+                nav_scratch.visit_stamp[static_cast<size_t>(snid)] = seed_st;
+                bfs_q.push_back(snid);
+            }
+        }
+        size_t qh = 0;
+        while (qh < bfs_q.size()) {
+            const int32_t cur = bfs_q[qh++];
+            auto sit = nid_to_seeds.find(cur);
+            if (sit != nid_to_seeds.end()) {
+                for (size_t si : sit->second) (*out_seed_reachable)[si] = 1u;
+            }
+            const int32_t cx = cur % nav_w;
+            const int32_t cy = cur / nav_w;
+            Vector2 cur_wpt;
+            if (!eval_war_nav(cx, cy, cur_wpt)) continue;
+            const uint8_t cur_flags = nav_flags[static_cast<size_t>(cur)];
+            for (int d = 0; d < 4; ++d) {
+                const int32_t ny = cy + kDy[d];
+                if (ny < 0 || ny >= nav_h) continue;
+                const int32_t nx = (cx + kDx[d] + nav_w) % nav_w;
+                const int32_t nb = ny * nav_w + nx;
+                if (nav_scratch.visit_stamp[static_cast<size_t>(nb)] == seed_st) continue;
+                Vector2 nb_wpt;
+                if (!eval_war_nav(nx, ny, nb_wpt)) continue;
+                if (!war_edge_ok(cx, cy, cur_flags, cur_wpt, nx, ny, nav_flags[static_cast<size_t>(nb)], nb_wpt, d)) {
+                    continue;
+                }
+                nav_scratch.visit_stamp[static_cast<size_t>(nb)] = seed_st;
+                bfs_q.push_back(nb);
+            }
+        }
+    }
+
+    // 6. Stamp final out_reach_stamp on every reachable target nav cell + compute front-to-rear g_score!
+    const uint32_t out_st = nav_scratch.next_stamp();
+    out_reach_stamp = out_st;
+
+    if (!compute_depth) {
+        for (int32_t nid : reachable_target_nids) {
+            nav_scratch.visit_stamp[static_cast<size_t>(nid)] = out_st;
+            nav_scratch.g_score[static_cast<size_t>(nid)] = 0.0f;
+        }
+        return true;
+    }
+
+    // Compute exact front-to-rear distance inside reachable_target_nids from friendly border / nearest reached seed
+    std::unordered_set<int32_t> reach_set(reachable_target_nids.begin(), reachable_target_nids.end());
+    nav_scratch.heap.clear();
+    for (int32_t nid : reachable_target_nids) {
+        nav_scratch.visit_stamp[static_cast<size_t>(nid)] = out_st;
+        nav_scratch.g_score[static_cast<size_t>(nid)] = 1e20f;
+    }
+
+    // Any reachable target cell touching friendly/allied land (or containing a friendly seed) is frontline depth = 0!
+    for (int32_t nid : reachable_target_nids) {
+        const int32_t cx = nid % nav_w;
+        const int32_t cy = nid / nav_w;
+        bool is_front = (nid_to_seeds.count(nid) > 0);
+        if (!is_front) {
+            for (int d = 0; d < 4 && !is_front; ++d) {
+                const int32_t ny = cy + kDy[d];
+                if (ny < 0 || ny >= nav_h) continue;
+                const int32_t nx = (cx + kDx[d] + nav_w) % nav_w;
+                Vector2 nw;
+                if (eval_war_nav(nx, ny, nw) &&
+                    pixel_friendly_land(static_cast<int32_t>(std::round(nw.x)), static_cast<int32_t>(std::round(nw.y)))) {
+                    is_front = true;
+                }
+            }
+        }
+        if (is_front) {
+            nav_scratch.g_score[static_cast<size_t>(nid)] = 0.0f;
+            nav_scratch.heap_push(0.0f, nid);
+        }
+    }
+
+    // If polygon was drawn deep behind the frontline (no direct border cells inside polygon), seed from closest target cell to reached seed!
+    if (nav_scratch.heap.empty() && !reached_seed_nids.empty()) {
+        const int32_t rs = reached_seed_nids[0];
+        const int32_t rsx = rs % nav_w;
+        const int32_t rsy = rs / nav_w;
+        int32_t best_t = reachable_target_nids[0];
+        float best_d = 1e30f;
+        for (int32_t nid : reachable_target_nids) {
+            const int32_t rdx = std::abs((nid % nav_w) - rsx);
+            const float adx = static_cast<float>(std::min(rdx, nav_w - rdx));
+            const float ady = static_cast<float>(std::abs((nid / nav_w) - rsy));
+            const float d = std::hypot(adx, ady);
+            if (d < best_d) { best_d = d; best_t = nid; }
+        }
+        nav_scratch.g_score[static_cast<size_t>(best_t)] = 0.0f;
+        nav_scratch.heap_push(0.0f, best_t);
+    }
+
+    while (!nav_scratch.heap.empty()) {
+        const NavHeapNode top = nav_scratch.heap_pop();
+        const int32_t cur = top.id;
+        if (nav_scratch.closed_stamp[static_cast<size_t>(cur)] == out_st) continue;
+        nav_scratch.closed_stamp[static_cast<size_t>(cur)] = out_st;
+        const float cur_g = nav_scratch.g_score[static_cast<size_t>(cur)];
+        const int32_t cx = cur % nav_w;
+        const int32_t cy = cur / nav_w;
+        for (int d = 0; d < 8; ++d) {
+            const int32_t ny = cy + kDy[d];
+            if (ny < 0 || ny >= nav_h) continue;
+            const int32_t nx = (cx + kDx[d] + nav_w) % nav_w;
+            const int32_t nb = ny * nav_w + nx;
+            if (!reach_set.count(nb)) continue;
+            const float ng = cur_g + kStep[d];
+            if (ng < nav_scratch.g_score[static_cast<size_t>(nb)]) {
+                nav_scratch.g_score[static_cast<size_t>(nb)] = ng;
+                nav_scratch.heap_push(ng, nb);
+            }
+        }
+    }
     return true;
 }
 
@@ -6732,7 +7844,8 @@ bool PixelWarSim::compute_war_theater_reachability(int32_t country_id, const std
 }
 
 int32_t PixelWarSim::submit_lasso_internal(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode,
-                                           bool allow_auto_war, const PackedInt64Array &preferred_units) {
+                                           bool allow_auto_war, const PackedInt64Array &preferred_units,
+                                           int32_t attack_mode_override) {
     auto cit = countries.find(country_id);
     if (cit == countries.end() || polygon.size() < 2) return -1;
 
@@ -6741,6 +7854,9 @@ int32_t PixelWarSim::submit_lasso_internal(int32_t country_id, const PackedVecto
     order.country_id = country_id;
     order.arrow_mode = arrow_mode;
     order.active = true;
+    order.attack_mode = (attack_mode_override >= 0 && attack_mode_override <= 3)
+        ? static_cast<uint8_t>(attack_mode_override)
+        : std::min<uint8_t>(cit->second.attack_mode, 3u);
 
     float min_x = 0.0f, max_x = 0.0f, min_y = 0.0f, max_y = 0.0f;
     if (!sanitize_lasso_polygon(polygon, arrow_mode, order.poly_x, order.poly_y, min_x, max_x, min_y, max_y)) {
@@ -6792,17 +7908,25 @@ int32_t PixelWarSim::submit_lasso_internal(int32_t country_id, const PackedVecto
     if (raw_enemy_cells.empty()) return -1;
     (void)allow_auto_war;
 
-    // Raw polygon enemy centroid for initial unit selection
+    // Raw polygon enemy centroid (wrap-safe) for unit sorting
+    const float raw_ref_x = static_cast<float>(raw_enemy_cells[0] % static_cast<uint32_t>(grid_w));
     double raw_cx = 0.0, raw_cy = 0.0;
     for (uint32_t idx : raw_enemy_cells) {
-        raw_cx += static_cast<double>(idx % static_cast<uint32_t>(grid_w));
+        const float px = static_cast<float>(idx % static_cast<uint32_t>(grid_w));
+        raw_cx += static_cast<double>(raw_ref_x + wrap_dx(raw_ref_x, px));
         raw_cy += static_cast<double>(idx / static_cast<uint32_t>(grid_w));
     }
-    const float poly_cx = static_cast<float>(raw_cx / static_cast<double>(raw_enemy_cells.size()));
-    const float poly_cy = static_cast<float>(raw_cy / static_cast<double>(raw_enemy_cells.size()));
+    const float poly_cx = wrap_x(static_cast<float>(raw_cx / static_cast<double>(raw_enemy_cells.size())));
+    const float poly_cy = clamp_y(static_cast<float>(raw_cy / static_cast<double>(raw_enemy_cells.size())));
 
-    // Select either user-specified divisions OR nearest available friendly divisions
+    flush_nav_grid_updates();
+
+    // Select either user-specified divisions OR nearest REACHABLE available friendly divisions
     std::vector<UnitData *> assigned;
+    uint32_t reach_stamp = 0u;
+    bool have_reach = false;
+    bool has_ground_seeds = false;
+
     if (!preferred_units.is_empty()) {
         std::unordered_set<uint64_t> seen_u;
         for (int i = 0; i < preferred_units.size(); ++i) {
@@ -6811,56 +7935,78 @@ int32_t PixelWarSim::submit_lasso_internal(int32_t country_id, const PackedVecto
             if (!seen_u.insert(uid).second) continue;
             UnitData *up = units.find_ptr(uid);
             if (up && up->country_id == country_id && up->domain != 2 &&
-                up->garrison_base_id == 0 && up->hp > 0.0f) {
+                up->garrison_base_id == 0 && up->embarked_ship_id == 0 && up->hp > 0.0f) {
                 assigned.push_back(up);
             }
         }
-    }
-    if (assigned.empty()) {
-        std::vector<std::pair<float, UnitData *>> candidates;
+        if (assigned.empty()) return -1;
+        std::vector<Vector2> ground_seeds;
+        for (const UnitData *u : assigned) {
+            if (u->domain == 0) ground_seeds.emplace_back(u->x, u->y);
+        }
+        has_ground_seeds = !ground_seeds.empty();
+        if (has_ground_seeds && nav_w > 0 && nav_h > 0) {
+            have_reach = compute_war_theater_reachability_for_targets(
+                country_id, ground_seeds, raw_enemy_cells, reach_stamp, nullptr, true);
+        }
+    } else {
+        std::vector<UnitData *> all_ground;
+        std::vector<Vector2> all_ground_seeds;
+        std::vector<UnitData *> all_air;
         for (UnitData &u : units.dense()) {
-            if (u.country_id != country_id || u.domain == 2 || u.garrison_base_id > 0 || u.hp <= 0.0f) continue;
-            float dx = u.x - poly_cx;
-            float dy = u.y - poly_cy;
-            float d2 = dx * dx + dy * dy;
-            float score = d2 * (u.lasso_order_id == 0 ? 0.65f : 1.4f);
-            candidates.emplace_back(score, &u);
+            if (u.country_id != country_id || u.domain == 2 ||
+                u.garrison_base_id > 0 || u.embarked_ship_id > 0 || u.hp <= 0.0f) continue;
+            if (u.domain == 0) {
+                all_ground.push_back(&u);
+                all_ground_seeds.emplace_back(u.x, u.y);
+            } else if (u.domain == 1) {
+                all_air.push_back(&u);
+            }
+        }
+        has_ground_seeds = !all_ground_seeds.empty();
+        std::vector<uint8_t> seed_ok;
+        if (has_ground_seeds && nav_w > 0 && nav_h > 0) {
+            have_reach = compute_war_theater_reachability_for_targets(
+                country_id, all_ground_seeds, raw_enemy_cells, reach_stamp, &seed_ok, true);
+        }
+        std::vector<std::pair<float, UnitData *>> candidates;
+        if (have_reach) {
+            for (size_t i = 0; i < all_ground.size(); ++i) {
+                if (i >= seed_ok.size() || !seed_ok[i]) continue;
+                UnitData *u = all_ground[i];
+                const float dx = wrap_dx(u->x, poly_cx);
+                const float dy = u->y - poly_cy;
+                const float d2 = dx * dx + dy * dy;
+                const float score = d2 * (u->lasso_order_id == 0 ? 0.65f : 1.4f);
+                candidates.emplace_back(score, u);
+            }
+        }
+        if (have_reach || !has_ground_seeds) {
+            for (UnitData *u : all_air) {
+                const float dx = wrap_dx(u->x, poly_cx);
+                const float dy = u->y - poly_cy;
+                const float d2 = dx * dx + dy * dy;
+                const float score = d2 * (u->lasso_order_id == 0 ? 0.85f : 1.5f);
+                candidates.emplace_back(score, u);
+            }
         }
         std::sort(candidates.begin(), candidates.end(),
                   [](const auto &a, const auto &b) { return a.first < b.first; });
-        size_t max_assign = std::min<size_t>(candidates.size(), 24);
+        const size_t max_assign = std::min<size_t>(candidates.size(), 24u);
         for (size_t i = 0; i < max_assign; ++i) {
             assigned.push_back(candidates[i].second);
         }
     }
     if (assigned.empty()) return -1;
 
-    flush_nav_grid_updates();
-
-    // Compute exact NavGrid connected-component reachability & front-to-rear depth from assigned ground units!
-    std::vector<Vector2> ground_seeds;
+    const float orig_ref_x = assigned[0]->x;
     double orig_x_sum = 0.0, orig_y_sum = 0.0;
     for (const UnitData *u : assigned) {
-        orig_x_sum += static_cast<double>(u->x);
+        orig_x_sum += static_cast<double>(orig_ref_x + wrap_dx(orig_ref_x, u->x));
         orig_y_sum += static_cast<double>(u->y);
-        if (u->domain == 0) {
-            ground_seeds.emplace_back(u->x, u->y);
-        }
     }
-    order.origin_x = static_cast<float>(orig_x_sum / static_cast<double>(assigned.size()));
-    order.origin_y = static_cast<float>(orig_y_sum / static_cast<double>(assigned.size()));
-
-    uint32_t reach_stamp = 0u;
-    bool have_reach = false;
-    const bool is_human_order = is_human_controlled(country_id);
-    if (!ground_seeds.empty() && nav_w > 0 && nav_h > 0) {
-        const int32_t gx0 = std::clamp(x0 / nav_stride, 0, nav_w - 1);
-        const int32_t gx1 = std::clamp(x1 / nav_stride, 0, nav_w - 1);
-        const int32_t gy0 = std::clamp(y0 / nav_stride, 0, nav_h - 1);
-        const int32_t gy1 = std::clamp(y1 / nav_stride, 0, nav_h - 1);
-        have_reach = compute_war_theater_reachability(country_id, ground_seeds, gx0, gx1, gy0, gy1, reach_stamp,
-                                                      is_human_order ? 28000 : 4000);
-    }
+    order.origin_x = wrap_x(static_cast<float>(orig_x_sum / static_cast<double>(assigned.size())));
+    order.origin_y = clamp_y(static_cast<float>(orig_y_sum / static_cast<double>(assigned.size())));
 
     // Filter target_cells strictly to REACHABLE connected land component & record front-to-rear depth!
     std::vector<std::pair<float, uint32_t>> depth_cells;
@@ -6876,12 +8022,12 @@ int32_t PixelWarSim::submit_lasso_internal(int32_t country_id, const PackedVecto
                 depth_cells.emplace_back(nav_scratch.g_score[static_cast<size_t>(nid)], idx);
             }
         }
-    } else if (ground_seeds.empty()) {
+    } else if (!has_ground_seeds) {
         // Air-only lasso: all enemy land cells are reachable by air
         for (uint32_t idx : raw_enemy_cells) {
             float fx = static_cast<float>(idx % static_cast<uint32_t>(grid_w));
             float fy = static_cast<float>(idx / static_cast<uint32_t>(grid_w));
-            depth_cells.emplace_back(std::hypot(fx - order.origin_x, fy - order.origin_y), idx);
+            depth_cells.emplace_back(wrap_dist(order.origin_x, order.origin_y, fx, fy), idx);
         }
     }
 
@@ -7009,7 +8155,7 @@ int32_t PixelWarSim::submit_lasso_internal(int32_t country_id, const PackedVecto
     return oid;
 }
 
-Dictionary PixelWarSim::get_lasso_preview_info(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode) const {
+Dictionary PixelWarSim::get_lasso_preview_info(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode) {
     Dictionary out;
     out["valid"] = false;
     out["total_available"] = 0;
@@ -7032,10 +8178,14 @@ Dictionary PixelWarSim::get_lasso_preview_info(int32_t country_id, const PackedV
         return out;
     }
 
+    // Ensure nav_grid is ALWAYS fresh on both Host (even paused after load/deal) AND MP Clients!
+    flush_nav_grid_updates();
+
     const float sc = grid_scale_factor();
     float pad = arrow_mode ? (12.0f * sc) : 2.0f;
-    int x0 = std::clamp(static_cast<int>(min_x - pad), 0, grid_w - 1);
-    int x1 = std::clamp(static_cast<int>(max_x + pad), 0, grid_w - 1);
+    int x0 = static_cast<int>(std::floor(min_x - pad));
+    int x1 = static_cast<int>(std::ceil(max_x + pad));
+    if (x1 - x0 >= grid_w) { x0 = 0; x1 = grid_w - 1; }
     int y0 = std::clamp(static_cast<int>(min_y - pad), 0, grid_h - 1);
     int y1 = std::clamp(static_cast<int>(max_y + pad), 0, grid_h - 1);
     const float arrow_r2 = (12.0f * sc) * (12.0f * sc);
@@ -7046,7 +8196,8 @@ Dictionary PixelWarSim::get_lasso_preview_info(int32_t country_id, const PackedV
     for (int y = y0; y <= y1; y += step) {
         const size_t row = static_cast<size_t>(y) * static_cast<size_t>(grid_w);
         for (int x = x0; x <= x1; x += step) {
-            size_t idx = row + static_cast<size_t>(x);
+            const int wx_i = wrap_ix(x);
+            size_t idx = row + static_cast<size_t>(wx_i);
             uint16_t own = cell_owner[idx];
             if (own == 0 || own == static_cast<uint16_t>(country_id) || !are_at_war(country_id, own)) continue;
             if (cell_terrain[idx] == 0) continue;
@@ -7073,26 +8224,31 @@ Dictionary PixelWarSim::get_lasso_preview_info(int32_t country_id, const PackedV
         return out;
     }
 
-    // Collect available units & verify NavGrid connected-component land reachability!
+    // Collect available units & run exact unified NavGrid reachability (identical on Host & MP Client!)
+    std::vector<const UnitData *> ground_units;
     std::vector<Vector2> ground_seeds;
-    bool has_air = false;
+    std::vector<const UnitData *> air_units;
     for (const UnitData &u : units.dense()) {
-        if (u.country_id != country_id || u.domain == 2 || u.garrison_base_id > 0 || u.hp <= 0.0f) continue;
-        if (u.domain == 0) ground_seeds.emplace_back(u.x, u.y);
-        else if (u.domain == 1) has_air = true;
+        if (u.country_id != country_id || u.domain == 2 ||
+            u.garrison_base_id > 0 || u.embarked_ship_id > 0 || u.hp <= 0.0f) continue;
+        if (u.domain == 0) {
+            ground_units.push_back(&u);
+            ground_seeds.emplace_back(u.x, u.y);
+        } else if (u.domain == 1) {
+            air_units.push_back(&u);
+        }
     }
 
     uint32_t reach_stamp = 0u;
     bool have_reach = false;
-    if (!ground_seeds.empty() && nav_w > 0 && nav_h > 0 && !nav_full_rebuild) {
-        const int32_t gx0 = std::clamp(x0 / nav_stride, 0, nav_w - 1);
-        const int32_t gx1 = std::clamp(x1 / nav_stride, 0, nav_w - 1);
-        const int32_t gy0 = std::clamp(y0 / nav_stride, 0, nav_h - 1);
-        const int32_t gy1 = std::clamp(y1 / nav_stride, 0, nav_h - 1);
-        have_reach = compute_war_theater_reachability(country_id, ground_seeds, gx0, gx1, gy0, gy1, reach_stamp);
+    std::vector<uint8_t> seed_ok;
+    if (!ground_seeds.empty() && nav_w > 0 && nav_h > 0) {
+        have_reach = compute_war_theater_reachability_for_targets(
+            country_id, ground_seeds, sampled_enemy, reach_stamp, &seed_ok, false);
     }
 
     std::unordered_set<int32_t> found_enemies;
+    const float ref_px = static_cast<float>(sampled_enemy[0] % static_cast<uint32_t>(grid_w));
     double cx_sum = 0.0, cy_sum = 0.0;
     int reach_cnt = 0;
     for (uint32_t idx : sampled_enemy) {
@@ -7103,12 +8259,12 @@ Dictionary PixelWarSim::get_lasso_preview_info(int32_t country_id, const PackedV
             const int32_t nid = std::clamp(py / nav_stride, 0, nav_h - 1) * nav_w +
                                 std::clamp(px / nav_stride, 0, nav_w - 1);
             ok = (nav_scratch.visit_stamp[static_cast<size_t>(nid)] == reach_stamp);
-        } else if (has_air && ground_seeds.empty()) {
+        } else if (!air_units.empty() && ground_seeds.empty()) {
             ok = true;
         }
         if (ok) {
             found_enemies.insert(static_cast<int32_t>(cell_owner[idx]));
-            cx_sum += static_cast<double>(px);
+            cx_sum += static_cast<double>(ref_px + wrap_dx(ref_px, static_cast<float>(px)));
             cy_sum += static_cast<double>(py);
             reach_cnt++;
         }
@@ -7119,8 +8275,8 @@ Dictionary PixelWarSim::get_lasso_preview_info(int32_t country_id, const PackedV
         return out;
     }
 
-    float plan_cx = static_cast<float>(cx_sum / static_cast<double>(reach_cnt));
-    float plan_cy = static_cast<float>(cy_sum / static_cast<double>(reach_cnt));
+    float plan_cx = wrap_x(static_cast<float>(cx_sum / static_cast<double>(reach_cnt)));
+    float plan_cy = clamp_y(static_cast<float>(cy_sum / static_cast<double>(reach_cnt)));
     out["valid"] = true;
     out["reachable_cells"] = reach_cnt * step * step;
     out["center_x"] = plan_cx;
@@ -7134,12 +8290,17 @@ Dictionary PixelWarSim::get_lasso_preview_info(int32_t country_id, const PackedV
     out["enemy_names"] = enames;
 
     std::vector<std::pair<float, uint64_t>> cands;
-    for (const UnitData &u : units.dense()) {
-        if (u.country_id != country_id || u.domain == 2 || u.garrison_base_id > 0 || u.hp <= 0.0f) continue;
-        float dx = u.x - plan_cx;
-        float dy = u.y - plan_cy;
-        float d2 = dx * dx + dy * dy;
-        cands.emplace_back(d2, u.id);
+    for (size_t i = 0; i < ground_units.size(); ++i) {
+        if (have_reach && i < seed_ok.size() && !seed_ok[i]) continue;
+        const UnitData *u = ground_units[i];
+        const float dx = wrap_dx(u->x, plan_cx);
+        const float dy = u->y - plan_cy;
+        cands.emplace_back(dx * dx + dy * dy, u->id);
+    }
+    for (const UnitData *u : air_units) {
+        const float dx = wrap_dx(u->x, plan_cx);
+        const float dy = u->y - plan_cy;
+        cands.emplace_back(dx * dx + dy * dy, u->id);
     }
     std::sort(cands.begin(), cands.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
     PackedInt64Array ids;
@@ -9237,30 +10398,257 @@ void PixelWarSim::end_war_internal(int32_t a, int32_t b) {
 
 int32_t PixelWarSim::cmd_create_alliance(int32_t leader_id, const String &name,
                                          const String &emblem, const String &color_hex) {
+    Dictionary cfg;
+    cfg["name"] = name;
+    cfg["flag_emblem"] = emblem;
+    cfg["color"] = color_hex;
+    cfg["flag_c1"] = color_hex;
+    Dictionary res = cmd_create_union(leader_id, cfg);
+    return static_cast<bool>(res.get("ok", false)) ? static_cast<int32_t>(res.get("id", -1)) : -1;
+}
+
+Dictionary PixelWarSim::cmd_create_union(int32_t leader_id, const Dictionary &cfg) {
+    Dictionary out;
+    out["ok"] = false;
+    out["id"] = -1;
     auto it = countries.find(leader_id);
-    if (it == countries.end()) return -1;
-    if (it->second.alliance_id > 0 && alliances.count(it->second.alliance_id)) {
-        auto &old_m = alliances[it->second.alliance_id].members;
-        old_m.erase(std::remove(old_m.begin(), old_m.end(), leader_id), old_m.end());
+    if (it == countries.end() || !it->second.alive) {
+        out["message"] = String::utf8("Государство не найдено.");
+        return out;
     }
+    std::string raw_name = cfg.has("name") ? String(cfg["name"]).utf8().get_data() : std::string();
+    std::string clean_name = sanitize_utf8_text(raw_name, 42, false);
+    if (clean_name.size() < 2) {
+        out["message"] = String::utf8("Название союза должно содержать минимум 2 символа.");
+        return out;
+    }
+    if (it->second.alliance_id > 0 && alliances.count(it->second.alliance_id)) {
+        cmd_leave_alliance(leader_id, it->second.alliance_id);
+    }
+
     AllianceData al;
     al.id = next_alliance_id++;
-    al.name = name.utf8().get_data();
-    al.emblem = emblem.utf8().get_data();
-    al.color_hex = color_hex.utf8().get_data();
+    al.name = clean_name;
+    std::string raw_tag = cfg.has("tag") ? String(cfg["tag"]).utf8().get_data() : std::string();
+    al.tag = sanitize_utf8_text(raw_tag, 6, true);
+    if (al.tag.empty()) {
+        al.tag = sanitize_utf8_text(clean_name, 3, true);
+    }
     al.charter_type = detect_charter_type(al.name);
     al.leader_id = leader_id;
+    al.color_hex = color_to_hex(parse_hex_color(
+        cfg.has("color") ? String(cfg["color"]).utf8().get_data() : "#3B82F6", 0x3B82F6u));
+    al.flag_layout = sanitize_ascii_id(
+        cfg.has("flag_layout") ? String(cfg["flag_layout"]).utf8().get_data() : "h_tri", 24);
+    if (al.flag_layout.empty()) al.flag_layout = "h_tri";
+    al.flag_c1 = parse_hex_color(cfg.has("flag_c1") ? String(cfg["flag_c1"]).utf8().get_data() : al.color_hex, 0x1D4ED8u);
+    al.flag_c2 = parse_hex_color(cfg.has("flag_c2") ? String(cfg["flag_c2"]).utf8().get_data() : "#F59E0B", 0xF59E0Bu);
+    al.flag_c3 = parse_hex_color(cfg.has("flag_c3") ? String(cfg["flag_c3"]).utf8().get_data() : "#1E293B", 0x1E293Bu);
+    std::string emb = sanitize_ascii_id(
+        cfg.has("flag_emblem") ? String(cfg["flag_emblem"]).utf8().get_data()
+                               : (cfg.has("emblem") ? String(cfg["emblem"]).utf8().get_data() : "shield"), 24);
+    al.emblem = emb.empty() ? "shield" : emb;
+    al.flag_emblem_color = parse_hex_color(
+        cfg.has("flag_emblem_color") ? String(cfg["flag_emblem_color"]).utf8().get_data() : "#FACC15", 0xFACC15u);
+    al.flag_emblem_outline = static_cast<bool>(cfg.get("flag_emblem_outline", true));
+    al.flag_emblem_scale = std::clamp(static_cast<float>(double(cfg.get("flag_emblem_scale", 1.0))), 0.50f, 1.60f);
+    al.flag_emblem_pos_x = std::clamp(static_cast<float>(double(cfg.get("flag_emblem_pos_x", 0.5))), 0.18f, 0.82f);
+    al.flag_emblem_pos_y = std::clamp(static_cast<float>(double(cfg.get("flag_emblem_pos_y", 0.5))), 0.22f, 0.78f);
+    std::string lang = cfg.has("official_language") ? String(cfg["official_language"]).utf8().get_data() : "Русский";
+    al.official_language = sanitize_utf8_text(lang, 32, true);
+    if (al.official_language.empty()) al.official_language = "Русский";
+    al.currency_name = sanitize_utf8_text(
+        cfg.has("currency_name") ? String(cfg["currency_name"]).utf8().get_data() : "", 32, true);
+    al.currency_code = sanitize_utf8_text(
+        cfg.has("currency_code") ? String(cfg["currency_code"]).utf8().get_data() : "", 6, true);
+    if (al.currency_code.empty()) al.currency_name.clear();
+    else if (al.currency_name.empty()) al.currency_name = al.currency_code;
+
     al.members.push_back(leader_id);
     it->second.alliance_id = al.id;
     it->second.alliance_joined_tick = sim_tick;
     int32_t aid = al.id;
     alliances[aid] = std::move(al);
+    rebuild_diplo_matrix();
+    invalidate_nav_diplomacy();
     palette_dirty = true;
-    push_event("diplo_alliance",
-               it->second.name + " " + ru_verb(it->second.name, "основал", "основала", "основало", "основали") +
-               " блок «" + alliances[aid].name + "»",
-               it->second.cap_x, it->second.cap_y, leader_id);
-    return aid;
+    flag_atlas_version++;
+    geo_net_version++;
+    geo_net_dirty = true;
+
+    std::string msg = it->second.name + " " + ru_verb(it->second.name, "основал", "основала", "основало", "основали") +
+                      " союз «" + alliances[aid].name + "»";
+    if (!alliances[aid].tag.empty()) msg += " [" + alliances[aid].tag + "]";
+    push_event("diplo_alliance", msg, it->second.cap_x, it->second.cap_y, leader_id);
+    out["ok"] = true;
+    out["id"] = aid;
+    out["message"] = String::utf8(msg.c_str());
+    return out;
+}
+
+Dictionary PixelWarSim::cmd_update_union(int32_t actor_id, int32_t alliance_id, const Dictionary &cfg) {
+    Dictionary out;
+    out["ok"] = false;
+    CountryData *ca = get_country_ptr(actor_id);
+    if (!ca || !ca->alive) {
+        out["message"] = String::utf8("Государство не найдено.");
+        return out;
+    }
+    int32_t aid = (alliance_id > 0) ? alliance_id : ca->alliance_id;
+    auto ait = alliances.find(aid);
+    if (ait == alliances.end()) {
+        out["message"] = String::utf8("Союз не найден.");
+        return out;
+    }
+    AllianceData &al = ait->second;
+    if (al.leader_id != actor_id) {
+        out["message"] = String::utf8("Редактировать флаг, язык и валюту союза может только его лидер.");
+        return out;
+    }
+    if (cfg.has("name")) {
+        std::string nn = sanitize_utf8_text(String(cfg["name"]).utf8().get_data(), 42, false);
+        if (nn.size() >= 2) {
+            al.name = nn;
+            al.charter_type = detect_charter_type(al.name);
+        }
+    }
+    if (cfg.has("tag")) {
+        std::string nt = sanitize_utf8_text(String(cfg["tag"]).utf8().get_data(), 6, true);
+        if (!nt.empty()) al.tag = nt;
+    }
+    if (cfg.has("color")) {
+        al.color_hex = color_to_hex(parse_hex_color(String(cfg["color"]).utf8().get_data(), parse_hex_color(al.color_hex, 0x3B82F6u)));
+    }
+    if (cfg.has("flag_layout")) {
+        std::string nl = sanitize_ascii_id(String(cfg["flag_layout"]).utf8().get_data(), 24);
+        if (!nl.empty()) al.flag_layout = nl;
+    }
+    if (cfg.has("flag_c1")) al.flag_c1 = parse_hex_color(String(cfg["flag_c1"]).utf8().get_data(), al.flag_c1);
+    if (cfg.has("flag_c2")) al.flag_c2 = parse_hex_color(String(cfg["flag_c2"]).utf8().get_data(), al.flag_c2);
+    if (cfg.has("flag_c3")) al.flag_c3 = parse_hex_color(String(cfg["flag_c3"]).utf8().get_data(), al.flag_c3);
+    if (cfg.has("flag_emblem")) {
+        std::string ne = sanitize_ascii_id(String(cfg["flag_emblem"]).utf8().get_data(), 24);
+        al.emblem = ne.empty() ? "none" : ne;
+    } else if (cfg.has("emblem")) {
+        std::string ne = sanitize_ascii_id(String(cfg["emblem"]).utf8().get_data(), 24);
+        al.emblem = ne.empty() ? "none" : ne;
+    }
+    if (cfg.has("flag_emblem_color")) {
+        al.flag_emblem_color = parse_hex_color(String(cfg["flag_emblem_color"]).utf8().get_data(), al.flag_emblem_color);
+    }
+    if (cfg.has("flag_emblem_outline")) al.flag_emblem_outline = static_cast<bool>(cfg["flag_emblem_outline"]);
+    if (cfg.has("flag_emblem_scale")) {
+        al.flag_emblem_scale = std::clamp(static_cast<float>(double(cfg["flag_emblem_scale"])), 0.50f, 1.60f);
+    }
+    if (cfg.has("flag_emblem_pos_x")) {
+        al.flag_emblem_pos_x = std::clamp(static_cast<float>(double(cfg["flag_emblem_pos_x"])), 0.18f, 0.82f);
+    }
+    if (cfg.has("flag_emblem_pos_y")) {
+        al.flag_emblem_pos_y = std::clamp(static_cast<float>(double(cfg["flag_emblem_pos_y"])), 0.22f, 0.78f);
+    }
+    if (cfg.has("official_language")) {
+        std::string lang = sanitize_utf8_text(String(cfg["official_language"]).utf8().get_data(), 32, true);
+        if (!lang.empty()) al.official_language = lang;
+    }
+    if (cfg.has("currency_code") || cfg.has("currency_name")) {
+        std::string cc = cfg.has("currency_code")
+            ? sanitize_utf8_text(String(cfg["currency_code"]).utf8().get_data(), 6, true) : al.currency_code;
+        std::string cn = cfg.has("currency_name")
+            ? sanitize_utf8_text(String(cfg["currency_name"]).utf8().get_data(), 32, true) : al.currency_name;
+        al.currency_code = cc;
+        al.currency_name = cc.empty() ? std::string() : (cn.empty() ? cc : cn);
+    }
+    palette_dirty = true;
+    flag_atlas_version++;
+    geo_net_version++;
+    geo_net_dirty = true;
+    std::string msg = "Параметры союза «" + al.name + "» обновлены.";
+    push_event("diplo_alliance", msg, ca->cap_x, ca->cap_y, actor_id);
+    out["ok"] = true;
+    out["id"] = aid;
+    out["message"] = String::utf8(msg.c_str());
+    return out;
+}
+
+Dictionary PixelWarSim::cmd_transfer_union_leadership(int32_t actor_id, int32_t alliance_id, int32_t new_leader_id) {
+    Dictionary out;
+    out["ok"] = false;
+    CountryData *ca = get_country_ptr(actor_id);
+    CountryData *cn = get_country_ptr(new_leader_id);
+    if (!ca || !cn || !ca->alive || !cn->alive || actor_id == new_leader_id) {
+        out["message"] = String::utf8("Некорректный преемник лидерства.");
+        return out;
+    }
+    int32_t aid = (alliance_id > 0) ? alliance_id : ca->alliance_id;
+    auto ait = alliances.find(aid);
+    if (ait == alliances.end()) {
+        out["message"] = String::utf8("Союз не найден.");
+        return out;
+    }
+    AllianceData &al = ait->second;
+    if (al.leader_id != actor_id) {
+        out["message"] = String::utf8("Передать лидерство может только текущий лидер союза.");
+        return out;
+    }
+    if (cn->alliance_id != aid || std::find(al.members.begin(), al.members.end(), new_leader_id) == al.members.end()) {
+        out["message"] = String::utf8("Выбранная страна не состоит в вашем союзе.");
+        return out;
+    }
+    al.leader_id = new_leader_id;
+    geo_net_version++;
+    geo_net_dirty = true;
+    std::string msg = ca->name + " передала лидерство в союзе «" + al.name + "» государству " + cn->name + ".";
+    push_event("diplo_alliance", msg, cn->cap_x, cn->cap_y, actor_id, new_leader_id);
+    out["ok"] = true;
+    out["message"] = String::utf8(msg.c_str());
+    return out;
+}
+
+Dictionary PixelWarSim::cmd_dissolve_union(int32_t actor_id, int32_t alliance_id) {
+    Dictionary out;
+    out["ok"] = false;
+    CountryData *ca = get_country_ptr(actor_id);
+    if (!ca || !ca->alive) {
+        out["message"] = String::utf8("Государство не найдено.");
+        return out;
+    }
+    int32_t aid = (alliance_id > 0) ? alliance_id : ca->alliance_id;
+    auto ait = alliances.find(aid);
+    if (ait == alliances.end()) {
+        out["message"] = String::utf8("Союз не найден.");
+        return out;
+    }
+    AllianceData al_copy = ait->second;
+    if (al_copy.leader_id != actor_id) {
+        out["message"] = String::utf8("Распустить союз может только его лидер.");
+        return out;
+    }
+    for (size_t i = 0; i < al_copy.members.size(); ++i) {
+        int32_t mi = al_copy.members[i];
+        CountryData *cm = get_country_ptr(mi);
+        if (!cm) continue;
+        cm->alliance_id = 0;
+        cm->alliance_joined_tick = 0;
+        for (size_t j = 0; j < al_copy.members.size(); ++j) {
+            if (i == j) continue;
+            int32_t mj = al_copy.members[j];
+            auto &mm = cm->mil_access_with;
+            mm.erase(std::remove(mm.begin(), mm.end(), mj), mm.end());
+            cmd_recall_expeditionary(mi, mj);
+            truce_until_tick[pack_country_pair(mi, mj)] = std::max(truce_until_tick[pack_country_pair(mi, mj)], sim_tick + 360ULL);
+        }
+    }
+    alliances.erase(ait);
+    rebuild_diplo_matrix();
+    invalidate_nav_diplomacy();
+    palette_dirty = true;
+    geo_net_version++;
+    geo_net_dirty = true;
+    std::string msg = ca->name + " распустила союз «" + al_copy.name + "» (перемирие 30 дн.).";
+    push_event("diplo_alliance", msg, ca->cap_x, ca->cap_y, actor_id, 0);
+    out["ok"] = true;
+    out["message"] = String::utf8(msg.c_str());
+    return out;
 }
 
 Dictionary PixelWarSim::evaluate_diplomacy_proposal(int32_t actor_id, int32_t target_id,
@@ -10017,6 +11405,9 @@ bool PixelWarSim::execute_diplomacy_action_authorized(int32_t actor_id, int32_t 
         palette_dirty = true;
         regions_version++;
         flag_atlas_version++;
+        mark_country_label_dirty(actor_id);
+        mark_country_label_dirty(target_id);
+        recompute_dirty_country_labels(true);
         geo_net_version++;
         geo_net_dirty = true;
         push_event("unification",
@@ -10109,15 +11500,28 @@ void PixelWarSim::recompute_supply_encirclements() {
             any_warring = true;
         }
     }
-    if (!any_warring) return;
+    if (!any_warring) {
+        scratch_sup_applied_lo.clear();
+        scratch_sup_block_dirty.clear();
+        return;
+    }
 
     const int step = (grid_w >= 2048) ? 4 : ((grid_w >= 1024) ? 2 : 1);
     const int sw = (grid_w + step - 1) / step;
     const int sh = (grid_h + step - 1) / step;
     const size_t s_total = static_cast<size_t>(sw) * static_cast<size_t>(sh);
+    scratch_sup_step = step;
+    scratch_sup_sw = sw;
+    scratch_sup_sh = sh;
     scratch_sup_lo.assign(s_total, 0u);
     scratch_own_lo.assign(s_total, 0u);
     scratch_sup_q.clear();
+    if (scratch_sup_applied_lo.size() != s_total) {
+        scratch_sup_applied_lo.assign(s_total, UINT32_MAX);
+        scratch_sup_block_dirty.assign(s_total, 1u);
+    } else if (scratch_sup_block_dirty.size() != s_total) {
+        scratch_sup_block_dirty.assign(s_total, 1u);
+    }
 
     for (int sy = 0; sy < sh; ++sy) {
         int gy = std::min(grid_h - 1, sy * step);
@@ -10163,13 +11567,24 @@ void PixelWarSim::recompute_supply_encirclements() {
         }
     }
 
-    // Only write back cells owned by warring nations (skipping peaceful cells completely!)
+    // Only write back cells for 4x4 blocks whose warring owner/supply state or underlying cells actually changed!
     for (int sy = 0; sy < sh; ++sy) {
         const size_t srow = static_cast<size_t>(sy) * static_cast<size_t>(sw);
         for (int sx = 0; sx < sw; ++sx) {
-            uint16_t w_own = scratch_own_lo[srow + static_cast<size_t>(sx)];
-            if (w_own == 0) continue;
-            bool now_sup = (scratch_sup_lo[srow + static_cast<size_t>(sx)] != 0);
+            const size_t sidx = srow + static_cast<size_t>(sx);
+            uint16_t w_own = scratch_own_lo[sidx];
+            if (w_own == 0) {
+                scratch_sup_applied_lo[sidx] = 0u;
+                scratch_sup_block_dirty[sidx] = 0u;
+                continue;
+            }
+            bool now_sup = (scratch_sup_lo[sidx] != 0);
+            const uint32_t state_key = (static_cast<uint32_t>(w_own) << 1) | (now_sup ? 1u : 0u);
+            if (scratch_sup_applied_lo[sidx] == state_key && scratch_sup_block_dirty[sidx] == 0u) {
+                continue;
+            }
+            scratch_sup_applied_lo[sidx] = state_key;
+            scratch_sup_block_dirty[sidx] = 0u;
             int y0 = sy * step;
             int y1 = std::min(grid_h, y0 + step);
             int x0 = sx * step;
@@ -10180,7 +11595,7 @@ void PixelWarSim::recompute_supply_encirclements() {
                     size_t idx = grow + static_cast<size_t>(gx);
                     if (cell_owner[idx] == w_own && is_cell_supplied(idx) != now_sup) {
                         set_cell_supplied(idx, now_sup);
-                        mark_cell_dirty(static_cast<uint32_t>(idx));
+                        mark_cell_visual_dirty_only(gx, gy);
                     }
                 }
             }
@@ -12498,6 +13913,8 @@ void PixelWarSim::step_maritime_trade_and_naval() {
                                 clear_cell_capture(cidx);
                                 if (CountryData *ocp = get_country_ptr(old_o)) if (ocp->current_cells > 0) ocp->current_cells--;
                                 if (CountryData *ncp = get_country_ptr(sh.country_id)) ncp->current_cells++;
+                                mark_country_label_dirty(old_o);
+                                mark_country_label_dirty(sh.country_id);
                                 mark_cell_dirty(cidx);
                             }
                         }
@@ -12957,6 +14374,10 @@ void PixelWarSim::step_units_and_combat() {
                 } else if (a.cached_is_armor && b.cached_is_artillery) {
                     score += 18.0f;
                 }
+                if (a.domain == 0 && get_unit_attack_mode(a) == static_cast<uint8_t>(AttackMode::BREAKTHROUGH)) {
+                    if (b.org < 45.0f || b.hp < b.max_hp * 0.55f) score += 14.0f;
+                    if (b.cached_is_artillery) score += 12.0f;
+                }
 
                 if (score > best_score) {
                     best_score = score;
@@ -13060,9 +14481,36 @@ void PixelWarSim::step_units_and_combat() {
             }
         }
 
-        float raw_dmg = (eff_atk * armor_mult * cover_mult * sup_m * fuel_atk_m * hp_m * diseng_m * stack_atk_m * stack_vul_m) /
+        // Attack Mode combat modifiers (STANDARD = 1.0x exact baseline!)
+        const uint8_t atk_mode = get_unit_attack_mode(a);
+        const uint8_t def_mode = get_unit_attack_mode(tgt);
+        const AttackModeMods a_mod = get_attack_mode_mods(atk_mode);
+        const AttackModeMods d_mod = get_attack_mode_mods(def_mode);
+        float mode_atk_m = a_mod.atk_dmg;
+        if (atk_mode == static_cast<uint8_t>(AttackMode::BREAKTHROUGH) &&
+            (a.cached_is_armor || a.type_id == "motorized")) {
+            mode_atk_m *= a_mod.armor_atk_bonus;
+        }
+        float mode_def_vul = d_mod.taken_dmg;
+        if (def_mode == static_cast<uint8_t>(AttackMode::BREAKTHROUGH) && tgt.domain == 0) {
+            int32_t flank_cover = 0;
+            const float flank_r2 = (9.5f * sc) * (9.5f * sc);
+            unit_spatial_grid.query_3x3_fast(tgt.x, tgt.y, [&](const SpatialUnitEntry &nb) {
+                if (flank_cover >= 2 || nb.id == tgt.id || nb.country_id != tgt.country_id) return;
+                const float fdx = wrap_dx(tgt.x, nb.x);
+                const float fdy = nb.y - tgt.y;
+                if (fdx * fdx + fdy * fdy <= flank_r2) flank_cover++;
+            });
+            if (flank_cover < 2) {
+                mode_def_vul *= d_mod.flank_vul_extra;
+            }
+        }
+
+        float raw_dmg = (eff_atk * armor_mult * cover_mult * sup_m * fuel_atk_m * hp_m * diseng_m *
+                         stack_atk_m * stack_vul_m * mode_atk_m * mode_def_vul) /
                         (1.0f + tgt.defense * 0.028f) * (0.28f * std::max(1.5f, a.reload_time));
-        float min_floor = std::max(0.45f, eff_atk * 0.14f * 0.22f * std::max(1.0f, a.reload_time * 0.5f) * stack_atk_m);
+        float min_floor = std::max(0.45f, eff_atk * 0.14f * 0.22f * std::max(1.0f, a.reload_time * 0.5f) *
+                                   stack_atk_m * mode_atk_m * mode_def_vul);
         float hp_dmg = std::max(min_floor, raw_dmg);
 
         if (a.domain == 1) {
@@ -13083,10 +14531,13 @@ void PixelWarSim::step_units_and_combat() {
 
         float actual_hp_lost = std::min(tgt.hp, hp_dmg);
         tgt.hp -= hp_dmg;
-        float org_dmg = hp_dmg * 1.95f + 2.4f + tgt.combat_fatigue * 0.065f;
+        float org_dmg = (hp_dmg * 1.95f + 2.4f + tgt.combat_fatigue * 0.065f) * d_mod.taken_org;
         tgt.org = std::max(0.0f, tgt.org - org_dmg);
         tgt.combat_fatigue = std::min(100.0f, tgt.combat_fatigue + 2.2f);
         a.combat_fatigue = std::min(100.0f, a.combat_fatigue + 1.0f);
+        if (a_mod.combat_supply_drain > 0.0f) {
+            a.supply = std::max(0.0f, a.supply - a_mod.combat_supply_drain);
+        }
 
         if (a.domain == 1) {
             a.air_ammo = std::max(0.0f, a.air_ammo - ((a.type_id == "bomber") ? 15.0f : 8.0f));
@@ -13825,7 +15276,18 @@ void PixelWarSim::step_units_and_combat() {
                     fuel_spd_m = 0.70f;
                 }
             }
-            float step = u.speed * 0.27f * move_scale * ter_mult * combat_speed_mult * arrive_mult * fuel_spd_m *
+            float mode_spd_m = 1.0f;
+            if (u.domain == 0 && (u.lasso_order_id > 0 || u.in_combat ||
+                (get_country_ptr(u.country_id) && !get_country_ptr(u.country_id)->wars_with.empty()))) {
+                const uint8_t um = get_unit_attack_mode(u);
+                const AttackModeMods umod = get_attack_mode_mods(um);
+                mode_spd_m = umod.move_spd;
+                if (um == static_cast<uint8_t>(AttackMode::BREAKTHROUGH) &&
+                    (u.cached_is_armor || u.type_id == "motorized")) {
+                    mode_spd_m *= umod.armor_spd_bonus;
+                }
+            }
+            float step = u.speed * 0.27f * move_scale * ter_mult * combat_speed_mult * arrive_mult * fuel_spd_m * mode_spd_m *
                          (0.45f + 0.55f * (u.supply / 100.0f));
             float step_d = std::min(step, dist);
 
@@ -14216,6 +15678,8 @@ void PixelWarSim::step_lasso_capture() {
         if (old_cp && old_cp->current_cells > 0) old_cp->current_cells--;
         CountryData *new_cp = get_country_ptr(cid);
         if (new_cp) new_cp->current_cells++;
+        mark_country_label_dirty(old_owner);
+        mark_country_label_dirty(cid);
         if (cid == human_country_id) {
             human_captured_this_tick = true;
             human_cap_x = fx;
@@ -14327,9 +15791,14 @@ void PixelWarSim::step_lasso_capture() {
     scratch_front_cands.clear();
     const float inv_front_cell = unit_spatial_grid.inv_cell;
 
-    auto apply_frontline_progress = [&](uint32_t idx, int32_t cid) {
+    auto apply_frontline_progress = [&](uint32_t idx, int32_t cid, int32_t atk_mode_override = -1) {
         uint16_t enemy_id = cell_owner[idx];
         if (enemy_id == 0 || enemy_id == static_cast<uint16_t>(cid) || !are_at_war(cid, enemy_id)) return;
+        const CountryData *atk_cp_m = get_country_ptr(cid);
+        const uint8_t amode = (atk_mode_override >= 0 && atk_mode_override <= 3)
+            ? static_cast<uint8_t>(atk_mode_override)
+            : (atk_cp_m ? std::min<uint8_t>(atk_cp_m->attack_mode, 3u) : 1u);
+        const AttackModeMods am = get_attack_mode_mods(amode);
 
         int ix = static_cast<int>(idx % static_cast<uint32_t>(grid_w));
         int iy = static_cast<int>(idx / static_cast<uint32_t>(grid_w));
@@ -14385,7 +15854,10 @@ void PixelWarSim::step_lasso_capture() {
                             double sup_m = u.encircled ? 0.40 : (0.48 + 0.52 * static_cast<double>(u.supply) / 100.0);
                             double dist_m = 1.0 - 0.40 * std::sqrt(d2 * inv_land_atk_r2);
                             double cbt_m = u.in_combat ? 0.65 : 1.0;
-                            local_atk += (static_cast<double>(u.breakthrough) * 0.80 + static_cast<double>(u.attack) * 0.50) * sup_m * dist_m * cbt_m;
+                            double arm_m = (amode == static_cast<uint8_t>(AttackMode::BREAKTHROUGH) &&
+                                            (u.cached_is_armor || u.type_id == "motorized"))
+                                ? static_cast<double>(am.armor_atk_bonus) : 1.0;
+                            local_atk += (static_cast<double>(u.breakthrough) * 0.80 + static_cast<double>(u.attack) * 0.50) * sup_m * dist_m * cbt_m * arm_m;
                         }
                     }
                 } else if (u.domain == 1 && d2 <= cas_air_r2 && u.air_ammo > 4.0f &&
@@ -14448,9 +15920,14 @@ void PixelWarSim::step_lasso_capture() {
         }
 
         double organic_var = 0.72 + 0.56 * static_cast<double>(hash2d(ix, iy, cid * 17 + static_cast<int>(enemy_id)));
-        double raw_delta = (local_atk / std::max(1.0, def_res)) * 0.42 * organic_var;
-        double max_cap = (def_res <= 1.25 && local_def_units < 0.1) ? 44.0 : 18.0;
-        double delta_cap = std::clamp(raw_delta, 2.5, max_cap);
+        double pace_mult = static_cast<double>(am.capture_pace);
+        if (amode == static_cast<uint8_t>(AttackMode::BREAKTHROUGH) &&
+            (local_def_units < 0.1 || !is_cell_supplied(idx) || get_cell_bunker(idx) == 0)) {
+            pace_mult *= static_cast<double>(am.weak_sector_cap_bonus);
+        }
+        double raw_delta = (local_atk / std::max(1.0, def_res)) * 0.42 * organic_var * pace_mult;
+        double max_cap = ((def_res <= 1.25 && local_def_units < 0.1) ? 44.0 : 18.0) * std::max(1.0, pace_mult);
+        double delta_cap = std::clamp(raw_delta, 1.5, max_cap);
 
         auto &ac = active_captures[idx];
         if (ac.capturer != static_cast<uint16_t>(cid)) {
@@ -14770,7 +16247,7 @@ void PixelWarSim::step_lasso_capture() {
         const size_t start_off = static_cast<size_t>(sim_tick % stride);
 
         for (size_t fi = start_off; fi < scratch_lasso_frontier.size(); fi += stride) {
-            apply_frontline_progress(scratch_lasso_frontier[fi], cid);
+            apply_frontline_progress(scratch_lasso_frontier[fi], cid, static_cast<int32_t>(order.attack_mode));
         }
         ++lit;
     }
@@ -15107,6 +16584,9 @@ void PixelWarSim::step_tick() {
         if (neighbors_dirty) {
             rebuild_country_neighbors();
         }
+        if (labels_dirty_any || labels_dirty_all) {
+            recompute_dirty_country_labels(false);
+        }
         return;
     }
     using Clk = std::chrono::steady_clock;
@@ -15155,6 +16635,9 @@ void PixelWarSim::step_tick() {
     }
     if (neighbors_dirty) {
         rebuild_country_neighbors();
+    }
+    if (labels_dirty_any || labels_dirty_all) {
+        recompute_dirty_country_labels(false);
     }
     auto t8 = Clk::now();
     PerfAccum::add(perf_acc.sum_supply_neighbors, perf_acc.max_supply_neighbors, ms_diff(t7, t8));
@@ -15358,6 +16841,24 @@ PackedByteArray PixelWarSim::get_country_palette_rgba8() const {
     return out;
 }
 
+PackedFloat32Array PixelWarSim::get_country_flag_bounds_rgba32f() const {
+    PackedFloat32Array out;
+    out.resize(256 * 2 * 4);
+    float *p = out.ptrw();
+    std::memset(p, 0, static_cast<size_t>(out.size()) * sizeof(float));
+    for (const auto &kv : countries) {
+        int32_t id = kv.first;
+        if (id <= 0 || id >= 512) continue;
+        const CountryData &c = kv.second;
+        size_t o = static_cast<size_t>(id) * 4;
+        p[o + 0] = c.flag_bbox_x0;
+        p[o + 1] = c.flag_bbox_y0;
+        p[o + 2] = std::max(0.001f, c.flag_bbox_w);
+        p[o + 3] = std::max(0.001f, c.flag_bbox_h);
+    }
+    return out;
+}
+
 bool PixelWarSim::consume_map_dirty() {
     bool d = map_dirty;
     map_dirty = false;
@@ -15446,6 +16947,13 @@ Dictionary PixelWarSim::get_country_info(int32_t country_id) const {
     d["flag_c2"] = String::utf8(color_to_hex(c.flag_c2).c_str());
     d["flag_c3"] = String::utf8(color_to_hex(c.flag_c3).c_str());
     d["flag_emblem"] = String::utf8(c.flag_emblem.c_str());
+    d["flag_emblem_color"] = String::utf8(color_to_hex(c.flag_emblem_color).c_str());
+    d["flag_emblem_outline"] = c.flag_emblem_outline;
+    d["flag_emblem_scale"] = c.flag_emblem_scale;
+    d["flag_emblem_pos_x"] = c.flag_emblem_pos_x;
+    d["flag_emblem_pos_y"] = c.flag_emblem_pos_y;
+    d["map_flag_overlay"] = c.map_flag_overlay;
+    d["attack_mode"] = static_cast<int32_t>(c.attack_mode);
     d["has_custom_flag"] = c.has_custom_flag;
     d["cosmetic_tag"] = String::utf8(c.cosmetic_tag.c_str());
     d["capital_move_cooldown_days"] = c.capital_move_cooldown_days;
@@ -15507,9 +17015,38 @@ Dictionary PixelWarSim::get_country_info(int32_t country_id) const {
     }
     d["research_cost"] = req_cost;
     d["alliance_id"] = c.alliance_id;
-    d["alliance_name"] = (c.alliance_id > 0 && alliances.count(c.alliance_id))
-                             ? String::utf8(alliances.at(c.alliance_id).name.c_str())
-                             : String("");
+    if (c.alliance_id > 0 && alliances.count(c.alliance_id)) {
+        const AllianceData &al = alliances.at(c.alliance_id);
+        d["alliance_name"] = String::utf8(al.name.c_str());
+        d["alliance_tag"] = String::utf8(al.tag.c_str());
+        d["alliance_leader_id"] = al.leader_id;
+        d["alliance_language"] = String::utf8(al.official_language.c_str());
+        d["alliance_currency_name"] = String::utf8(al.currency_name.c_str());
+        d["alliance_currency_code"] = String::utf8(al.currency_code.c_str());
+        d["union_currency_active"] = al.has_shared_currency();
+        Dictionary uflag;
+        uflag["flag_layout"] = String::utf8(al.flag_layout.c_str());
+        uflag["flag_c1"] = String::utf8(color_to_hex(al.flag_c1).c_str());
+        uflag["flag_c2"] = String::utf8(color_to_hex(al.flag_c2).c_str());
+        uflag["flag_c3"] = String::utf8(color_to_hex(al.flag_c3).c_str());
+        uflag["flag_emblem"] = String::utf8(al.emblem.c_str());
+        uflag["flag_emblem_color"] = String::utf8(color_to_hex(al.flag_emblem_color).c_str());
+        uflag["flag_emblem_outline"] = al.flag_emblem_outline;
+        uflag["flag_emblem_scale"] = al.flag_emblem_scale;
+        uflag["flag_emblem_pos_x"] = al.flag_emblem_pos_x;
+        uflag["flag_emblem_pos_y"] = al.flag_emblem_pos_y;
+        uflag["has_custom_flag"] = true;
+        d["alliance_flag"] = uflag;
+    } else {
+        d["alliance_name"] = String("");
+        d["alliance_tag"] = String("");
+        d["alliance_leader_id"] = 0;
+        d["alliance_language"] = String("");
+        d["alliance_currency_name"] = String("");
+        d["alliance_currency_code"] = String("");
+        d["union_currency_active"] = false;
+        d["alliance_flag"] = Dictionary();
+    }
     d["overlord_id"] = c.overlord_id;
     d["overlord_name"] = (c.overlord_id > 0 && countries.count(c.overlord_id))
                              ? String::utf8(countries.at(c.overlord_id).name.c_str())
@@ -15692,6 +17229,13 @@ Array PixelWarSim::get_all_countries_summary() const {
         d["flag_c2"] = String::utf8(color_to_hex(c.flag_c2).c_str());
         d["flag_c3"] = String::utf8(color_to_hex(c.flag_c3).c_str());
         d["flag_emblem"] = String::utf8(c.flag_emblem.c_str());
+        d["flag_emblem_color"] = String::utf8(color_to_hex(c.flag_emblem_color).c_str());
+        d["flag_emblem_outline"] = c.flag_emblem_outline;
+        d["flag_emblem_scale"] = c.flag_emblem_scale;
+        d["flag_emblem_pos_x"] = c.flag_emblem_pos_x;
+        d["flag_emblem_pos_y"] = c.flag_emblem_pos_y;
+        d["map_flag_overlay"] = c.map_flag_overlay;
+        d["attack_mode"] = static_cast<int32_t>(c.attack_mode);
         d["has_custom_flag"] = c.has_custom_flag;
         d["cosmetic_tag"] = String::utf8(c.cosmetic_tag.c_str());
         arr.append(d);
@@ -15907,10 +17451,27 @@ Array PixelWarSim::get_alliances_list() const {
         Dictionary d;
         d["id"] = a.id;
         d["name"] = String::utf8(a.name.c_str());
+        d["tag"] = String::utf8(a.tag.c_str());
         d["emblem"] = String::utf8(a.emblem.c_str());
         d["color"] = String::utf8(a.color_hex.c_str());
         d["charter_type"] = String::utf8(a.charter_type.c_str());
+        d["flag_layout"] = String::utf8(a.flag_layout.c_str());
+        d["flag_c1"] = String::utf8(color_to_hex(a.flag_c1).c_str());
+        d["flag_c2"] = String::utf8(color_to_hex(a.flag_c2).c_str());
+        d["flag_c3"] = String::utf8(color_to_hex(a.flag_c3).c_str());
+        d["flag_emblem"] = String::utf8(a.emblem.c_str());
+        d["flag_emblem_color"] = String::utf8(color_to_hex(a.flag_emblem_color).c_str());
+        d["flag_emblem_outline"] = a.flag_emblem_outline;
+        d["flag_emblem_scale"] = a.flag_emblem_scale;
+        d["flag_emblem_pos_x"] = a.flag_emblem_pos_x;
+        d["flag_emblem_pos_y"] = a.flag_emblem_pos_y;
+        d["has_custom_flag"] = true;
+        d["official_language"] = String::utf8(a.official_language.c_str());
+        d["currency_name"] = String::utf8(a.currency_name.c_str());
+        d["currency_code"] = String::utf8(a.currency_code.c_str());
+        d["has_shared_currency"] = a.has_shared_currency();
         d["leader_id"] = a.leader_id;
+        d["leader_name"] = String::utf8((countries.count(a.leader_id) ? countries.at(a.leader_id).name : "").c_str());
         Array mems;
         for (int32_t m : a.members) {
             if (countries.count(m) && countries.at(m).alive) {
@@ -16058,6 +17619,7 @@ Array PixelWarSim::get_active_lasso_orders() const {
         d["id"] = o.id;
         d["country_id"] = o.country_id;
         d["arrow_mode"] = o.arrow_mode;
+        d["attack_mode"] = static_cast<int32_t>(o.attack_mode);
         d["remaining_cells"] = static_cast<int>(o.target_cells.size());
         PackedVector2Array pts;
         pts.resize(static_cast<int64_t>(o.poly_x.size()));
@@ -16638,6 +18200,8 @@ void PixelWarSim::restore_war_borders_between(int32_t a, int32_t b) {
         op.to_cid = b;
         op.exact_overrides = std::move(non_core_overrides);
         enqueue_net_territory_op(std::move(op));
+        mark_country_label_dirty(a);
+        mark_country_label_dirty(b);
     }
     // 3. Restore RegionData ownership back to core owners
     for (auto &rkv : regions) {
@@ -17317,6 +18881,9 @@ Dictionary PixelWarSim::cmd_sign_peace_treaty(int32_t actor_id, int32_t target_i
     regions_version++;
     palette_dirty = true;
     flag_atlas_version++;
+    mark_country_label_dirty(actor_id);
+    mark_country_label_dirty(target_id);
+    recompute_dirty_country_labels(true);
     geo_net_version++;
     geo_net_dirty = true;
 
@@ -18255,6 +19822,9 @@ Dictionary PixelWarSim::cmd_execute_territory_deal(const Dictionary &deal, bool 
     regions_version++;
     palette_dirty = true;
     flag_atlas_version++;
+    mark_country_label_dirty(proposer_id);
+    mark_country_label_dirty(target_id);
+    recompute_dirty_country_labels(true);
     geo_net_version++;
     geo_net_dirty = true;
     adjust_relations_internal(proposer_id, target_id, 12.0);
@@ -18318,7 +19888,22 @@ Dictionary PixelWarSim::get_un_and_charters_info(int32_t country_id) const {
         Dictionary bd;
         bd["id"] = al.id;
         bd["name"] = String::utf8(al.name.c_str());
+        bd["tag"] = String::utf8(al.tag.c_str());
         bd["charter_type"] = String::utf8(al.charter_type.c_str());
+        bd["official_language"] = String::utf8(al.official_language.c_str());
+        bd["currency_name"] = String::utf8(al.currency_name.c_str());
+        bd["currency_code"] = String::utf8(al.currency_code.c_str());
+        bd["has_shared_currency"] = al.has_shared_currency();
+        bd["flag_layout"] = String::utf8(al.flag_layout.c_str());
+        bd["flag_c1"] = String::utf8(color_to_hex(al.flag_c1).c_str());
+        bd["flag_c2"] = String::utf8(color_to_hex(al.flag_c2).c_str());
+        bd["flag_c3"] = String::utf8(color_to_hex(al.flag_c3).c_str());
+        bd["flag_emblem"] = String::utf8(al.emblem.c_str());
+        bd["flag_emblem_color"] = String::utf8(color_to_hex(al.flag_emblem_color).c_str());
+        bd["flag_emblem_outline"] = al.flag_emblem_outline;
+        bd["flag_emblem_scale"] = al.flag_emblem_scale;
+        bd["flag_emblem_pos_x"] = al.flag_emblem_pos_x;
+        bd["flag_emblem_pos_y"] = al.flag_emblem_pos_y;
         bd["leader_id"] = al.leader_id;
         bd["leader_name"] = String::utf8((countries.count(al.leader_id) ? countries.at(al.leader_id).name : "").c_str());
         bd["council_cooldown_days"] = al.council_cooldown_days;
@@ -20110,7 +21695,21 @@ PackedByteArray PixelWarSim::serialize_world_bytes() const {
 }
 
 PackedByteArray PixelWarSim::serialize_world_bytes_with_players(const std::string *players_json_override) const {
+    std::vector<uint8_t> raw;
+    if (!serialize_world_raw_bytes_with_players(players_json_override, raw)) {
+        return PackedByteArray();
+    }
+    return pwcf_pack_world(raw.data(), raw.size());
+}
+
+bool PixelWarSim::serialize_world_raw_bytes_with_players(const std::string *players_json_override, std::vector<uint8_t> &out_raw) const {
+    if (!initialized || grid_w <= 0 || grid_h <= 0) return false;
     BinWriter w;
+    w.buf.swap(out_raw);
+    w.buf.clear();
+    const size_t total = static_cast<size_t>(grid_w) * static_cast<size_t>(grid_h);
+    const size_t need_cap = total * 6u + 2u * 1024u * 1024u;
+    if (w.buf.capacity() < need_cap) w.buf.reserve(need_cap);
     w.write_pod(PWSV_MAGIC);
     w.write_pod(PWSV_VERSION);
     w.write_pod(grid_w);
@@ -20128,7 +21727,6 @@ PackedByteArray PixelWarSim::serialize_world_bytes_with_players(const std::strin
     w.write_pod(next_battle_id);
     w.write_pod(next_construction_id);
 
-    const size_t total = static_cast<size_t>(grid_w) * static_cast<size_t>(grid_h);
     w.write_bytes(cell_owner.data(), total * sizeof(uint16_t));
     w.write_bytes(cell_region.data(), total * sizeof(uint16_t));
     w.write_bytes(cell_terrain.data(), total * sizeof(uint8_t));
@@ -20563,7 +22161,8 @@ PackedByteArray PixelWarSim::serialize_world_bytes_with_players(const std::strin
 
     serialize_geo_economy_v10(w.buf);
 
-    return pwcf_pack_world(w.buf.data(), w.buf.size());
+    out_raw.swap(w.buf);
+    return !out_raw.empty();
 }
 
 bool PixelWarSim::deserialize_world_bytes(const PackedByteArray &compressed) {
@@ -21292,7 +22891,6 @@ bool PixelWarSim::deserialize_world_bytes_internal(const PackedByteArray &compre
     bases_cache_dirty = true;
     rebuild_region_cell_counts();
     recompute_country_aggregates();
-    rebuild_country_neighbors();
     init_country_cell_counts();
 
     if (ver >= 10u) {
@@ -21334,6 +22932,7 @@ bool PixelWarSim::deserialize_world_bytes_internal(const PackedByteArray &compre
     reset_network_delta_trackers();
     mark_all_chunks_dirty(true);
     rebuild_nav_grid_full();
+    verify_country_labels_after_load();
     palette_dirty = true;
     return true;
 }
@@ -21345,6 +22944,7 @@ static std::string hex_rgb_str(uint32_t rgb) {
 }
 
 bool PixelWarSim::atomic_rename_file(const String &src_path, const String &dst_path) const {
+    wait_for_async_saves();
     if (src_path.is_empty() || dst_path.is_empty()) {
         last_save_io_error = "Указан пустой путь для переименования файла.";
         return false;
@@ -21454,7 +23054,408 @@ String PixelWarSim::sanitize_save_slot_name(const String &raw) const {
     return s;
 }
 
+void PixelWarSim::start_async_save_worker_locked() const {
+    if (async_save_thread.joinable()) return;
+    async_save_stop = false;
+    async_save_thread = std::thread([this]() { this->async_save_worker_loop(); });
+}
+
+void PixelWarSim::stop_async_save_worker() {
+    std::thread to_join;
+    {
+        std::lock_guard<std::mutex> lk(async_save_mtx);
+        async_save_stop = true;
+    }
+    async_save_cv.notify_all();
+    {
+        std::lock_guard<std::mutex> lk(async_save_mtx);
+        if (async_save_thread.joinable()) {
+            to_join = std::move(async_save_thread);
+        }
+    }
+    if (to_join.joinable()) {
+        to_join.join();
+    }
+    std::lock_guard<std::mutex> lk(async_save_mtx);
+    std::vector<uint8_t>().swap(async_save_reusable_buf);
+    async_save_prewarm_bytes = 0;
+}
+
+void PixelWarSim::prewarm_async_save_buffer() const {
+    if (!initialized || grid_w <= 0 || grid_h <= 0) return;
+    const size_t total = static_cast<size_t>(grid_w) * static_cast<size_t>(grid_h);
+    const size_t target = total * 6u + 3u * 1024u * 1024u;
+    {
+        std::lock_guard<std::mutex> lk(async_save_mtx);
+        if (async_save_reusable_buf.capacity() >= target || async_save_prewarm_bytes >= target) return;
+        async_save_prewarm_bytes = target;
+        start_async_save_worker_locked();
+    }
+    async_save_cv.notify_one();
+}
+
+void PixelWarSim::wait_for_async_saves() const {
+    std::unique_lock<std::mutex> lk(async_save_mtx);
+    async_save_cv.wait(lk, [this]() {
+        return async_save_queue.empty() && !async_save_in_flight;
+    });
+}
+
+bool PixelWarSim::is_async_save_busy() const {
+    std::lock_guard<std::mutex> lk(async_save_mtx);
+    return async_save_in_flight || !async_save_queue.empty();
+}
+
+Dictionary PixelWarSim::poll_async_save_result() const {
+    Dictionary out;
+    AsyncSaveResult res;
+    {
+        std::lock_guard<std::mutex> lk(async_save_mtx);
+        if (async_save_results.empty()) return out;
+        res = std::move(async_save_results.front());
+        async_save_results.pop_front();
+    }
+    out["has_result"] = true;
+    out["ok"] = res.ok;
+    out["path"] = String::utf8(res.path.c_str());
+    out["slot_name"] = String::utf8(res.slot_name.c_str());
+    out["game_date"] = String::utf8(res.game_date.c_str());
+    out["error"] = String::utf8(res.error_msg.c_str());
+    return out;
+}
+
+void PixelWarSim::async_save_worker_loop() const {
+#ifdef _WIN32
+    // Keep background ZSTD compression strictly below normal priority so it NEVER preempts real-time game threads!
+    SetThreadPriority(GetCurrentThread(), -1); // THREAD_PRIORITY_BELOW_NORMAL
+#endif
+    auto replace_first = [](std::string &s, const std::string &needle, const std::string &repl) {
+        size_t p = s.find(needle);
+        if (p != std::string::npos) s.replace(p, needle.size(), repl);
+    };
+
+    for (;;) {
+        AsyncSaveJob job;
+        size_t prewarm_sz = 0;
+        {
+            std::unique_lock<std::mutex> lk(async_save_mtx);
+            async_save_cv.wait(lk, [this]() {
+                return async_save_stop || !async_save_queue.empty() || async_save_prewarm_bytes > 0;
+            });
+            if (async_save_stop && async_save_queue.empty()) return;
+            if (async_save_queue.empty() && async_save_prewarm_bytes > 0) {
+                prewarm_sz = async_save_prewarm_bytes;
+                async_save_prewarm_bytes = 0;
+            } else {
+                job = std::move(async_save_queue.front());
+                async_save_queue.pop_front();
+                async_save_in_flight = true;
+            }
+        }
+        if (prewarm_sz > 0) {
+            // Fault physical OS pages on background thread so monthly autosaves have ZERO main-thread page faults!
+            std::vector<uint8_t> warm;
+            warm.resize(prewarm_sz, 0u);
+            warm.clear();
+            std::lock_guard<std::mutex> lk(async_save_mtx);
+            if (async_save_reusable_buf.capacity() < warm.capacity()) {
+                async_save_reusable_buf.swap(warm);
+            }
+            continue;
+        }
+
+        AsyncSaveResult res;
+        res.path = job.path_str;
+        res.slot_name = job.slot_name;
+        res.game_date = job.game_date;
+        res.ok = false;
+
+        do {
+            PackedByteArray compressed = pwcf_pack_world(job.raw_bytes.data(), job.raw_bytes.size());
+            job.raw_bytes.clear();
+            {
+                std::lock_guard<std::mutex> lk(async_save_mtx);
+                if (async_save_reusable_buf.capacity() < job.raw_bytes.capacity()) {
+                    async_save_reusable_buf.swap(job.raw_bytes);
+                }
+            }
+            job.raw_bytes.shrink_to_fit();
+            if (compressed.size() < static_cast<int64_t>(PWCF_HDR_SIZE)) {
+                res.error_msg = "Ошибка сериализации или сжатия данных мира.";
+                break;
+            }
+            const size_t comp_len = static_cast<size_t>(compressed.size());
+            const uint32_t payload_crc = pw_save_crc32(compressed.ptr(), comp_len);
+            const std::array<uint8_t, 32> payload_sha = pw_save_sha256(compressed.ptr(), comp_len);
+            const std::string payload_sha_hex = pw_sha256_hex(payload_sha);
+
+            std::error_code ec;
+            if (!job.dst_path.parent_path().empty()) {
+                std::filesystem::create_directories(job.dst_path.parent_path(), ec);
+            }
+
+            // 1. Atomic write to *.pwsave.tmp via pure C++20 ofstream (zero main-thread Godot I/O!)
+            {
+                std::ofstream ofs(job.tmp_path, std::ios::binary | std::ios::trunc);
+                if (!ofs.is_open()) {
+                    res.error_msg = "Не удалось создать временный файл сохранения.";
+                    break;
+                }
+                ofs.write(reinterpret_cast<const char *>(compressed.ptr()), static_cast<std::streamsize>(comp_len));
+                ofs.flush();
+                if (!ofs.good()) {
+                    ofs.close();
+                    std::filesystem::remove(job.tmp_path, ec);
+                    res.error_msg = "Ошибка записи временного файла сохранения на диск.";
+                    break;
+                }
+            }
+
+            // 2. Readback integrity verification (CRC32 + SHA-256) BEFORE replacing existing save!
+            {
+                std::ifstream ifs(job.tmp_path, std::ios::binary | std::ios::ate);
+                if (!ifs.is_open()) {
+                    std::filesystem::remove(job.tmp_path, ec);
+                    res.error_msg = "Не удалось проверить временный файл сохранения после записи.";
+                    break;
+                }
+                const std::streamsize fsz = ifs.tellg();
+                if (fsz != static_cast<std::streamsize>(comp_len)) {
+                    ifs.close();
+                    std::filesystem::remove(job.tmp_path, ec);
+                    res.error_msg = "Размер записанного временного файла не совпадает.";
+                    break;
+                }
+                ifs.seekg(0, std::ios::beg);
+                std::vector<uint8_t> verify_buf(comp_len);
+                ifs.read(reinterpret_cast<char *>(verify_buf.data()), fsz);
+                if (!ifs.good() ||
+                    pw_save_crc32(verify_buf.data(), comp_len) != payload_crc ||
+                    pw_save_sha256(verify_buf.data(), comp_len) != payload_sha) {
+                    ifs.close();
+                    std::filesystem::remove(job.tmp_path, ec);
+                    res.error_msg = "Проверка целостности CRC32/SHA-256 не пройдена.";
+                    break;
+                }
+            }
+
+            // 3. Copy previous *.pwsave -> *.bak, then atomic rename *.tmp -> *.pwsave
+            if (std::filesystem::exists(job.dst_path, ec)) {
+                std::filesystem::copy_file(job.dst_path, job.bak_path,
+                                           std::filesystem::copy_options::overwrite_existing, ec);
+            }
+            ec.clear();
+            std::filesystem::rename(job.tmp_path, job.dst_path, ec);
+            if (ec) {
+                std::filesystem::remove(job.tmp_path, ec);
+                res.error_msg = "Не удалось атомарно заменить файл сохранения (" + ec.message() + ").";
+                break;
+            }
+
+            // 4. Patch exact payload CRC32 / SHA-256 / size into prebuilt *.meta JSON and atomically replace!
+            std::string meta_str = std::move(job.meta_json_template);
+            replace_first(meta_str, "\"__PW_ASYNC_CRC32__\"", std::to_string(payload_crc));
+            replace_first(meta_str, "__PW_ASYNC_SHA256__", payload_sha_hex);
+            replace_first(meta_str, "\"__PW_ASYNC_SIZE__\"", std::to_string(comp_len));
+
+            bool meta_ok = false;
+            {
+                std::ofstream mfs(job.meta_tmp_path, std::ios::binary | std::ios::trunc);
+                if (mfs.is_open()) {
+                    mfs.write(meta_str.data(), static_cast<std::streamsize>(meta_str.size()));
+                    mfs.flush();
+                    meta_ok = mfs.good();
+                }
+            }
+            if (meta_ok) {
+                ec.clear();
+                std::filesystem::rename(job.meta_tmp_path, job.meta_path, ec);
+                if (ec) std::filesystem::remove(job.meta_tmp_path, ec);
+            } else {
+                std::filesystem::remove(job.meta_tmp_path, ec);
+            }
+
+            res.ok = true;
+        } while (false);
+
+        {
+            std::lock_guard<std::mutex> lk(async_save_mtx);
+            async_save_in_flight = false;
+            if (async_save_results.size() >= 16) async_save_results.pop_front();
+            async_save_results.push_back(std::move(res));
+        }
+        async_save_cv.notify_all();
+    }
+}
+
+bool PixelWarSim::save_world_to_file_async(const String &path, const Dictionary &meta_dict) const {
+    last_save_io_error.clear();
+    if (!initialized || path.is_empty()) {
+        last_save_io_error = "Мир не инициализирован или указан пустой путь сохранения.";
+        return false;
+    }
+    if (is_async_save_busy()) {
+        return false;
+    }
+
+    int32_t main_cid = int32_t(meta_dict.get("main_country_id", human_country_id));
+    Array players_arr;
+    if (meta_dict.has("players")) {
+        Variant pv = meta_dict["players"];
+        if (pv.get_type() == Variant::ARRAY) players_arr = pv;
+    } else if (!save_meta_players_json.empty()) {
+        Variant pj = JSON::parse_string(String::utf8(save_meta_players_json.c_str()));
+        if (pj.get_type() == Variant::ARRAY) players_arr = pj;
+    }
+    if (players_arr.is_empty()) {
+        if (const CountryData *mc = get_country_ptr(main_cid)) {
+            Dictionary pd;
+            pd["nick"] = meta_dict.get("player_nick", String::utf8("Игрок"));
+            pd["token"] = meta_dict.get("player_token", String());
+            pd["country_id"] = mc->id;
+            pd["country_name"] = String::utf8(mc->name.c_str());
+            pd["role"] = String("leader");
+            players_arr.append(pd);
+        }
+    }
+    const String players_json_godot = JSON::stringify(players_arr);
+    const CharString players_json_utf8 = players_json_godot.utf8();
+    const std::string players_json_std(players_json_utf8.get_data() ? players_json_utf8.get_data() : "");
+
+    AsyncSaveJob job;
+    {
+        std::lock_guard<std::mutex> lk(async_save_mtx);
+        if (!async_save_reusable_buf.empty() || async_save_reusable_buf.capacity() > 0) {
+            job.raw_bytes.swap(async_save_reusable_buf);
+        }
+    }
+    if (!serialize_world_raw_bytes_with_players(&players_json_std, job.raw_bytes)) {
+        job.raw_bytes.clear();
+        std::lock_guard<std::mutex> lk(async_save_mtx);
+        if (async_save_reusable_buf.capacity() < job.raw_bytes.capacity()) {
+            async_save_reusable_buf.swap(job.raw_bytes);
+        }
+        last_save_io_error = "Ошибка сериализации данных мира.";
+        return false;
+    }
+
+    const std::string date_ru = format_date_ru(game_day, game_month, game_year);
+    const String slot_name_gd = String(meta_dict.get("slot_name", path.get_file().get_basename()));
+    const CharString slot_u8 = slot_name_gd.utf8();
+    const CharString path_u8 = path.utf8();
+    job.slot_name = slot_u8.get_data() ? slot_u8.get_data() : "";
+    job.path_str = path_u8.get_data() ? path_u8.get_data() : "";
+    job.game_date = date_ru;
+    job.dst_path = pw_globalize_fs_path(path);
+    job.tmp_path = pw_globalize_fs_path(path + String(".tmp"));
+    job.bak_path = pw_globalize_fs_path(path + String(".bak"));
+    job.meta_path = pw_globalize_fs_path(path + String(".meta"));
+    job.meta_tmp_path = pw_globalize_fs_path(path + String(".meta.tmp"));
+
+    Dictionary meta;
+    meta["schema"] = 3;
+    meta["pwsv_version"] = static_cast<int32_t>(PWSV_VERSION);
+    meta["payload_crc32"] = String("__PW_ASYNC_CRC32__");
+    meta["payload_sha256"] = String("__PW_ASYNC_SHA256__");
+    meta["payload_size"] = String("__PW_ASYNC_SIZE__");
+    meta["state_hash"] = String::num_uint64(static_cast<uint64_t>(compute_state_hash()));
+    meta["slot_name"] = slot_name_gd;
+    meta["save_type"] = meta_dict.get("save_type", is_custom_map_world ? String("custom_map") : String("auto"));
+    meta["game_date"] = String::utf8(date_ru.c_str());
+    meta["game_year"] = game_year;
+    meta["game_month"] = game_month;
+    meta["game_day"] = game_day;
+    meta["sim_tick"] = static_cast<int64_t>(sim_tick);
+    meta["difficulty"] = difficulty;
+    meta["world_seed"] = active_random_seed;
+    meta["dynamic_world_mode"] = dynamic_world_mode;
+    meta["map_checksum"] = String::num_uint64(cached_map_checksum);
+    meta["is_custom_map"] = bool(meta_dict.get("is_custom_map", is_custom_map_world));
+
+    std::time_t now_t = std::time(nullptr);
+    meta["saved_at_unix"] = static_cast<int64_t>(now_t);
+    meta["saved_at_str"] = String::utf8(format_unix_ru(static_cast<int64_t>(now_t)).c_str());
+
+    if (const CountryData *mc = get_country_ptr(main_cid)) {
+        meta["main_country_id"] = mc->id;
+        meta["main_country_name"] = String::utf8(mc->name.c_str());
+        meta["main_country_iso"] = String::utf8(mc->iso_code.c_str());
+        Dictionary mf;
+        mf["layout"] = String::utf8(mc->flag_layout.c_str());
+        mf["c1"] = String::utf8(hex_rgb_str(mc->flag_c1).c_str());
+        mf["c2"] = String::utf8(hex_rgb_str(mc->flag_c2).c_str());
+        mf["c3"] = String::utf8(hex_rgb_str(mc->flag_c3).c_str());
+        mf["emblem"] = String::utf8(mc->flag_emblem.c_str());
+        mf["has_custom_flag"] = mc->has_custom_flag;
+        meta["main_flag"] = mf;
+    }
+    meta["players"] = players_arr;
+
+    std::unordered_map<int32_t, int32_t> reg_cnts;
+    for (const RegionData *rp : regions_dense) {
+        if (rp && rp->owner_id > 0) reg_cnts[rp->owner_id]++;
+    }
+    std::unordered_map<int32_t, int32_t> unit_cnts;
+    for (const UnitData &u : units.dense()) {
+        if (u.hp > 0.0f) unit_cnts[u.country_id]++;
+    }
+    int32_t alive_cnt = 0;
+    int32_t war_pairs = 0;
+    Array cbrief;
+    std::vector<const CountryData *> ord_c;
+    ord_c.reserve(countries_dense.size());
+    for (const CountryData *cp : countries_dense) {
+        if (cp && cp->alive && cp->current_cells > 0) {
+            ord_c.push_back(cp);
+            alive_cnt++;
+            war_pairs += static_cast<int32_t>(cp->wars_with.size());
+        }
+    }
+    std::sort(ord_c.begin(), ord_c.end(), [](const CountryData *x, const CountryData *y) {
+        return x->gdp_billions > y->gdp_billions;
+    });
+    for (const CountryData *cp : ord_c) {
+        Dictionary cd;
+        cd["id"] = cp->id;
+        cd["iso"] = String::utf8(cp->iso_code.c_str());
+        cd["name"] = String::utf8(cp->name.c_str());
+        cd["capital"] = String::utf8(cp->capital_name.c_str());
+        cd["leader"] = String::utf8(cp->leader_name.c_str());
+        cd["continent"] = String::utf8(cp->continent.c_str());
+        cd["gdp"] = std::round(cp->gdp_billions * 10.0) / 10.0;
+        cd["alliance_id"] = cp->alliance_id;
+        cd["color"] = String::utf8(hex_rgb_str(cp->color_rgb).c_str());
+        cd["flag_layout"] = String::utf8(cp->flag_layout.c_str());
+        cd["flag_c1"] = String::utf8(hex_rgb_str(cp->flag_c1).c_str());
+        cd["flag_c2"] = String::utf8(hex_rgb_str(cp->flag_c2).c_str());
+        cd["flag_c3"] = String::utf8(hex_rgb_str(cp->flag_c3).c_str());
+        cd["flag_emblem"] = String::utf8(cp->flag_emblem.c_str());
+        cd["has_custom_flag"] = cp->has_custom_flag;
+        cd["regions_count"] = reg_cnts[cp->id];
+        cd["units_count"] = unit_cnts[cp->id];
+        cd["population"] = cp->total_population;
+        cd["cap_x"] = cp->cap_x;
+        cd["cap_y"] = cp->cap_y;
+        cbrief.append(cd);
+    }
+    meta["alive_countries_count"] = alive_cnt;
+    meta["wars_count"] = war_pairs / 2;
+    meta["countries_brief"] = cbrief;
+
+    const CharString meta_u8 = JSON::stringify(meta).utf8();
+    job.meta_json_template = meta_u8.get_data() ? meta_u8.get_data() : "{}";
+
+    {
+        std::lock_guard<std::mutex> lk(async_save_mtx);
+        start_async_save_worker_locked();
+        async_save_queue.push_back(std::move(job));
+    }
+    async_save_cv.notify_one();
+    return true;
+}
+
 bool PixelWarSim::save_world_to_file_ex(const String &path, const Dictionary &meta_dict) const {
+    wait_for_async_saves();
     last_save_io_error.clear();
     if (!initialized || path.is_empty()) {
         last_save_io_error = "Мир не инициализирован или указан пустой путь сохранения.";
@@ -21666,6 +23667,7 @@ bool PixelWarSim::save_world_to_file(const String &path) const {
 }
 
 Dictionary PixelWarSim::inspect_save_file(const String &path, bool verify_crc) const {
+    wait_for_async_saves();
     Dictionary out;
     out["path"] = path;
     out["slot_name"] = path.get_file().get_basename();
@@ -21845,6 +23847,7 @@ Dictionary PixelWarSim::inspect_save_file(const String &path, bool verify_crc) c
 }
 
 bool PixelWarSim::load_world_from_file(const String &path) {
+    wait_for_async_saves();
     last_save_io_error.clear();
     if (path.is_empty() || !FileAccess::file_exists(path)) {
         last_save_io_error = "Файл сохранения не найден.";
@@ -22357,6 +24360,8 @@ Dictionary PixelWarSim::cmd_sandbox_paint_region(int32_t actor_cid, int32_t targ
 
     int32_t painted_cells = 0;
     std::unordered_set<int32_t> touched_regions;
+    std::unordered_set<int32_t> affected_cids;
+    affected_cids.insert(target_cid);
     if (whole_region) {
         const int32_t rid = static_cast<int32_t>(cell_region[cidx]);
         RegionData *rp = get_region_ptr(rid);
@@ -22364,11 +24369,19 @@ Dictionary PixelWarSim::cmd_sandbox_paint_region(int32_t actor_cid, int32_t targ
             out["error"] = String::utf8("Регион в точке клика не найден.");
             return out;
         }
+        if (rp->owner_id > 0 && rp->owner_id != target_cid) {
+            affected_cids.insert(rp->owner_id);
+            rp->is_capital = false;
+        }
         rp->owner_id = target_cid;
         net_dirty_regions.insert(rid);
         touched_regions.insert(rid);
         for (size_t i = 0; i < cell_region.size(); ++i) {
             if (cell_region[i] == static_cast<uint16_t>(rid) && cell_terrain[i] > 0u) {
+                const uint16_t prev_own = cell_owner[i];
+                if (prev_own > 0u && prev_own != static_cast<uint16_t>(target_cid)) {
+                    affected_cids.insert(static_cast<int32_t>(prev_own));
+                }
                 cell_owner[i] = static_cast<uint16_t>(target_cid);
                 clear_cell_capture(static_cast<uint32_t>(i));
                 mark_cell_dirty_local_only(static_cast<uint32_t>(i), true);
@@ -22395,7 +24408,9 @@ Dictionary PixelWarSim::cmd_sandbox_paint_region(int32_t actor_cid, int32_t targ
                 int32_t nx = wrap_ix(gx + dx);
                 size_t idx = row + static_cast<size_t>(nx);
                 if (cell_terrain[idx] == 0u) continue;
-                if (cell_owner[idx] != static_cast<uint16_t>(target_cid)) {
+                const uint16_t prev_own = cell_owner[idx];
+                if (prev_own != static_cast<uint16_t>(target_cid)) {
+                    if (prev_own > 0u) affected_cids.insert(static_cast<int32_t>(prev_own));
                     cell_owner[idx] = static_cast<uint16_t>(target_cid);
                     clear_cell_capture(static_cast<uint32_t>(idx));
                     mark_cell_dirty_local_only(static_cast<uint32_t>(idx), true);
@@ -22420,6 +24435,10 @@ Dictionary PixelWarSim::cmd_sandbox_paint_region(int32_t actor_cid, int32_t targ
                 int32_t rcy = clamp_iy(static_cast<int32_t>(std::round(rp->cy)));
                 size_t ridx = static_cast<size_t>(rcy) * static_cast<size_t>(grid_w) + static_cast<size_t>(rcx);
                 if (ridx < cell_owner.size() && cell_owner[ridx] == static_cast<uint16_t>(target_cid)) {
+                    if (rp->owner_id > 0 && rp->owner_id != target_cid) {
+                        affected_cids.insert(rp->owner_id);
+                        rp->is_capital = false;
+                    }
                     rp->owner_id = target_cid;
                     net_dirty_regions.insert(rid);
                 }
@@ -22431,6 +24450,18 @@ Dictionary PixelWarSim::cmd_sandbox_paint_region(int32_t actor_cid, int32_t targ
         cp->alive = true;
         init_country_cell_counts();
         recompute_country_aggregates();
+        for (int32_t acid : affected_cids) {
+            if (CountryData *ac = get_country_ptr(acid)) {
+                if (ac->current_cells > 0u) {
+                    ac->alive = true;
+                    ensure_country_capital_valid(acid);
+                } else {
+                    ac->alive = false;
+                }
+                mark_country_label_dirty(acid);
+            }
+        }
+        recompute_dirty_country_labels(true);
         neighbors_dirty = true;
         supply_dirty = true;
         cap_regions_dirty = true;

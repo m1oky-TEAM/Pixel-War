@@ -475,6 +475,28 @@ Dictionary PixelWarSim::get_hud_fast_snapshot(int32_t country_id) const {
     d[k_fl_c2] = String::utf8(color_hex_u32(c.flag_c2).c_str());
     d[k_fl_c3] = String::utf8(color_hex_u32(c.flag_c3).c_str());
     d[k_fl_emb] = String::utf8(c.flag_emblem.c_str());
+    d["flag_emblem_color"] = String::utf8(color_hex_u32(c.flag_emblem_color).c_str());
+    d["flag_emblem_outline"] = c.flag_emblem_outline;
+    d["flag_emblem_scale"] = c.flag_emblem_scale;
+    d["flag_emblem_pos_x"] = c.flag_emblem_pos_x;
+    d["flag_emblem_pos_y"] = c.flag_emblem_pos_y;
+    d["map_flag_overlay"] = c.map_flag_overlay;
+    d["attack_mode"] = static_cast<int32_t>(c.attack_mode);
+    d["alliance_id"] = c.alliance_id;
+    if (c.alliance_id > 0 && alliances.count(c.alliance_id)) {
+        const AllianceData &al = alliances.at(c.alliance_id);
+        d["alliance_name"] = String::utf8(al.name.c_str());
+        d["alliance_tag"] = String::utf8(al.tag.c_str());
+        d["alliance_language"] = String::utf8(al.official_language.c_str());
+        d["alliance_currency_code"] = String::utf8(al.currency_code.c_str());
+        d["union_currency_active"] = al.has_shared_currency();
+    } else {
+        d["alliance_name"] = String("");
+        d["alliance_tag"] = String("");
+        d["alliance_language"] = String("");
+        d["alliance_currency_code"] = String("");
+        d["union_currency_active"] = false;
+    }
     d["has_custom_flag"] = c.has_custom_flag;
     d["cosmetic_tag"] = String::utf8(c.cosmetic_tag.c_str());
     d["flag_atlas_version"] = static_cast<int64_t>(flag_atlas_version);
@@ -701,6 +723,7 @@ Array PixelWarSim::get_player_lasso_orders(int32_t country_id) const {
         d[k_id] = o.id;
         d[k_cid] = o.country_id;
         d[k_arrow] = o.arrow_mode;
+        d["attack_mode"] = static_cast<int32_t>(o.attack_mode);
         d[k_ox] = o.origin_x;
         d[k_oy] = o.origin_y;
         d[k_tx] = o.target_cx;
@@ -948,6 +971,8 @@ void PixelWarSim::render_reset_visuals() {
     render_explosions.clear();
     render_wrecks.clear();
     render_nuke_clouds.clear();
+    render_ship_wakes.clear();
+    render_sea_creatures.clear();
     render_bases_hit.clear();
     render_airbases_hit.clear();
     render_stacks_hit.clear();
@@ -956,6 +981,17 @@ void PixelWarSim::render_reset_visuals() {
     render_last_drawn_tick = UINT64_MAX;
     render_last_kin_version = 0;
     render_kinematics_version++;
+    render_last_had_motion = true;
+}
+
+void PixelWarSim::render_set_sea_quality(int32_t q) {
+    render_sea_quality = std::clamp(q, 0, 2);
+    if (render_sea_quality == 0) {
+        render_ship_wakes.clear();
+        render_sea_creatures.clear();
+    } else if (render_sea_quality == 1) {
+        render_sea_creatures.clear();
+    }
     render_last_had_motion = true;
 }
 
@@ -1563,6 +1599,133 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
         any_visible_vfx = true;
     }
 
+    // 3b. Client-only Animated Sea Cosmetics: Ship Propeller Wakes + Rare Deep-Water Marine Wildlife
+    //     Strictly cosmetic: uses client-only render_cosmetic_rng, zero impact on sim/state_hash/ENet!
+    auto next_cos_f01 = [&]() -> float {
+        uint32_t x = render_cosmetic_rng;
+        if (x == 0u) x = 0x9E3779B9u;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        render_cosmetic_rng = x;
+        return static_cast<float>(x & 0x00FFFFFFu) / 16777216.0f;
+    };
+
+    if (render_sea_quality >= 1) {
+        // Emit V-wake foam samples behind moving naval vessels (domain == 2)
+        const float min_wake_step = std::max(0.72f * map_scale, 1.9f * inv_z);
+        const float min_wake_step2 = min_wake_step * min_wake_step;
+        for (const UnitData &u : uvec) {
+            if (u.domain != 2 || u.hp <= 0.0f || u.garrison_base_id > 0) continue;
+            UnitVisState *vs = render_unit_vis.find_ptr(u.id);
+            if (!vs) continue;
+            if (!cam_has_wrap(vs->x, vs->y, 36.0f * inv_z)) {
+                vs->wake_last_x = vs->x;
+                vs->wake_last_y = vs->y;
+                continue;
+            }
+            if (vs->wake_last_x < 0.0f) {
+                vs->wake_last_x = vs->x;
+                vs->wake_last_y = vs->y;
+                continue;
+            }
+            const float wdx = wrap_world_dx(vs->wake_last_x, vs->x);
+            const float wdy = vs->y - vs->wake_last_y;
+            const float wd2 = wdx * wdx + wdy * wdy;
+            if (wd2 >= min_wake_step2 && wd2 <= (90.0f * map_scale) * (90.0f * map_scale)) {
+                const float wlen = std::sqrt(wd2);
+                const float dir_x = wdx / wlen;
+                const float dir_y = wdy / wlen;
+                // Anchor slightly behind stern
+                const float stern_off = 5.2f * inv_z;
+                const float sx = wrap_x((vs->x - dir_x * stern_off) / map_scale) * map_scale;
+                const float sy = clamp_y((vs->y - dir_y * stern_off) / map_scale) * map_scale;
+                if (render_ship_wakes.size() >= 512) {
+                    render_ship_wakes.erase(render_ship_wakes.begin());
+                }
+                const float w_scale = (u.type_id == "carrier" || u.type_id == "battleship") ? 1.40f
+                                    : ((u.type_id == "submarine") ? 0.78f : 1.08f);
+                render_ship_wakes.push_back({sx, sy, dir_x, dir_y, 0.0f, 3.4f, w_scale});
+                vs->wake_last_x = vs->x;
+                vs->wake_last_y = vs->y;
+            } else if (wd2 > (90.0f * map_scale) * (90.0f * map_scale)) {
+                vs->wake_last_x = vs->x;
+                vs->wake_last_y = vs->y;
+            }
+        }
+        for (size_t i = 0; i < render_ship_wakes.size();) {
+            RenderShipWake &wk = render_ship_wakes[i];
+            wk.t += dt;
+            if (wk.t >= wk.dur) {
+                render_ship_wakes[i] = render_ship_wakes.back();
+                render_ship_wakes.pop_back();
+            } else {
+                if (cam_has_wrap(wk.x, wk.y, 24.0f * inv_z)) any_visible_vfx = true;
+                ++i;
+            }
+        }
+    } else if (!render_ship_wakes.empty()) {
+        render_ship_wakes.clear();
+    }
+
+    if (render_sea_quality >= 2 && z >= 1.15f && !cell_terrain.empty()) {
+        for (size_t i = 0; i < render_sea_creatures.size();) {
+            RenderSeaCreature &sc_ev = render_sea_creatures[i];
+            sc_ev.t += dt;
+            const float glide_spd = (sc_ev.kind == 1) ? (5.2f * inv_z) : ((sc_ev.kind == 0) ? (1.8f * inv_z) : (2.6f * inv_z));
+            sc_ev.x = wrap_x((sc_ev.x + sc_ev.dir_x * glide_spd * dt) / map_scale) * map_scale;
+            sc_ev.y = clamp_y((sc_ev.y + sc_ev.dir_y * glide_spd * dt) / map_scale) * map_scale;
+            if (sc_ev.t >= sc_ev.dur || !cam_has_wrap(sc_ev.x, sc_ev.y, 80.0f * inv_z)) {
+                render_sea_creatures[i] = render_sea_creatures.back();
+                render_sea_creatures.pop_back();
+            } else {
+                any_visible_vfx = true;
+                ++i;
+            }
+        }
+        render_creature_spawn_cd -= dt;
+        const size_t max_creatures = (z >= 2.2f) ? 8u : 5u;
+        if (render_creature_spawn_cd <= 0.0f && render_sea_creatures.size() < max_creatures) {
+            render_creature_spawn_cd = 1.1f + next_cos_f01() * 1.9f;
+            // Try up to 10 random samples inside visible screen to find deep open water (8-cell water margin)
+            for (int tries = 0; tries < 10; ++tries) {
+                const float rx_w = cam_rect.position.x + (0.08f + 0.84f * next_cos_f01()) * cam_rect.size.x;
+                const float ry_w = cam_rect.position.y + (0.08f + 0.84f * next_cos_f01()) * cam_rect.size.y;
+                const int32_t gx = wrap_ix(static_cast<int32_t>(std::floor(rx_w / map_scale)));
+                const int32_t gy = clamp_iy(static_cast<int32_t>(std::floor(ry_w / map_scale)));
+                if (gy < 24 || gy > grid_h - 24) continue;
+                bool deep_water = true;
+                static constexpr int32_t kChk[9][2] = {{0,0},{-8,0},{8,0},{0,-8},{0,8},{-6,-6},{6,-6},{-6,6},{6,6}};
+                for (int k = 0; k < 9; ++k) {
+                    const int32_t cx = wrap_ix(gx + kChk[k][0]);
+                    const int32_t cy = clamp_iy(gy + kChk[k][1]);
+                    if (cell_terrain[static_cast<size_t>(cy) * static_cast<size_t>(grid_w) + static_cast<size_t>(cx)] != 0u) {
+                        deep_water = false;
+                        break;
+                    }
+                }
+                if (!deep_water) continue;
+                const float ang = next_cos_f01() * kTau;
+                const float roll = next_cos_f01();
+                const uint8_t kind = (roll < 0.34f) ? 0u : ((roll < 0.68f) ? 1u : 2u);
+                RenderSeaCreature ev;
+                ev.x = wrap_x(rx_w / map_scale) * map_scale;
+                ev.y = static_cast<float>(gy) * map_scale;
+                ev.dir_x = std::cos(ang);
+                ev.dir_y = std::sin(ang);
+                ev.t = 0.0f;
+                ev.dur = (kind == 0u) ? 7.8f : ((kind == 1u) ? 5.6f : 6.4f);
+                ev.scale = 0.85f + next_cos_f01() * 0.35f;
+                ev.kind = kind;
+                render_sea_creatures.push_back(ev);
+                any_visible_vfx = true;
+                break;
+            }
+        }
+    } else if (!render_sea_creatures.empty()) {
+        render_sea_creatures.clear();
+    }
+
     // Selection hash for dirty check
     uint64_t sel_hash = static_cast<uint64_t>(selected_unit_ids.size()) * 1469598103934665603ULL;
     for (int64_t i = 0; i < selected_unit_ids.size(); ++i) {
@@ -1762,6 +1925,107 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
     }
 
     // 7. Fading Battlefield Wrecks / Craters (Layer 2 ground)
+    // 7a. Animated Sea Cosmetics: Ship Propeller V-Wakes & Deep-Ocean Marine Wildlife (Layer 2 ground, under sprites!)
+    if (!render_ship_wakes.empty()) {
+        for (const RenderShipWake &wk : render_ship_wakes) {
+            if (!cam_has_wrap(wk.x, wk.y, 24.0f * inv_z)) continue;
+            const float f = std::clamp(wk.t / std::max(0.1f, wk.dur), 0.0f, 1.0f);
+            const float fade = (1.0f - f) * (1.0f - f);
+            if (fade <= 0.02f) continue;
+            const float px = -wk.dy;
+            const float py = wk.dx;
+            const float spread = (1.6f + f * 9.5f) * wk.width * inv_z;
+            const float seg_len = (3.4f + f * 5.2f) * wk.width * inv_z;
+            const float w_arm = std::max(0.75f, (1.75f - f * 0.85f)) * wk.width * inv_z;
+            const Color foam_c(0.86f, 0.96f, 1.0f, fade * 0.76f);
+            const Color wash_c(0.68f, 0.88f, 0.96f, fade * 0.44f);
+            // Left & right diverging V-arms behind stern
+            const float bx = wk.x - wk.dx * seg_len;
+            const float by = wk.y - wk.dy * seg_len;
+            batch_line(rb_pts_ground, rb_col_ground, rb_idx_ground,
+                       wk.x + px * (spread * 0.48f), wk.y + py * (spread * 0.48f),
+                       bx + px * spread, by + py * spread, w_arm, foam_c);
+            batch_line(rb_pts_ground, rb_col_ground, rb_idx_ground,
+                       wk.x - px * (spread * 0.48f), wk.y - py * (spread * 0.48f),
+                       bx - px * spread, by - py * spread, w_arm, foam_c);
+            // Subtle aerated center propeller trail
+            batch_circle_filled(rb_pts_ground, rb_col_ground, rb_idx_ground,
+                                wk.x - wk.dx * (seg_len * 0.45f), wk.y - wk.dy * (seg_len * 0.45f),
+                                (1.2f + f * 2.2f) * wk.width * inv_z, 6, wash_c);
+        }
+    }
+    if (!render_sea_creatures.empty() && z >= 1.15f) {
+        const float zoom_vis = std::clamp((z - 1.15f) / 0.85f, 0.0f, 1.0f);
+        for (const RenderSeaCreature &ev : render_sea_creatures) {
+            if (!cam_has_wrap(ev.x, ev.y, 32.0f * inv_z)) continue;
+            const float f = std::clamp(ev.t / std::max(0.1f, ev.dur), 0.0f, 1.0f);
+            // Smooth dive-in / surface / dive-out envelope
+            const float env = std::sin(f * kPi) * zoom_vis;
+            if (env <= 0.03f) continue;
+            const float px = -ev.dir_y;
+            const float py = ev.dir_x;
+            const float s = ev.scale * inv_z;
+            if (ev.kind == 0u) {
+                // Breaching whale silhouette + concentric ripple ring + mist spout at apex
+                const Color body_c(0.24f, 0.44f, 0.58f, env * 0.72f);
+                const float hx = ev.x + ev.dir_x * 5.5f * s;
+                const float hy = ev.y + ev.dir_y * 5.5f * s;
+                const float tx = ev.x - ev.dir_x * 7.5f * s;
+                const float ty = ev.y - ev.dir_y * 7.5f * s;
+                batch_line(rb_pts_ground, rb_col_ground, rb_idx_ground, tx, ty, hx, hy, 4.2f * s, body_c);
+                batch_circle_filled(rb_pts_ground, rb_col_ground, rb_idx_ground, hx, hy, 2.6f * s, 8, body_c);
+                // Tail fluke
+                batch_line(rb_pts_ground, rb_col_ground, rb_idx_ground,
+                           tx - ev.dir_x * 2.4f * s + px * 3.4f * s, ty - ev.dir_y * 2.4f * s + py * 3.4f * s,
+                           tx - ev.dir_x * 2.4f * s - px * 3.4f * s, ty - ev.dir_y * 2.4f * s - py * 3.4f * s,
+                           1.6f * s, body_c);
+                // Expanding surface ripple ring
+                const float ring_f = std::fmod(f * 2.2f, 1.0f);
+                batch_ring(rb_pts_ground, rb_col_ground, rb_idx_ground,
+                           ev.x, ev.y, (3.8f + ring_f * 12.0f) * s, 16, 1.05f * inv_z,
+                           Color(0.76f, 0.92f, 0.98f, env * (1.0f - ring_f) * 0.58f));
+                // Brief spout mist puff near surface apex (f in 0.25..0.68)
+                if (f > 0.25f && f < 0.68f) {
+                    const float sp = std::sin(((f - 0.25f) / 0.43f) * kPi);
+                    batch_circle_filled(rb_pts_ground, rb_col_ground, rb_idx_ground,
+                                        hx + ev.dir_x * 1.4f * s, hy - (2.2f + sp * 4.0f) * s,
+                                        (1.4f + sp * 2.3f) * s, 8,
+                                        Color(0.90f, 0.97f, 1.0f, sp * zoom_vis * 0.78f));
+                }
+            } else if (ev.kind == 1u) {
+                // Dolphin pod (3 sleek silhouettes gliding in tight echelon)
+                const Color dol_c(0.30f, 0.54f, 0.68f, env * 0.74f);
+                const Color rip_c(0.78f, 0.93f, 0.99f, env * 0.54f);
+                static constexpr float kOffF[3] = {3.4f, -2.8f, -3.8f};
+                static constexpr float kOffS[3] = {0.0f, 4.4f, -3.8f};
+                for (int d = 0; d < 3; ++d) {
+                    const float phase = std::sin(ev.t * 4.5f + static_cast<float>(d) * 1.7f);
+                    const float bx = ev.x + (ev.dir_x * kOffF[d] + px * kOffS[d]) * s;
+                    const float by = ev.y + (ev.dir_y * kOffF[d] + py * kOffS[d]) * s;
+                    const float len = (3.2f + 0.7f * phase) * s;
+                    batch_line(rb_pts_ground, rb_col_ground, rb_idx_ground,
+                               bx - ev.dir_x * len, by - ev.dir_y * len,
+                               bx + ev.dir_x * len, by + ev.dir_y * len, 1.65f * s, dol_c);
+                    batch_ring(rb_pts_ground, rb_col_ground, rb_idx_ground,
+                               bx - ev.dir_x * len, by - ev.dir_y * len,
+                               (1.9f + 1.0f * std::abs(phase)) * s, 10, 0.80f * inv_z, rip_c);
+                }
+            } else {
+                // Subtle shimmering school of fish beneath the surface
+                const Color fish_c(0.46f, 0.76f, 0.86f, env * 0.54f);
+                for (int k = 0; k < 6; ++k) {
+                    const float ka = static_cast<float>(k) * 1.0472f + ev.t * 0.9f;
+                    const float r_off = (2.4f + static_cast<float>(k % 3) * 2.2f) * s;
+                    const float fx_p = ev.x + std::cos(ka) * r_off;
+                    const float fy_p = ev.y + std::sin(ka) * r_off * 0.75f;
+                    batch_line(rb_pts_ground, rb_col_ground, rb_idx_ground,
+                               fx_p - ev.dir_x * 1.9f * s, fy_p - ev.dir_y * 1.9f * s,
+                               fx_p + ev.dir_x * 1.9f * s, fy_p + ev.dir_y * 1.9f * s,
+                               1.15f * s, fish_c);
+                }
+            }
+        }
+    }
     for (const RenderWreck &wr : render_wrecks) {
         if (!cam_has_wrap(wr.x, wr.y)) continue;
         const float frac = std::clamp(wr.t / std::max(0.1f, wr.dur), 0.0f, 1.0f);

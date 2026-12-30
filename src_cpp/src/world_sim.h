@@ -19,10 +19,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <mutex>
 #include <queue>
 #include <random>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -37,6 +42,151 @@ inline String to_gd_utf8(const char *s) {
 }
 inline String to_gd_utf8(const std::string &s) {
     return s.empty() ? String("") : String::utf8(s.c_str());
+}
+
+inline std::string sanitize_utf8_text(const std::string &raw, size_t max_chars, bool allow_empty = true) {
+    std::string clean;
+    clean.reserve(std::min(raw.size(), max_chars * 4));
+    size_t chars = 0;
+    size_t i = 0;
+    const size_t n = raw.size();
+    while (i < n && chars < max_chars) {
+        uint8_t b = static_cast<uint8_t>(raw[i]);
+        if (b < 0x20u || b == 0x7Fu) {
+            ++i;
+            continue;
+        }
+        if ((b & 0x80u) == 0u) {
+            clean.push_back(static_cast<char>(b));
+            ++i;
+            ++chars;
+        } else if ((b & 0xE0u) == 0xC0u && i + 1 < n) {
+            uint8_t b1 = static_cast<uint8_t>(raw[i + 1]);
+            if ((b1 & 0xC0u) == 0x80u && b >= 0xC2u) {
+                clean.push_back(static_cast<char>(b));
+                clean.push_back(static_cast<char>(b1));
+                i += 2;
+                ++chars;
+            } else {
+                ++i;
+            }
+        } else if ((b & 0xF0u) == 0xE0u && i + 2 < n) {
+            uint8_t b1 = static_cast<uint8_t>(raw[i + 1]);
+            uint8_t b2 = static_cast<uint8_t>(raw[i + 2]);
+            bool ok = ((b1 & 0xC0u) == 0x80u) && ((b2 & 0xC0u) == 0x80u);
+            if (b == 0xE0u && b1 < 0xA0u) ok = false;
+            if (b == 0xEDu && b1 >= 0xA0u) ok = false;
+            if (ok) {
+                clean.push_back(static_cast<char>(b));
+                clean.push_back(static_cast<char>(b1));
+                clean.push_back(static_cast<char>(b2));
+                i += 3;
+                ++chars;
+            } else {
+                ++i;
+            }
+        } else if ((b & 0xF8u) == 0xF0u && i + 3 < n) {
+            uint8_t b1 = static_cast<uint8_t>(raw[i + 1]);
+            uint8_t b2 = static_cast<uint8_t>(raw[i + 2]);
+            uint8_t b3 = static_cast<uint8_t>(raw[i + 3]);
+            bool ok = ((b1 & 0xC0u) == 0x80u) && ((b2 & 0xC0u) == 0x80u) && ((b3 & 0xC0u) == 0x80u) && (b <= 0xF4u);
+            if (b == 0xF0u && b1 < 0x90u) ok = false;
+            if (b == 0xF4u && b1 >= 0x90u) ok = false;
+            if (ok) {
+                clean.push_back(static_cast<char>(b));
+                clean.push_back(static_cast<char>(b1));
+                clean.push_back(static_cast<char>(b2));
+                clean.push_back(static_cast<char>(b3));
+                i += 4;
+                ++chars;
+            } else {
+                ++i;
+            }
+        } else {
+            ++i;
+        }
+    }
+    size_t s0 = 0;
+    while (s0 < clean.size() && clean[s0] == ' ') ++s0;
+    size_t s1 = clean.size();
+    while (s1 > s0 && clean[s1 - 1] == ' ') --s1;
+    clean = clean.substr(s0, s1 - s0);
+    if (clean.empty() && !allow_empty) return std::string();
+    return clean;
+}
+
+inline std::string sanitize_ascii_id(const std::string &raw, size_t max_len) {
+    std::string out;
+    out.reserve(std::min(raw.size(), max_len));
+    for (char ch : raw) {
+        if (out.size() >= max_len) break;
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+            out.push_back(ch);
+        }
+    }
+    return out;
+}
+
+enum class AttackMode : uint8_t {
+    CAUTIOUS = 0,
+    STANDARD = 1,
+    ASSAULT = 2,
+    BREAKTHROUGH = 3
+};
+
+struct AttackModeMods {
+    float atk_dmg = 1.0f;
+    float armor_atk_bonus = 1.0f;
+    float taken_dmg = 1.0f;
+    float flank_vul_extra = 1.0f;
+    float taken_org = 1.0f;
+    float move_spd = 1.0f;
+    float armor_spd_bonus = 1.0f;
+    float capture_pace = 1.0f;
+    float weak_sector_cap_bonus = 1.0f;
+    double upkeep_oil = 1.0;
+    float combat_supply_drain = 0.0f;
+};
+
+inline AttackModeMods get_attack_mode_mods(uint8_t mode) {
+    AttackModeMods m;
+    switch (mode) {
+        case 0: // CAUTIOUS (positional)
+            m.atk_dmg = 0.80f;
+            m.taken_dmg = 0.70f;
+            m.taken_org = 0.75f;
+            m.move_spd = 0.80f;
+            m.capture_pace = 0.65f;
+            m.upkeep_oil = 0.72;
+            m.combat_supply_drain = 0.08f;
+            break;
+        case 2: // ASSAULT (aggressive storm)
+            m.atk_dmg = 1.24f;
+            m.taken_dmg = 1.32f;
+            m.taken_org = 1.22f;
+            m.move_spd = 1.14f;
+            m.capture_pace = 1.38f;
+            m.upkeep_oil = 1.35;
+            m.combat_supply_drain = 0.45f;
+            break;
+        case 3: // BREAKTHROUGH (blitzkrieg)
+            m.atk_dmg = 1.06f;
+            m.armor_atk_bonus = 1.38f;
+            m.taken_dmg = 1.26f;
+            m.flank_vul_extra = 1.26f;
+            m.taken_org = 1.24f;
+            m.move_spd = 1.28f;
+            m.armor_spd_bonus = 1.12f;
+            m.capture_pace = 1.52f;
+            m.weak_sector_cap_bonus = 1.25f;
+            m.upkeep_oil = 1.62;
+            m.combat_supply_drain = 0.82f;
+            break;
+        default: // STANDARD (1) - exact baseline
+            break;
+    }
+    return m;
 }
 
 struct PendingDiploProposal {
@@ -416,6 +566,13 @@ struct CountryData {
     uint32_t flag_c2 = 0x0039A6;
     uint32_t flag_c3 = 0xD52B1E;
     std::string flag_emblem = "none";
+    uint32_t flag_emblem_color = 0xFACC15u;
+    bool flag_emblem_outline = true;
+    float flag_emblem_scale = 1.0f;
+    float flag_emblem_pos_x = 0.5f;
+    float flag_emblem_pos_y = 0.5f;
+    bool map_flag_overlay = false;
+    uint8_t attack_mode = 1u; // AttackMode: 0=Cautious, 1=Standard, 2=Assault, 3=Breakthrough
     bool has_custom_flag = false;
     std::string cosmetic_tag;
     std::string base_name;
@@ -523,6 +680,11 @@ struct CountryData {
     float label_y = 0.0f;
     float label_span = 80.0f;
     uint32_t area_px = 100;
+    // Runtime-only largest-landmass UV bbox for GPU map flag fill (normalized [0..1], wrap-safe X)
+    float flag_bbox_x0 = 0.0f;
+    float flag_bbox_y0 = 0.0f;
+    float flag_bbox_w = 0.0f;
+    float flag_bbox_h = 0.0f;
     std::vector<UnitVariant> custom_variants;
 };
 
@@ -769,6 +931,7 @@ struct LassoOrder {
     int32_t country_id = 0;
     bool arrow_mode = false;
     bool active = true;
+    uint8_t attack_mode = 1u; // AttackMode: 0=Cautious, 1=Standard, 2=Assault, 3=Breakthrough
     int32_t active_ticks = 0;
     std::vector<float> poly_x;
     std::vector<float> poly_y;
@@ -784,13 +947,28 @@ struct LassoOrder {
 struct AllianceData {
     int32_t id = 0;
     std::string name;
+    std::string tag;
     std::string emblem = "shield";
     std::string color_hex = "#3B82F6";
     std::string charter_type = "custom"; // "nato", "csto", "custom"
+    std::string flag_layout = "h_tri";
+    uint32_t flag_c1 = 0x1D4ED8u;
+    uint32_t flag_c2 = 0xF59E0Bu;
+    uint32_t flag_c3 = 0x1E293Bu;
+    uint32_t flag_emblem_color = 0xFACC15u;
+    bool flag_emblem_outline = true;
+    float flag_emblem_scale = 1.0f;
+    float flag_emblem_pos_x = 0.5f;
+    float flag_emblem_pos_y = 0.5f;
+    std::string official_language = "Русский";
+    std::string currency_name;
+    std::string currency_code;
     int32_t leader_id = 0;
     int32_t council_cooldown_days = 0;
     int32_t exercises_cooldown_days = 0;
     std::vector<int32_t> members;
+
+    inline bool has_shared_currency() const { return !currency_code.empty(); }
 };
 
 struct SimEvent {
@@ -1159,6 +1337,11 @@ private:
     std::vector<uint8_t> scratch_sup_lo;
     std::vector<uint16_t> scratch_own_lo;
     std::vector<uint32_t> scratch_sup_q;
+    std::vector<uint32_t> scratch_sup_applied_lo;
+    std::vector<uint8_t> scratch_sup_block_dirty;
+    int32_t scratch_sup_step = 4;
+    int32_t scratch_sup_sw = 0;
+    int32_t scratch_sup_sh = 0;
     std::vector<uint32_t> scratch_front_cands;
     uint32_t repath_rr_cursor = 0;
     uint32_t human_repath_rr_cursor = 0;
@@ -1193,7 +1376,22 @@ private:
         float recoil = 0.0f;
         float hit_flash = 0.0f;
         float last_hp = 100.0f;
+        float wake_last_x = -1.0f;
+        float wake_last_y = -1.0f;
         uint32_t seen_gen = 0;
+    };
+    struct RenderShipWake {
+        float x = 0.0f, y = 0.0f;
+        float dx = 1.0f, dy = 0.0f;
+        float t = 0.0f, dur = 2.4f;
+        float width = 1.0f;
+    };
+    struct RenderSeaCreature {
+        float x = 0.0f, y = 0.0f;
+        float dir_x = 1.0f, dir_y = 0.0f;
+        float t = 0.0f, dur = 7.5f;
+        float scale = 1.0f;
+        uint8_t kind = 0; // 0=whale, 1=dolphins, 2=fish_school
     };
     struct RenderTracer {
         float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
@@ -1253,6 +1451,11 @@ private:
     std::vector<RenderExplosion> render_explosions;
     std::vector<RenderWreck> render_wrecks;
     std::vector<RenderNukeCloud> render_nuke_clouds;
+    std::vector<RenderShipWake> render_ship_wakes;
+    std::vector<RenderSeaCreature> render_sea_creatures;
+    int32_t render_sea_quality = 2; // 0=Off, 1=Normal, 2=High
+    float render_creature_spawn_cd = 1.2f;
+    uint32_t render_cosmetic_rng = 0x9E3779B9u;
     RID render_sprite_atlas_rid;
     RenderAtlasRect render_sprite_uvs[24];
     RID render_flag_atlas_rid;
@@ -1424,7 +1627,46 @@ private:
     std::unordered_map<std::string, std::string> union_pair_names_ru;
     std::vector<FormableNationDef> formable_nations;
     uint64_t flag_atlas_version = 1;
+    uint64_t label_layout_version = 1;
+    std::vector<uint8_t> dirty_label_cids;
+    bool labels_dirty_any = false;
+    bool labels_dirty_all = false;
+    uint64_t last_label_recompute_tick = 0;
+    uint64_t client_last_supply_recompute_ms = 0;
+    uint64_t client_last_label_recompute_ms = 0;
     std::unordered_map<int32_t, uint64_t> net_last_passport_hash;
+
+    struct AsyncSaveJob {
+        std::vector<uint8_t> raw_bytes;
+        std::filesystem::path dst_path;
+        std::filesystem::path tmp_path;
+        std::filesystem::path bak_path;
+        std::filesystem::path meta_path;
+        std::filesystem::path meta_tmp_path;
+        std::string meta_json_template;
+        std::string path_str;
+        std::string slot_name;
+        std::string game_date;
+    };
+    struct AsyncSaveResult {
+        bool ok = false;
+        std::string path;
+        std::string slot_name;
+        std::string game_date;
+        std::string error_msg;
+    };
+    mutable std::mutex async_save_mtx;
+    mutable std::condition_variable async_save_cv;
+    mutable std::deque<AsyncSaveJob> async_save_queue;
+    mutable std::deque<AsyncSaveResult> async_save_results;
+    mutable std::vector<uint8_t> async_save_reusable_buf;
+    mutable size_t async_save_prewarm_bytes = 0;
+    mutable std::thread async_save_thread;
+    mutable bool async_save_stop = false;
+    mutable bool async_save_in_flight = false;
+    void start_async_save_worker_locked() const;
+    void async_save_worker_loop() const;
+    void stop_async_save_worker();
 
     std::vector<SimEvent> recent_events;
     std::mt19937 rng{20260401};
@@ -1488,6 +1730,7 @@ private:
     String last_train_error_msg;
     String last_diplo_error_msg;
     uint64_t net_last_geo_version = UINT64_MAX;
+    uint64_t net_last_scanned_regions_ver = UINT64_MAX;
     int32_t net_last_geo_day = -1;
     uint32_t net_unit_rr_cursor = 0;
     uint64_t net_last_applied_unreliable_tick = 0;
@@ -1684,9 +1927,14 @@ private:
     void recompute_supply_encirclements();
     void rebuild_country_neighbors();
     void init_country_cell_counts();
+    void mark_cell_visual_dirty_only(int32_t x, int32_t y);
     void mark_cell_dirty_local_only(uint32_t idx, bool region_changed = false);
     void mark_cell_dirty(uint32_t idx, bool region_changed = false);
     void mark_all_chunks_dirty(bool include_regions = false);
+    void mark_country_label_dirty(int32_t cid);
+    void mark_all_country_labels_dirty();
+    void recompute_dirty_country_labels(bool force_now = true);
+    void verify_country_labels_after_load();
     void enqueue_net_territory_op(NetTerritoryOp op);
     void apply_net_territory_op_local(const NetTerritoryOp &op);
     uint64_t compute_wars_alliances_sync_hash() const;
@@ -1695,6 +1943,8 @@ private:
 
     bool are_at_war(int32_t a, int32_t b) const;
     bool are_allies(int32_t a, int32_t b) const;
+    bool share_union_currency(int32_t a, int32_t b, std::string *out_code = nullptr) const;
+    uint8_t get_unit_attack_mode(const UnitData &u) const;
     bool has_military_access(int32_t a, int32_t b) const;
     bool are_neighbors(int32_t a, int32_t b) const;
     static NavClass get_unit_nav_class(const std::string &type_id);
@@ -1759,6 +2009,11 @@ private:
     bool compute_war_theater_reachability(int32_t country_id, const std::vector<Vector2> &seed_pts,
                                           int32_t min_gx, int32_t max_gx, int32_t min_gy, int32_t max_gy,
                                           uint32_t &out_stamp, int32_t max_wave = 24000) const;
+    bool compute_war_theater_reachability_for_targets(int32_t country_id, const std::vector<Vector2> &seed_pts,
+                                                      const std::vector<uint32_t> &target_cells,
+                                                      uint32_t &out_reach_stamp,
+                                                      std::vector<uint8_t> *out_seed_reachable = nullptr,
+                                                      bool compute_depth = true) const;
     bool find_tactical_engage_spot(const UnitData &u, float ex, float ey, float ideal_dist,
                                    int8_t flank_bias, Vector2 &out_spot) const;
     bool find_artillery_retreat_spot(const UnitData &u, float tx, float ty, Vector2 &out_spot) const;
@@ -1869,7 +2124,8 @@ private:
 
     void paint_bunker_or_aa_in_region(int32_t region_id, bool is_aa, uint8_t new_level);
     int32_t submit_lasso_internal(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode,
-                                  bool allow_auto_war, const PackedInt64Array &preferred_units = PackedInt64Array());
+                                  bool allow_auto_war, const PackedInt64Array &preferred_units = PackedInt64Array(),
+                                  int32_t attack_mode_override = -1);
     void rebuild_region_cell_counts();
 
 protected:
@@ -1877,7 +2133,7 @@ protected:
 
 public:
     PixelWarSim();
-    ~PixelWarSim() override = default;
+    ~PixelWarSim() override;
 
     bool is_initialized() const { return initialized; }
     void set_human_country(int32_t cid);
@@ -1915,6 +2171,8 @@ public:
     Array get_available_formables(int32_t country_id) const;
     Dictionary cmd_proclaim_formable(int32_t country_id, const String &formable_id);
     int64_t get_flag_atlas_version() const { return static_cast<int64_t>(flag_atlas_version); }
+    int64_t get_label_layout_version() const { return static_cast<int64_t>(label_layout_version); }
+    Array get_country_labels_compact() const;
     Dictionary get_building_preview_info(int32_t country_id, int32_t region_id) const;
     Dictionary get_country_oob_stats(int32_t country_id) const;
 
@@ -1941,7 +2199,11 @@ public:
     int32_t cmd_submit_lasso_order(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode);
     int32_t cmd_submit_lasso_for_units(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode,
                                        const PackedInt64Array &unit_ids);
-    Dictionary get_lasso_preview_info(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode) const;
+    int32_t cmd_submit_lasso_for_units_ex(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode,
+                                          const PackedInt64Array &unit_ids, int32_t attack_mode);
+    bool cmd_set_attack_mode(int32_t country_id, int32_t mode);
+    int32_t get_country_attack_mode(int32_t country_id) const;
+    Dictionary get_lasso_preview_info(int32_t country_id, const PackedVector2Array &polygon, bool arrow_mode);
     void cmd_clear_lasso_orders(int32_t country_id);
     bool can_land_unit_enter_country(int32_t unit_cid, int32_t territory_cid) const;
     bool cmd_move_unit(int32_t country_id, int64_t unit_id, float tx, float ty);
@@ -1977,6 +2239,10 @@ public:
     int32_t count_expeditionary_units(int32_t owner_id, int32_t host_id) const;
     bool is_country_human_controlled(int32_t cid) const { return is_human_controlled(cid); }
     int32_t cmd_create_alliance(int32_t leader_id, const String &name, const String &emblem, const String &color_hex);
+    Dictionary cmd_create_union(int32_t leader_id, const Dictionary &cfg);
+    Dictionary cmd_update_union(int32_t actor_id, int32_t alliance_id, const Dictionary &cfg);
+    Dictionary cmd_transfer_union_leadership(int32_t actor_id, int32_t alliance_id, int32_t new_leader_id);
+    Dictionary cmd_dissolve_union(int32_t actor_id, int32_t alliance_id);
     bool cmd_set_government_and_laws(int32_t country_id, const String &gov, int32_t conscription_law, int32_t tax_law);
     bool cmd_create_unit_variant(int32_t country_id, const String &base_type, const String &name,
                                  float atk_mult, float def_mult, float spd_mult);
@@ -2000,6 +2266,7 @@ public:
     PackedByteArray get_regions_rgba8() const;
     PackedByteArray get_regions_rg8() const;
     PackedByteArray get_country_palette_rgba8() const;
+    PackedFloat32Array get_country_flag_bounds_rgba32f() const;
     bool consume_map_dirty();
     bool consume_regions_dirty();
     bool consume_palette_dirty();
@@ -2040,6 +2307,8 @@ public:
                              const PackedInt32Array &flag_cids, const PackedVector2Array &flag_uv_min,
                              const PackedVector2Array &flag_uv_max, const Ref<Font> &font);
     void render_reset_visuals();
+    void render_set_sea_quality(int32_t q);
+    int32_t render_get_sea_quality() const { return render_sea_quality; }
     PackedFloat32Array render_step_and_draw_tactical(const RID &canvas_item, float delta, float time_sec,
                                                      const Rect2 &cam_rect, float zoom, float map_scale,
                                                      int32_t player_cid, const Vector2 &mouse_world,
@@ -2072,6 +2341,7 @@ public:
     void apply_network_delta(const PackedByteArray &bytes);
     PackedByteArray serialize_world_bytes() const;
     PackedByteArray serialize_world_bytes_with_players(const std::string *players_json_override) const;
+    bool serialize_world_raw_bytes_with_players(const std::string *players_json_override, std::vector<uint8_t> &out_raw) const;
     bool deserialize_world_bytes(const PackedByteArray &compressed);
     bool deserialize_world_bytes_internal(const PackedByteArray &compressed, bool allow_rollback);
     PackedByteArray serialize_net_snapshot_bytes(bool allow_omit_static_geo = true) const;
@@ -2081,6 +2351,11 @@ public:
     Dictionary get_last_snapshot_metrics() const;
     bool save_world_to_file(const String &path) const;
     bool save_world_to_file_ex(const String &path, const Dictionary &meta_dict) const;
+    bool save_world_to_file_async(const String &path, const Dictionary &meta_dict) const;
+    void prewarm_async_save_buffer() const;
+    Dictionary poll_async_save_result() const;
+    bool is_async_save_busy() const;
+    void wait_for_async_saves() const;
     bool load_world_from_file(const String &path);
     Dictionary inspect_save_file(const String &path, bool verify_crc = true) const;
     String get_last_save_error() const { return String::utf8(last_save_io_error.c_str()); }
