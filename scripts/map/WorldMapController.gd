@@ -53,11 +53,18 @@ var _chunk_rects: Array[Rect2i] = []
 
 var terrain_tex: Texture2D
 var relief_tex: Texture2D
+var relief_extra_tex: Texture2D
+var sea_noise_tex: Texture2D
 var palette_img: Image
 var palette_tex: ImageTexture
 var _map_shader: Shader
 var _is_standard_world_relief: bool = true
 var _last_u_zoom: float = -1.0
+var _last_copy_range: Vector2i = Vector2i(-99, -99)
+var _hover_dirty: bool = false
+var _pending_hover_vp_pos: Vector2 = Vector2.ZERO
+var _last_emit_hov_cid: int = -1
+var _last_emit_hov_rid: int = -1
 
 var tool_mode: String = "select"
 var map_view_mode: int = 0
@@ -194,8 +201,9 @@ func _ready() -> void:
 	add_child(tactical_overlay)
 
 	_map_shader = load("res://shaders/world_map.gdshader") as Shader
-	if ResourceLoader.exists("res://data/world_map/relief_baked.png"):
-		relief_tex = load("res://data/world_map/relief_baked.png") as Texture2D
+	relief_tex = _load_png_texture_safe("res://data/world_map/relief_baked.png", true)
+	relief_extra_tex = _load_png_texture_safe("res://data/world_map/relief_extra_baked.png", true)
+	sea_noise_tex = _load_png_texture_safe("res://data/world_map/sea_noise_tile.png", false)
 	_battle_font = IconLibrary.get_mono_font(true)
 	_load_sprites()
 	AudioSynth.bind_camera(camera, map_scale, float(grid_size.x) * map_scale)
@@ -209,6 +217,36 @@ func set_city_overlay(overlay: CityOverlay) -> void:
 	city_overlay = overlay
 	if city_overlay != null:
 		city_overlay.camera_ref = camera
+
+
+static func _load_png_texture_safe(res_path: String, gen_mipmaps: bool) -> Texture2D:
+	if ResourceLoader.exists(res_path):
+		var loaded := load(res_path) as Texture2D
+		if loaded != null:
+			return loaded
+	if FileAccess.file_exists(res_path):
+		var f := FileAccess.open(res_path, FileAccess.READ)
+		if f != null:
+			var img := Image.new()
+			var err := img.load_png_from_buffer(f.get_buffer(f.get_length()))
+			f.close()
+			if err == OK:
+				if gen_mipmaps:
+					img.generate_mipmaps()
+				return ImageTexture.create_from_image(img)
+	return null
+
+
+func _update_visible_world_copies(cam_rect: Rect2) -> void:
+	if _chunk_copy_roots.size() < 5:
+		return
+	var kr := _visible_world_copy_range(cam_rect)
+	if kr == _last_copy_range:
+		return
+	_last_copy_range = kr
+	for idx in range(5):
+		var k_val := idx - 2
+		_chunk_copy_roots[idx].visible = (k_val >= kr.x and k_val <= kr.y)
 
 
 func _load_sprites() -> void:
@@ -429,14 +467,14 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 			mat.set_shader_parameter("palette_tex", palette_tex)
 			if relief_tex != null:
 				mat.set_shader_parameter("relief_tex", relief_tex)
-			mat.set_shader_parameter("relief_quality", GameBridge.map_relief_quality if _is_standard_world_relief else 0)
-			mat.set_shader_parameter("sea_quality", GameBridge.sea_animation_quality)
-			mat.set_shader_parameter("global_flag_fill", 1 if GameBridge.map_flag_fill_global else 0)
-			mat.set_shader_parameter("camera_zoom", camera.zoom.x)
+			if relief_extra_tex != null:
+				mat.set_shader_parameter("relief_extra_tex", relief_extra_tex)
+			if sea_noise_tex != null:
+				mat.set_shader_parameter("sea_noise_tex", sea_noise_tex)
+			mat.set_shader_parameter("use_baked_luts", 1 if (_is_standard_world_relief and relief_extra_tex != null) else 0)
 			mat.set_shader_parameter("chunk_size_px", Vector2(float(rect.size.x), float(rect.size.y)))
 			mat.set_shader_parameter("chunk_origin_px", Vector2(float(rect.position.x), float(rect.position.y)))
 			mat.set_shader_parameter("full_map_size", Vector2(float(w), float(h)))
-			mat.set_shader_parameter("map_mode", map_view_mode)
 
 			for copy_root: Node2D in _chunk_copy_roots:
 				var sp := Sprite2D.new()
@@ -458,15 +496,27 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 			_chunk_reg_texs.append(rtex)
 			_chunk_mats.append(mat)
 
-	# Clear initial dirty masks & reset shader uniform cache
+	# Clear initial dirty masks & push O(1) global shader parameters
 	var s := GameBridge.sim
 	s.pop_dirty_chunks()
 	s.pop_dirty_region_chunks()
 	s.consume_palette_dirty()
-	_last_u_hov = -1
-	_last_u_sel_c = -1
-	_last_u_sel_r = -1
+	_last_u_hov = hovered_country
+	_last_u_sel_c = selected_country
+	_last_u_sel_r = selected_region
 	_last_u_zoom = camera.zoom.x
+	_last_copy_range = Vector2i(-99, -99)
+	_last_emit_hov_cid = -1
+	_last_emit_hov_rid = -1
+	_hover_dirty = false
+	RenderingServer.global_shader_parameter_set(&"pw_hovered_country", hovered_country)
+	RenderingServer.global_shader_parameter_set(&"pw_selected_country", selected_country)
+	RenderingServer.global_shader_parameter_set(&"pw_selected_region", selected_region)
+	RenderingServer.global_shader_parameter_set(&"pw_map_mode", map_view_mode)
+	RenderingServer.global_shader_parameter_set(&"pw_relief_quality", GameBridge.map_relief_quality if _is_standard_world_relief else 0)
+	RenderingServer.global_shader_parameter_set(&"pw_sea_quality", GameBridge.sea_animation_quality)
+	RenderingServer.global_shader_parameter_set(&"pw_global_flag_fill", 1 if GameBridge.map_flag_fill_global else 0)
+	RenderingServer.global_shader_parameter_set(&"pw_camera_zoom", camera.zoom.x)
 
 	if s.has_method("render_set_sea_quality"):
 		s.call("render_set_sea_quality", GameBridge.sea_animation_quality)
@@ -632,11 +682,11 @@ func _rebuild_flag_atlas_and_colors(countries_list: Array) -> void:
 		flag_uv_max[fi] = Vector2(float(fpx + fw_i) * inv_fw, float(fpy + fh_i) * inv_fh)
 	_flag_atlas_tex = ImageTexture.create_from_image(fatlas_img)
 
-	# High-resolution GPU map-background flag atlas (64x42 tiles + 2px edge-clamped gutter -> zero linear bleed!)
+	# High-resolution mipmapped GPU map-background flag atlas (64x42 tiles + 4px edge-clamped gutter -> ZERO bleed up to mip 2!)
 	var mcols: int = 16
 	var mrows: int = maxi(1, int(ceil(float(maxi(1, map_flag_entries.size())) / float(mcols))))
-	var mcell_w: int = 68
-	var mcell_h: int = 46
+	var mcell_w: int = 72
+	var mcell_h: int = 50
 	var matlas_w: int = mcols * mcell_w
 	var matlas_h: int = mrows * mcell_h
 	var matlas_img := Image.create(matlas_w, matlas_h, false, Image.FORMAT_RGBA8)
@@ -655,26 +705,25 @@ func _rebuild_flag_atlas_and_colors(countries_list: Array) -> void:
 			mfim.convert(Image.FORMAT_RGBA8)
 		var mcx: int = mi % mcols
 		var mcy: int = mi / mcols
-		var mpx: int = mcx * mcell_w + 2
-		var mpy: int = mcy * mcell_h + 2
+		var mpx: int = mcx * mcell_w + 4
+		var mpy: int = mcy * mcell_h + 4
 		var mw_i: int = mini(64, mfim.get_width())
 		var mh_i: int = mini(42, mfim.get_height())
 		matlas_img.blit_rect(mfim, Rect2i(0, 0, mw_i, mh_i), Vector2i(mpx, mpy))
-		# 2px edge-clamp border for crisp filter_linear sampling
-		matlas_img.blit_rect(mfim, Rect2i(0, 0, mw_i, 1), Vector2i(mpx, mpy - 1))
-		matlas_img.blit_rect(mfim, Rect2i(0, 0, mw_i, 1), Vector2i(mpx, mpy - 2))
-		matlas_img.blit_rect(mfim, Rect2i(0, mh_i - 1, mw_i, 1), Vector2i(mpx, mpy + mh_i))
-		matlas_img.blit_rect(mfim, Rect2i(0, mh_i - 1, mw_i, 1), Vector2i(mpx, mpy + mh_i + 1))
-		matlas_img.blit_rect(matlas_img, Rect2i(mpx, mpy - 2, 1, mh_i + 4), Vector2i(mpx - 1, mpy - 2))
-		matlas_img.blit_rect(matlas_img, Rect2i(mpx, mpy - 2, 1, mh_i + 4), Vector2i(mpx - 2, mpy - 2))
-		matlas_img.blit_rect(matlas_img, Rect2i(mpx + mw_i - 1, mpy - 2, 1, mh_i + 4), Vector2i(mpx + mw_i, mpy - 2))
-		matlas_img.blit_rect(matlas_img, Rect2i(mpx + mw_i - 1, mpy - 2, 1, mh_i + 4), Vector2i(mpx + mw_i + 1, mpy - 2))
+		# 4px edge-clamp border for crisp filter_linear_mipmap sampling (zero cross-tile bleed up to mip 2)
+		for gp in range(1, 5):
+			matlas_img.blit_rect(mfim, Rect2i(0, 0, mw_i, 1), Vector2i(mpx, mpy - gp))
+			matlas_img.blit_rect(mfim, Rect2i(0, mh_i - 1, mw_i, 1), Vector2i(mpx, mpy + mh_i - 1 + gp))
+		for gp in range(1, 5):
+			matlas_img.blit_rect(matlas_img, Rect2i(mpx, mpy - 4, 1, mh_i + 8), Vector2i(mpx - gp, mpy - 4))
+			matlas_img.blit_rect(matlas_img, Rect2i(mpx + mw_i - 1, mpy - 4, 1, mh_i + 8), Vector2i(mpx + mw_i - 1 + gp, mpy - 4))
 		if cid_m > 0 and cid_m < 512:
 			var b_idx := cid_m * 4
 			uv_floats[b_idx + 0] = float(mpx) * inv_mw
 			uv_floats[b_idx + 1] = float(mpy) * inv_mh
 			uv_floats[b_idx + 2] = float(mw_i) * inv_mw
 			uv_floats[b_idx + 3] = (float(mh_i) * inv_mh) * (1.0 if overlay_on else -1.0)
+	matlas_img.generate_mipmaps()
 	_map_flag_atlas_tex = ImageTexture.create_from_image(matlas_img)
 	var uv_bytes := uv_floats.to_byte_array()
 	if _flag_uv_img == null:
@@ -949,28 +998,24 @@ func clear_selection() -> void:
 
 func set_map_view_mode(m: int) -> void:
 	map_view_mode = m
-	for mat: ShaderMaterial in _chunk_mats:
-		mat.set_shader_parameter("map_mode", m)
+	RenderingServer.global_shader_parameter_set(&"pw_map_mode", m)
 
 
 func set_relief_quality(q: int) -> void:
 	var eff := clampi(q, 0, 2) if _is_standard_world_relief else 0
-	for mat: ShaderMaterial in _chunk_mats:
-		mat.set_shader_parameter("relief_quality", eff)
+	RenderingServer.global_shader_parameter_set(&"pw_relief_quality", eff)
 
 
 func set_sea_quality(q: int) -> void:
 	var eff := clampi(q, 0, 2)
-	for mat: ShaderMaterial in _chunk_mats:
-		mat.set_shader_parameter("sea_quality", eff)
+	RenderingServer.global_shader_parameter_set(&"pw_sea_quality", eff)
 	if GameBridge.sim != null and GameBridge.sim.has_method("render_set_sea_quality"):
 		GameBridge.sim.call("render_set_sea_quality", eff)
 
 
 func set_global_flag_fill(enabled: bool) -> void:
 	var v := 1 if enabled else 0
-	for mat: ShaderMaterial in _chunk_mats:
-		mat.set_shader_parameter("global_flag_fill", v)
+	RenderingServer.global_shader_parameter_set(&"pw_global_flag_fill", v)
 
 
 func _on_graphics_settings_changed() -> void:
@@ -1211,18 +1256,32 @@ func _process(delta: float) -> void:
 		if not GameBridge.coop_cursors.is_empty():
 			tactical_overlay.queue_redraw()
 
-	# Push shader selection/hover uniforms ONLY when changed (time_sec replaced by built-in shader TIME -> 0 uniform calls/frame!)
-	if hovered_country != _last_u_hov or selected_country != _last_u_sel_c or selected_region != _last_u_sel_r:
-		var ch_hov := (hovered_country != _last_u_hov)
-		var ch_sc := (selected_country != _last_u_sel_c)
-		var ch_sr := (selected_region != _last_u_sel_r)
+	# Coalesced once-per-frame hover resolution (prevents 12-16x/frame C++ & HUD thrash during fast mouse sweeps!)
+	if _hover_dirty and GameBridge.sim != null and GameBridge.sim.is_initialized():
+		_hover_dirty = false
+		var hwpos := _viewport_to_world(_pending_hover_vp_pos)
+		_last_mouse_world = hwpos
+		var hcell := _screen_to_cell(hwpos)
+		var hcx := int(hcell.x)
+		var hcy := int(hcell.y)
+		var hcid: int = GameBridge.sim.get_country_at_cell(hcx, hcy)
+		var hrid: int = GameBridge.sim.get_region_at_cell(hcx, hcy)
+		hovered_country = hcid
+		if hcid != _last_emit_hov_cid or hrid != _last_emit_hov_rid:
+			_last_emit_hov_cid = hcid
+			_last_emit_hov_rid = hrid
+			cell_hovered.emit(hcid, hrid, Vector2i(hcx, hcy))
+
+	# Push global shader selection/hover uniforms in O(1) ONLY when changed
+	if hovered_country != _last_u_hov:
 		_last_u_hov = hovered_country
+		RenderingServer.global_shader_parameter_set(&"pw_hovered_country", hovered_country)
+	if selected_country != _last_u_sel_c:
 		_last_u_sel_c = selected_country
+		RenderingServer.global_shader_parameter_set(&"pw_selected_country", selected_country)
+	if selected_region != _last_u_sel_r:
 		_last_u_sel_r = selected_region
-		for mat: ShaderMaterial in _chunk_mats:
-			if ch_hov: mat.set_shader_parameter("hovered_country", hovered_country)
-			if ch_sc: mat.set_shader_parameter("selected_country", selected_country)
-			if ch_sr: mat.set_shader_parameter("selected_region", selected_region)
+		RenderingServer.global_shader_parameter_set(&"pw_selected_region", selected_region)
 
 	# Smooth exponential zoom strictly locked to cursor world anchor!
 	var cur_z := camera.zoom.x
@@ -1233,8 +1292,7 @@ func _process(delta: float) -> void:
 	camera.zoom = Vector2(new_z, new_z)
 	if absf(new_z - _last_u_zoom) > 0.025:
 		_last_u_zoom = new_z
-		for mat: ShaderMaterial in _chunk_mats:
-			mat.set_shader_parameter("camera_zoom", new_z)
+		RenderingServer.global_shader_parameter_set(&"pw_camera_zoom", new_z)
 
 	var vp_half := get_viewport_rect().size * 0.5
 	if _has_zoom_anchor:
@@ -1295,8 +1353,9 @@ func _process(delta: float) -> void:
 
 	# Single C++20 RenderingServer batched tactical render + interpolation + VFX step (ZERO GDScript per-unit loops!)
 	var s := GameBridge.sim
+	var cam_rect := city_overlay.get_expanded_frustum() if city_overlay != null else Rect2(Vector2.ZERO, Vector2(grid_size) * map_scale)
+	_update_visible_world_copies(cam_rect)
 	if s != null and s.is_initialized() and tactical_units_canvas != null:
-		var cam_rect := city_overlay.get_expanded_frustum() if city_overlay != null else Rect2(Vector2.ZERO, Vector2(grid_size) * map_scale)
 		var aud_triplets: PackedFloat32Array = s.render_step_and_draw_tactical(
 			tactical_units_canvas.get_canvas_item(),
 			delta, _time_sec, cam_rect, new_z, map_scale,
@@ -1497,29 +1556,30 @@ func _unhandled_input(event: InputEvent) -> void:
 			_target_cam_pos = camera.position
 			_last_mouse_screen = mm.position
 		else:
-			var wpos := _viewport_to_world(mm.position)
-			_last_mouse_world = wpos
-			var cell := _screen_to_cell(wpos)
-			var cx := int(cell.x)
-			var cy := int(cell.y)
-			var cid: int = GameBridge.sim.get_country_at_cell(cx, cy)
-			var rid: int = GameBridge.sim.get_region_at_cell(cx, cy)
-			hovered_country = cid
-			cell_hovered.emit(cid, rid, Vector2i(cx, cy))
+			_pending_hover_vp_pos = mm.position
+			_hover_dirty = true
 
 			if _lmb_down and tool_mode == "select" and not editor_active:
 				if mm.position.distance_to(_box_start_screen) > 8.0:
+					var wpos_b := _viewport_to_world(mm.position)
+					_last_mouse_world = wpos_b
 					_box_dragging = true
-					_box_end_world = wpos
+					_box_end_world = wpos_b
 					tactical_overlay.queue_redraw()
 			elif _drawing_lasso:
+				var wpos_l := _viewport_to_world(mm.position)
+				_last_mouse_world = wpos_l
+				var cell_l := _screen_to_cell(wpos_l)
 				var min_step := clampf(3.2 / maxf(0.45, camera.zoom.x), 1.2, 4.8) if grid_size.x >= 2048 else 2.0
-				if _lasso_points.is_empty() or _lasso_points[_lasso_points.size() - 1].distance_to(cell) > min_step:
-					_lasso_points.append(cell)
+				if _lasso_points.is_empty() or _lasso_points[_lasso_points.size() - 1].distance_to(cell_l) > min_step:
+					_lasso_points.append(cell_l)
 					tactical_overlay.queue_redraw()
 			elif editor_active and tool_mode == "editor_brush" and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+				var wpos_e := _viewport_to_world(mm.position)
+				_last_mouse_world = wpos_e
+				var cell_e := _screen_to_cell(wpos_e)
 				GameBridge.sim.call("editor_paint_territory", editor_country_id, editor_region_id,
-					cell.x, cell.y, editor_brush_radius, editor_terrain_override)
+					cell_e.x, cell_e.y, editor_brush_radius, editor_terrain_override)
 				_tex_upload_cooldown = 0.0
 				_on_sim_state_updated()
 

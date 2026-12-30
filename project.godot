@@ -46,3 +46,38 @@ textures/canvas_textures/default_texture_filter=0
 2d/snap/snap_2d_transforms_to_pixel=false
 2d/snap/snap_2d_vertices_to_pixel=false
 environment/defaults/default_clear_color=Color(0.054902, 0.0588235, 0.0509804, 1)
+
+[shader_globals]
+
+pw_hovered_country={
+"type": "int",
+"value": 0
+}
+pw_selected_country={
+"type": "int",
+"value": 0
+}
+pw_selected_region={
+"type": "int",
+"value": 0
+}
+pw_map_mode={
+"type": "int",
+"value": 0
+}
+pw_relief_quality={
+"type": "int",
+"value": 2
+}
+pw_sea_quality={
+"type": "int",
+"value": 2
+}
+pw_global_flag_fill={
+"type": "int",
+"value": 0
+}
+pw_camera_zoom={
+"type": "float",
+"value": 1.0
+}

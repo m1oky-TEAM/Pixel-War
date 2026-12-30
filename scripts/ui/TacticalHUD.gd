@@ -4543,9 +4543,16 @@ func _refresh_resource_strip(cid: int) -> void:
 			val_l.text = "%s (%s)" % [st_s, net_s]
 
 		var col := DesignTokens.ACCENT_RED if is_crit else (DesignTokens.ACCENT_AMBER if is_low else (DesignTokens.ACCENT_GREEN if net_f > 0.05 else DesignTokens.TEXT_PRIMARY))
-		val_l.add_theme_color_override("font_color", col)
-		ic.modulate = DesignTokens.ACCENT_RED if is_crit else (DesignTokens.ACCENT_AMBER if is_low else DesignTokens.TEXT_SECONDARY)
-		DesignTokens.style_button(btn, "danger" if is_crit else ("amber" if is_low else "recessed"), 5, 1)
+		if slot.get("last_col", Color(-1, -1, -1, -1)) != col:
+			slot["last_col"] = col
+			val_l.add_theme_color_override("font_color", col)
+		var ic_col := DesignTokens.ACCENT_RED if is_crit else (DesignTokens.ACCENT_AMBER if is_low else DesignTokens.TEXT_SECONDARY)
+		if ic.modulate != ic_col:
+			ic.modulate = ic_col
+		var bstyle := "danger" if is_crit else ("amber" if is_low else "recessed")
+		if str(slot.get("last_style", "")) != bstyle:
+			slot["last_style"] = bstyle
+			DesignTokens.style_button(btn, bstyle, 5, 1)
 
 		var days_ru := ("хватит на %d дн." % days_left) if days_left >= 0 else "запас стабилен"
 		if k == 123:
