@@ -36,6 +36,7 @@ endif()
 # Pixel-War C++20 GDExtension library
 set(PIXELWAR_SOURCES
     src/register_types.cpp
+    src/discord_rpc.cpp
     src/radmin_network.cpp
     src/enet_transport.cpp
     src/world_sim.cpp

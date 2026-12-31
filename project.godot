@@ -11,7 +11,7 @@ config_version=5
 [application]
 
 config/name="Pixel-War"
-config/version="0.5.0"
+config/version="0.6.0"
 config/description="2D Real-Time Multiplayer Grand Strategy (Godot 4 + C++20 + ENet + Radmin VPN)"
 run/main_scene="res://scenes/Main.tscn"
 config/features=PackedStringArray("4.5", "GL Compatibility")
@@ -22,6 +22,8 @@ config/windows_native_icon="res://assets/branding/pixel-war_logo.ico"
 
 GameBridge="*res://scripts/autoload/GameBridge.gd"
 AudioSynth="*res://scripts/autoload/AudioSynth.gd"
+MusicController="*res://scripts/autoload/MusicController.gd"
+DiscordPresence="*res://scripts/autoload/DiscordPresence.gd"
 KeybindManager="*res://scripts/autoload/KeybindManager.gd"
 
 [display]

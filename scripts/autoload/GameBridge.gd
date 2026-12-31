@@ -324,8 +324,22 @@ func _load_profile() -> void:
 			autosave_interval_months = 1
 		dynamic_world_mode = bool(cfg.get_value("world", "dynamic_world_mode", true))
 		var saved_vol := float(cfg.get_value("audio", "volume_pct", 65.0))
-		if AudioSynth != null and AudioSynth.has_method("set_volume_percent"):
-			AudioSynth.set_volume_percent(saved_vol)
+		var saved_sfx_muted := bool(cfg.get_value("audio", "sfx_muted", false))
+		if AudioSynth != null:
+			if AudioSynth.has_method("set_volume_percent"):
+				AudioSynth.set_volume_percent(saved_vol)
+			if AudioSynth.has_method("set_muted"):
+				AudioSynth.set_muted(saved_sfx_muted)
+		var saved_music_vol := float(cfg.get_value("music", "volume_pct", 55.0))
+		var saved_music_on := bool(cfg.get_value("music", "enabled", true))
+		if MusicController != null:
+			if MusicController.has_method("set_volume_percent"):
+				MusicController.set_volume_percent(saved_music_vol, false)
+			if MusicController.has_method("set_music_enabled"):
+				MusicController.set_music_enabled(saved_music_on, false)
+		var saved_discord_on := bool(cfg.get_value("discord", "enabled", true))
+		if DiscordPresence != null and DiscordPresence.has_method("set_presence_enabled"):
+			DiscordPresence.set_presence_enabled(saved_discord_on, false)
 	if player_token == "":
 		var rng := RandomNumberGenerator.new()
 		rng.randomize()
@@ -344,8 +358,18 @@ func save_profile() -> void:
 	cfg.set_value("graphics", "map_flag_fill_global", map_flag_fill_global)
 	cfg.set_value("saves", "autosave_interval_months", autosave_interval_months)
 	cfg.set_value("world", "dynamic_world_mode", dynamic_world_mode)
-	if AudioSynth != null and AudioSynth.has_method("get_volume_percent"):
-		cfg.set_value("audio", "volume_pct", AudioSynth.get_volume_percent())
+	if AudioSynth != null:
+		if AudioSynth.has_method("get_volume_percent"):
+			cfg.set_value("audio", "volume_pct", AudioSynth.get_volume_percent())
+		if AudioSynth.has_method("is_muted"):
+			cfg.set_value("audio", "sfx_muted", AudioSynth.is_muted())
+	if MusicController != null:
+		if MusicController.has_method("get_volume_percent"):
+			cfg.set_value("music", "volume_pct", MusicController.get_volume_percent())
+		if MusicController.has_method("is_music_enabled"):
+			cfg.set_value("music", "enabled", MusicController.is_music_enabled())
+	if DiscordPresence != null and DiscordPresence.has_method("is_presence_enabled"):
+		cfg.set_value("discord", "enabled", DiscordPresence.is_presence_enabled())
 	cfg.save(PROFILE_CFG_PATH)
 
 

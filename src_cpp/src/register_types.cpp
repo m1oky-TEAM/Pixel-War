@@ -1,4 +1,5 @@
 #include "register_types.h"
+#include "discord_rpc.h"
 #include "radmin_network.h"
 #include "enet_transport.h"
 #include "world_sim.h"
@@ -13,6 +14,7 @@ void initialize_pixelwar_module(ModuleInitializationLevel p_level) {
     if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
         return;
     }
+    GDREGISTER_CLASS(DiscordRpcClient);
     GDREGISTER_CLASS(RadminNetworkManager);
     GDREGISTER_CLASS(PixelWarNet);
     GDREGISTER_CLASS(PixelWarSim);

@@ -64,6 +64,15 @@ var _start_brand_plate: Control = null
 var _start_brand_inner: Control = null
 var _start_foot_lbl: Label = null
 var _settings_relief_opt: OptionButton = null
+var _settings_card: PanelContainer = null
+var _settings_sfx_sl: HSlider = null
+var _settings_sfx_val_l: Label = null
+var _settings_sfx_cb: CheckBox = null
+var _settings_music_sl: HSlider = null
+var _settings_music_val_l: Label = null
+var _settings_music_mute_btn: Button = null
+var _settings_music_cb: CheckBox = null
+var _settings_discord_cb: CheckBox = null
 var _active_screen_key: String = "start"
 
 var _menu_time: float = 0.0
@@ -221,6 +230,10 @@ func _ready() -> void:
 	_show_screen("start")
 	visibility_changed.connect(_on_lobby_visibility_changed)
 	GameBridge.graphics_settings_changed.connect(_on_graphics_settings_changed)
+	if MusicController != null and MusicController.has_signal("settings_changed"):
+		MusicController.settings_changed.connect(_on_music_settings_changed)
+	if DiscordPresence != null and DiscordPresence.has_signal("settings_changed"):
+		DiscordPresence.settings_changed.connect(_on_discord_settings_changed)
 	get_viewport().size_changed.connect(_apply_menu_responsive_layout)
 	call_deferred("_apply_menu_responsive_layout")
 	_on_lobby_visibility_changed()
@@ -1742,21 +1755,35 @@ func _build_settings_screen() -> void:
 	add_child(_screen_settings)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(540, 400)
+	_settings_card = card
+	card.custom_minimum_size = Vector2(580, 510)
 	card.add_theme_stylebox_override("panel", DesignTokens.make_backdrop_frame(24, 20))
 	DesignTokens.attach_glass_blur(card, 0.87, 1.9, DesignTokens.BORDER_HOVER, true)
 	DesignTokens.attach_corner_ticks(card, DesignTokens.ACCENT_AMBER, 10.0, 1.5)
 	_screen_settings.add_child(card)
 
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 13)
-	card.add_child(vb)
+	var outer_vb := VBoxContainer.new()
+	outer_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	outer_vb.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer_vb.add_theme_constant_override("separation", 12)
+	card.add_child(outer_vb)
 
 	var title := Label.new()
 	title.text = "НАСТРОЙКИ"
 	DesignTokens.apply_display(title, 19, true, DesignTokens.ACCENT_AMBER)
-	vb.add_child(title)
-	vb.add_child(HSeparator.new())
+	outer_vb.add_child(title)
+	outer_vb.add_child(HSeparator.new())
+
+	var sc := ScrollContainer.new()
+	sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	outer_vb.add_child(sc)
+
+	var vb := VBoxContainer.new()
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vb.add_theme_constant_override("separation", 11)
+	sc.add_child(vb)
 
 	# Player Nickname in Settings
 	var sn_row := HBoxContainer.new()
@@ -1777,21 +1804,59 @@ func _build_settings_screen() -> void:
 
 	# Master SFX Volume
 	var vol_row := HBoxContainer.new()
-	vol_row.add_theme_constant_override("separation", 12)
+	vol_row.add_theme_constant_override("separation", 10)
 	vb.add_child(vol_row)
 	var vol_l := Label.new(); vol_l.text = "Громкость звуков:"; vol_l.custom_minimum_size = Vector2(215, 0)
 	DesignTokens.apply_ui(vol_l, 12, "medium", DesignTokens.TEXT_SECONDARY)
-	var vol_sl := HSlider.new(); vol_sl.min_value = 0.0; vol_sl.max_value = 100.0; vol_sl.step = 2.0; vol_sl.value = AudioSynth.get_volume_percent()
-	vol_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var vol_val_l := Label.new()
-	vol_val_l.text = "%d%%" % int(AudioSynth.get_volume_percent())
-	vol_val_l.custom_minimum_size = Vector2(46, 0)
-	DesignTokens.apply_mono(vol_val_l, 12, true, DesignTokens.ACCENT_AMBER)
-	vol_sl.value_changed.connect(func(v):
+	_settings_sfx_sl = HSlider.new()
+	_settings_sfx_sl.min_value = 0.0; _settings_sfx_sl.max_value = 100.0; _settings_sfx_sl.step = 1.0
+	_settings_sfx_sl.value = AudioSynth.get_volume_percent()
+	_settings_sfx_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_sfx_val_l = Label.new()
+	_settings_sfx_val_l.text = "%d%%" % int(round(AudioSynth.get_volume_percent()))
+	_settings_sfx_val_l.custom_minimum_size = Vector2(46, 0)
+	_settings_sfx_val_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	DesignTokens.apply_mono(_settings_sfx_val_l, 12, true, DesignTokens.ACCENT_AMBER)
+	_settings_sfx_sl.value_changed.connect(func(v):
 		AudioSynth.set_volume_percent(float(v))
-		vol_val_l.text = "%d%%" % int(v)
+		_settings_sfx_val_l.text = "%d%%" % int(round(v))
 	)
-	vol_row.add_child(vol_l); vol_row.add_child(vol_sl); vol_row.add_child(vol_val_l)
+	var sfx_pad := Control.new()
+	sfx_pad.custom_minimum_size = Vector2(28, 28)
+	vol_row.add_child(vol_l); vol_row.add_child(_settings_sfx_sl); vol_row.add_child(_settings_sfx_val_l); vol_row.add_child(sfx_pad)
+
+	# Music Volume + Quick Mute
+	var mus_row := HBoxContainer.new()
+	mus_row.add_theme_constant_override("separation", 10)
+	vb.add_child(mus_row)
+	var mus_l := Label.new(); mus_l.text = "Громкость музыки:"; mus_l.custom_minimum_size = Vector2(215, 0)
+	DesignTokens.apply_ui(mus_l, 12, "medium", DesignTokens.TEXT_SECONDARY)
+	_settings_music_sl = HSlider.new()
+	_settings_music_sl.min_value = 0.0; _settings_music_sl.max_value = 100.0; _settings_music_sl.step = 1.0
+	var init_mvol: float = MusicController.get_volume_percent() if MusicController != null else 55.0
+	_settings_music_sl.value = init_mvol
+	_settings_music_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_music_val_l = Label.new()
+	_settings_music_val_l.text = "%d%%" % int(round(init_mvol))
+	_settings_music_val_l.custom_minimum_size = Vector2(46, 0)
+	_settings_music_val_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	DesignTokens.apply_mono(_settings_music_val_l, 12, true, DesignTokens.ACCENT_AMBER)
+	_settings_music_sl.value_changed.connect(func(v):
+		if MusicController != null:
+			MusicController.set_volume_percent(float(v), false)
+		_settings_music_val_l.text = "%d%%" % int(round(v))
+	)
+	_settings_music_mute_btn = Button.new()
+	_settings_music_mute_btn.custom_minimum_size = Vector2(28, 28)
+	_settings_music_mute_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_settings_music_mute_btn.tooltip_text = "Быстрое выключение / включение музыки"
+	DesignTokens.style_button(_settings_music_mute_btn, "recessed", 4, 2)
+	_settings_music_mute_btn.pressed.connect(func():
+		if MusicController != null:
+			MusicController.toggle_music_enabled(true)
+		AudioSynth.play_click()
+	)
+	mus_row.add_child(mus_l); mus_row.add_child(_settings_music_sl); mus_row.add_child(_settings_music_val_l); mus_row.add_child(_settings_music_mute_btn)
 
 	# Camera pan speed
 	var pan_row := HBoxContainer.new()
@@ -1836,28 +1901,50 @@ func _build_settings_screen() -> void:
 	rel_row.add_child(rel_l)
 	rel_row.add_child(_settings_relief_opt)
 
-	# Sound mute
-	var mute_cb := CheckBox.new()
-	mute_cb.text = "Включить звуковые эффекты"
-	mute_cb.button_pressed = not AudioSynth.is_muted()
-	mute_cb.toggled.connect(func(on):
+	vb.add_child(HSeparator.new())
+
+	# SFX enable toggle (strictly SFX buses, NEVER Master!)
+	_settings_sfx_cb = CheckBox.new()
+	_settings_sfx_cb.text = "Звуковые эффекты: Вкл / Выкл"
+	DesignTokens.apply_ui(_settings_sfx_cb, 12, "medium", DesignTokens.TEXT_PRIMARY)
+	_settings_sfx_cb.button_pressed = not AudioSynth.is_muted()
+	_settings_sfx_cb.toggled.connect(func(on):
 		AudioSynth.set_muted(not on)
-		var bus_idx := AudioServer.get_bus_index("Master")
-		if bus_idx >= 0:
-			AudioServer.set_bus_mute(bus_idx, not on)
+		GameBridge.save_profile()
 	)
-	vb.add_child(mute_cb)
+	vb.add_child(_settings_sfx_cb)
+
+	# Music enable toggle
+	_settings_music_cb = CheckBox.new()
+	_settings_music_cb.text = "Музыка: Вкл / Выкл"
+	DesignTokens.apply_ui(_settings_music_cb, 12, "medium", DesignTokens.TEXT_PRIMARY)
+	_settings_music_cb.button_pressed = MusicController.is_music_enabled() if MusicController != null else true
+	_settings_music_cb.toggled.connect(func(on):
+		if MusicController != null:
+			MusicController.set_music_enabled(on, true)
+	)
+	vb.add_child(_settings_music_cb)
+
+	# Discord Rich Presence toggle
+	_settings_discord_cb = CheckBox.new()
+	_settings_discord_cb.text = "Показывать статус в Discord"
+	DesignTokens.apply_ui(_settings_discord_cb, 12, "medium", DesignTokens.TEXT_PRIMARY)
+	_settings_discord_cb.button_pressed = DiscordPresence.is_presence_enabled() if DiscordPresence != null else true
+	_settings_discord_cb.toggled.connect(func(on):
+		if DiscordPresence != null:
+			DiscordPresence.set_presence_enabled(on, true)
+	)
+	vb.add_child(_settings_discord_cb)
 
 	# Fullscreen toggle
 	var fs_cb := CheckBox.new()
 	fs_cb.text = "Полноэкранный режим"
+	DesignTokens.apply_ui(fs_cb, 12, "medium", DesignTokens.TEXT_PRIMARY)
 	fs_cb.button_pressed = (DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN)
 	fs_cb.toggled.connect(func(on):
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if on else DisplayServer.WINDOW_MODE_WINDOWED)
 	)
 	vb.add_child(fs_cb)
-
-	var sp := Control.new(); sp.size_flags_vertical = Control.SIZE_EXPAND_FILL; vb.add_child(sp)
 
 	var back_b := Button.new()
 	back_b.text = "СОХРАНИТЬ И ВЕРНУТЬСЯ"
@@ -1869,7 +1956,8 @@ func _build_settings_screen() -> void:
 		AudioSynth.play_confirm()
 		_show_screen("start")
 	)
-	vb.add_child(back_b)
+	outer_vb.add_child(back_b)
+	_sync_menu_audio_discord_ui()
 
 
 # =========================================================================
@@ -1888,10 +1976,56 @@ func _show_screen(key: String) -> void:
 		_bg_shader_mat.set_shader_parameter("scrim_strength", 0.0 if key == "start" else 0.62)
 	if key == "start" and visible:
 		_trigger_start_entrance()
-	if key == "settings" and _settings_relief_opt != null:
-		_settings_relief_opt.selected = clampi(GameBridge.map_relief_quality, 0, 2)
+	if key == "settings":
+		if _settings_relief_opt != null:
+			_settings_relief_opt.selected = clampi(GameBridge.map_relief_quality, 0, 2)
+		_sync_menu_audio_discord_ui()
+		_fit_settings_card()
 	if key == "select" and _map_canvas != null:
 		_map_canvas.queue_redraw()
+
+
+func _fit_settings_card() -> void:
+	if _settings_card == null:
+		return
+	var vp := get_viewport_rect().size
+	if vp.x < 100.0 or vp.y < 100.0:
+		return
+	_settings_card.custom_minimum_size = Vector2(minf(600.0, vp.x - 40.0), minf(530.0, vp.y - 48.0))
+
+
+func _sync_menu_audio_discord_ui() -> void:
+	if _settings_sfx_sl != null:
+		_settings_sfx_sl.set_value_no_signal(AudioSynth.get_volume_percent())
+	if _settings_sfx_val_l != null:
+		_settings_sfx_val_l.text = "%d%%" % int(round(AudioSynth.get_volume_percent()))
+	if _settings_sfx_cb != null:
+		_settings_sfx_cb.set_pressed_no_signal(not AudioSynth.is_muted())
+	if MusicController != null:
+		var mvol: float = MusicController.get_volume_percent()
+		var mon: bool = MusicController.is_music_enabled()
+		if _settings_music_sl != null:
+			_settings_music_sl.set_value_no_signal(mvol)
+		if _settings_music_val_l != null:
+			_settings_music_val_l.text = "%d%%" % int(round(mvol))
+		if _settings_music_cb != null:
+			_settings_music_cb.set_pressed_no_signal(mon)
+		if _settings_music_mute_btn != null:
+			_settings_music_mute_btn.icon = IconLibrary.get_icon("music_on" if mon else "music_off")
+			var ic_col := DesignTokens.ACCENT_AMBER if mon else DesignTokens.TEXT_DISABLED
+			_settings_music_mute_btn.add_theme_color_override("icon_normal_color", ic_col)
+			_settings_music_mute_btn.add_theme_color_override("icon_hover_color", DesignTokens.TEXT_BRIGHT if mon else DesignTokens.TEXT_PRIMARY)
+			_settings_music_mute_btn.add_theme_color_override("icon_pressed_color", ic_col)
+	if DiscordPresence != null and _settings_discord_cb != null:
+		_settings_discord_cb.set_pressed_no_signal(DiscordPresence.is_presence_enabled())
+
+
+func _on_music_settings_changed(_vol: float, _enabled: bool) -> void:
+	_sync_menu_audio_discord_ui()
+
+
+func _on_discord_settings_changed(_enabled: bool) -> void:
+	_sync_menu_audio_discord_ui()
 
 
 func _open_country_select(mp_mode: String, host_ip: String, save_path: String) -> void:
@@ -3315,6 +3449,7 @@ func _apply_menu_responsive_layout() -> void:
 		return
 	var compact := vp.x < 1380.0
 	var tight_h := vp.y < 760.0
+	_fit_settings_card()
 	if _bg_shader_mat != null:
 		_bg_shader_mat.set_shader_parameter("viewport_size", vp)
 	if _start_left_rail != null:

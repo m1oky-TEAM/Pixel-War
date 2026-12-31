@@ -430,6 +430,10 @@ func _on_start_modern_world(country_id: int, difficulty: int, mp_mode: String,
 	custom_editor.visible = false
 	country_action_dlg.visible = false
 	hud.visible = true
+	if MusicController != null and MusicController.has_method("set_context_gameplay"):
+		MusicController.set_context_gameplay()
+	if DiscordPresence != null and DiscordPresence.has_method("set_context_match"):
+		DiscordPresence.set_context_match(true)
 	if hud.has_method("on_session_reloaded"):
 		hud.call("on_session_reloaded")
 	else:
@@ -508,6 +512,10 @@ func _enter_synced_mp_world() -> void:
 		if GameBridge.mp_sync_reason == "Загрузка сохранения":
 			map_ctrl.focus_on_country(GameBridge.player_country_id, true)
 	hud.visible = true
+	if MusicController != null and MusicController.has_method("set_context_gameplay"):
+		MusicController.set_context_gameplay()
+	if DiscordPresence != null and DiscordPresence.has_method("set_context_match"):
+		DiscordPresence.set_context_match(first_bind)
 	if hud.has_method("on_session_reloaded"):
 		hud.call("on_session_reloaded")
 	else:
@@ -592,6 +600,10 @@ func _on_launch_custom_game(country_id: int) -> void:
 	map_ctrl.focus_on_country(country_id, true)
 	hud.visible = true
 	GameBridge.game_speed = 1
+	if MusicController != null and MusicController.has_method("set_context_gameplay"):
+		MusicController.set_context_gameplay()
+	if DiscordPresence != null and DiscordPresence.has_method("set_context_match"):
+		DiscordPresence.set_context_match(true)
 	hud.refresh_hud()
 
 
@@ -610,3 +622,7 @@ func _on_return_to_menu() -> void:
 	if menu_lobby != null and menu_lobby.has_method("reset_to_start_screen"):
 		menu_lobby.call("reset_to_start_screen")
 	menu_lobby.visible = true
+	if MusicController != null and MusicController.has_method("set_context_menu"):
+		MusicController.set_context_menu()
+	if DiscordPresence != null and DiscordPresence.has_method("set_context_menu"):
+		DiscordPresence.set_context_menu()

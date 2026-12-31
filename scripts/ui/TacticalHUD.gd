@@ -42,6 +42,7 @@ var _famine_warn_banner: Button
 var _btn_nuke_tac: Button
 var _btn_nuke_strat: Button
 var _help_top_btn: Button
+var _music_top_btn: Button
 var _settings_top_btn: Button
 var _bot_aid_btn: Button
 var _net_diag_hdr_lbl: Label
@@ -719,6 +720,20 @@ func _build_ui() -> void:
 		AudioSynth.play_click()
 	)
 	tb.add_child(_help_top_btn)
+
+	_music_top_btn = Button.new()
+	_music_top_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_music_top_btn.custom_minimum_size = Vector2(26, 26)
+	DesignTokens.style_button(_music_top_btn, "recessed", 4, 2)
+	_music_top_btn.pressed.connect(func():
+		if MusicController != null:
+			MusicController.toggle_music_enabled(true)
+		AudioSynth.play_click()
+	)
+	tb.add_child(_music_top_btn)
+	_sync_music_top_btn()
+	if MusicController != null and MusicController.has_signal("settings_changed"):
+		MusicController.settings_changed.connect(func(_v: float, _on: bool): _sync_music_top_btn())
 
 	_settings_top_btn = Button.new()
 	_settings_top_btn.icon = IconLibrary.get_icon("keyboard")
@@ -3116,6 +3131,18 @@ func _build_pause_and_save_modals() -> void:
 		return_to_menu_requested.emit()
 	)
 	pvb.add_child(p_exit)
+
+
+func _sync_music_top_btn() -> void:
+	if _music_top_btn == null:
+		return
+	var mon: bool = MusicController.is_music_enabled() if MusicController != null else true
+	_music_top_btn.icon = IconLibrary.get_icon("music_on" if mon else "music_off")
+	var ic_col := DesignTokens.ACCENT_AMBER if mon else DesignTokens.TEXT_DISABLED
+	_music_top_btn.add_theme_color_override("icon_normal_color", ic_col)
+	_music_top_btn.add_theme_color_override("icon_hover_color", DesignTokens.TEXT_BRIGHT if mon else DesignTokens.TEXT_PRIMARY)
+	_music_top_btn.add_theme_color_override("icon_pressed_color", ic_col)
+	_music_top_btn.tooltip_text = "Музыка: Вкл (быстрое выключение)" if mon else "Музыка: Выкл (нажмите для включения)"
 
 
 func _open_pause_menu() -> void:

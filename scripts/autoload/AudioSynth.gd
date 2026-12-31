@@ -175,6 +175,12 @@ func _load_pcm16_wav(path: String) -> AudioStreamWAV:
 
 func set_muted(m: bool) -> void:
 	_muted = m
+	if _is_headless:
+		return
+	for bname in [BUS_UI, BUS_COMBAT_DRY, BUS_COMBAT_ECHO]:
+		var bidx := AudioServer.get_bus_index(bname)
+		if bidx >= 0:
+			AudioServer.set_bus_mute(bidx, _muted)
 
 
 func is_muted() -> bool:

@@ -26,6 +26,16 @@ var _pending_shift: bool = false
 var _pending_alt: bool = false
 var _capturing_action_id: String = ""
 
+var _sfx_slider: HSlider
+var _sfx_val_lbl: Label
+var _sfx_check: CheckBox
+var _music_slider: HSlider
+var _music_val_lbl: Label
+var _music_mute_btn: Button
+var _music_check: CheckBox
+var _discord_check: CheckBox
+var _discord_status_lbl: Label
+
 var _pan_slider: HSlider
 var _pan_val_lbl: Label
 var _zoom_slider: HSlider
@@ -44,6 +54,10 @@ func _ready() -> void:
 	DesignTokens.attach_corner_ticks(self, DesignTokens.ACCENT_AMBER, 10.0, 1.5)
 	_build_ui()
 	KeybindManager.keybinds_changed.connect(_refresh_binding_labels)
+	if MusicController != null and MusicController.has_signal("settings_changed"):
+		MusicController.settings_changed.connect(func(_v: float, _on: bool): _sync_general_controls())
+	if DiscordPresence != null and DiscordPresence.has_signal("settings_changed"):
+		DiscordPresence.settings_changed.connect(func(_on: bool): _sync_general_controls())
 	get_viewport().size_changed.connect(_fit_to_viewport)
 	_fit_to_viewport()
 
@@ -125,7 +139,7 @@ func _build_ui() -> void:
 	tabs.add_child(_tab_controls_btn)
 
 	_tab_general_btn = Button.new()
-	_tab_general_btn.text = "Камера и экран"
+	_tab_general_btn.text = "Звук, камера и экран"
 	_tab_general_btn.icon = IconLibrary.get_icon("settings")
 	_tab_general_btn.custom_minimum_size = Vector2(0, 32)
 	_tab_general_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -293,17 +307,148 @@ func _build_ui() -> void:
 			"search": (lbl_txt + " " + cat + " " + aid).to_lower(),
 		}
 
-	# ==================== GENERAL (CAMERA & DISPLAY) PANE ====================
+	# ==================== GENERAL (AUDIO, DISCORD, CAMERA & DISPLAY) PANE ====================
 	_general_pane = VBoxContainer.new()
 	_general_pane.visible = false
 	_general_pane.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_general_pane.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_general_pane.add_theme_constant_override("separation", 12)
+	_general_pane.add_theme_constant_override("separation", 10)
 	root.add_child(_general_pane)
 
+	var gscroll := ScrollContainer.new()
+	gscroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gscroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	gscroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_general_pane.add_child(gscroll)
+
+	var gstack := VBoxContainer.new()
+	gstack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gstack.add_theme_constant_override("separation", 10)
+	gscroll.add_child(gstack)
+
+	# --- Audio & Discord Card ---
+	var acard := PanelContainer.new()
+	acard.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_ELEVATED, DesignTokens.BORDER_GRID, 1, 1, 14, 12))
+	gstack.add_child(acard)
+
+	var avb := VBoxContainer.new()
+	avb.add_theme_constant_override("separation", 9)
+	acard.add_child(avb)
+
+	var ah1 := Label.new()
+	ah1.text = "ЗВУК, МУЗЫКА И DISCORD"
+	DesignTokens.apply_display(ah1, 12, true, DesignTokens.ACCENT_AMBER)
+	avb.add_child(ah1)
+
+	var sfx_r := HBoxContainer.new()
+	sfx_r.add_theme_constant_override("separation", 8)
+	avb.add_child(sfx_r)
+	var sfx_l := Label.new()
+	sfx_l.text = "Громкость звуков (SFX):"
+	sfx_l.custom_minimum_size = Vector2(220, 0)
+	DesignTokens.apply_ui(sfx_l, 12, "regular", DesignTokens.TEXT_PRIMARY)
+	sfx_r.add_child(sfx_l)
+	_sfx_slider = HSlider.new()
+	_sfx_slider.min_value = 0.0
+	_sfx_slider.max_value = 100.0
+	_sfx_slider.step = 1.0
+	_sfx_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sfx_slider.value_changed.connect(func(v: float):
+		AudioSynth.set_volume_percent(v)
+		_sfx_val_lbl.text = "%d%%" % int(round(v))
+		GameBridge.save_player_profile()
+	)
+	sfx_r.add_child(_sfx_slider)
+	_sfx_val_lbl = Label.new()
+	_sfx_val_lbl.custom_minimum_size = Vector2(46, 0)
+	_sfx_val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	DesignTokens.apply_mono(_sfx_val_lbl, 12, true, DesignTokens.ACCENT_AMBER)
+	sfx_r.add_child(_sfx_val_lbl)
+	var sfx_pad := Control.new()
+	sfx_pad.custom_minimum_size = Vector2(28, 28)
+	sfx_r.add_child(sfx_pad)
+
+	var mus_r := HBoxContainer.new()
+	mus_r.add_theme_constant_override("separation", 8)
+	avb.add_child(mus_r)
+	var mus_l := Label.new()
+	mus_l.text = "Громкость музыки:"
+	mus_l.custom_minimum_size = Vector2(220, 0)
+	DesignTokens.apply_ui(mus_l, 12, "regular", DesignTokens.TEXT_PRIMARY)
+	mus_r.add_child(mus_l)
+	_music_slider = HSlider.new()
+	_music_slider.min_value = 0.0
+	_music_slider.max_value = 100.0
+	_music_slider.step = 1.0
+	_music_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_music_slider.value_changed.connect(func(v: float):
+		if MusicController != null:
+			MusicController.set_volume_percent(v, true)
+		_music_val_lbl.text = "%d%%" % int(round(v))
+	)
+	mus_r.add_child(_music_slider)
+	_music_val_lbl = Label.new()
+	_music_val_lbl.custom_minimum_size = Vector2(46, 0)
+	_music_val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	DesignTokens.apply_mono(_music_val_lbl, 12, true, DesignTokens.ACCENT_AMBER)
+	mus_r.add_child(_music_val_lbl)
+	_music_mute_btn = Button.new()
+	_music_mute_btn.custom_minimum_size = Vector2(28, 28)
+	_music_mute_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_music_mute_btn.tooltip_text = "Быстрое выключение / включение музыки"
+	DesignTokens.style_button(_music_mute_btn, "recessed", 4, 2)
+	_music_mute_btn.pressed.connect(func():
+		if MusicController != null:
+			MusicController.toggle_music_enabled(true)
+		AudioSynth.play_click()
+	)
+	mus_r.add_child(_music_mute_btn)
+
+	var toggles_r := HBoxContainer.new()
+	toggles_r.add_theme_constant_override("separation", 20)
+	avb.add_child(toggles_r)
+
+	_sfx_check = CheckBox.new()
+	_sfx_check.text = "Звуковые эффекты: Вкл / Выкл"
+	DesignTokens.apply_ui(_sfx_check, 12, "medium", DesignTokens.TEXT_PRIMARY)
+	_sfx_check.toggled.connect(func(on: bool):
+		AudioSynth.set_muted(not on)
+		GameBridge.save_player_profile()
+	)
+	toggles_r.add_child(_sfx_check)
+
+	_music_check = CheckBox.new()
+	_music_check.text = "Музыка: Вкл / Выкл"
+	DesignTokens.apply_ui(_music_check, 12, "medium", DesignTokens.TEXT_PRIMARY)
+	_music_check.toggled.connect(func(on: bool):
+		if MusicController != null:
+			MusicController.set_music_enabled(on, true)
+	)
+	toggles_r.add_child(_music_check)
+
+	var disc_r := HBoxContainer.new()
+	disc_r.add_theme_constant_override("separation", 12)
+	avb.add_child(disc_r)
+	_discord_check = CheckBox.new()
+	_discord_check.text = "Показывать статус в Discord"
+	DesignTokens.apply_ui(_discord_check, 12, "medium", DesignTokens.TEXT_PRIMARY)
+	_discord_check.toggled.connect(func(on: bool):
+		if DiscordPresence != null:
+			DiscordPresence.set_presence_enabled(on, true)
+	)
+	disc_r.add_child(_discord_check)
+	_discord_status_lbl = Label.new()
+	_discord_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_discord_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_discord_status_lbl.clip_text = true
+	_discord_status_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	DesignTokens.apply_mono(_discord_status_lbl, 10, false, DesignTokens.TEXT_SECONDARY)
+	disc_r.add_child(_discord_status_lbl)
+
+	# --- Camera & Display Card ---
 	var gcard := PanelContainer.new()
 	gcard.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_ELEVATED, DesignTokens.BORDER_GRID, 1, 1, 14, 12))
-	_general_pane.add_child(gcard)
+	gstack.add_child(gcard)
 
 	var gvb := VBoxContainer.new()
 	gvb.add_theme_constant_override("separation", 10)
@@ -444,6 +589,43 @@ func _update_cat_btn_styles() -> void:
 
 
 func _sync_general_controls() -> void:
+	if _sfx_slider != null:
+		_sfx_slider.set_value_no_signal(AudioSynth.get_volume_percent())
+		_sfx_val_lbl.text = "%d%%" % int(round(AudioSynth.get_volume_percent()))
+	if _sfx_check != null:
+		_sfx_check.set_pressed_no_signal(not AudioSynth.is_muted())
+	if MusicController != null:
+		var mvol: float = MusicController.get_volume_percent()
+		var mon: bool = MusicController.is_music_enabled()
+		if _music_slider != null:
+			_music_slider.set_value_no_signal(mvol)
+			_music_val_lbl.text = "%d%%" % int(round(mvol))
+		if _music_check != null:
+			_music_check.set_pressed_no_signal(mon)
+		if _music_mute_btn != null:
+			_music_mute_btn.icon = IconLibrary.get_icon("music_on" if mon else "music_off")
+			var ic_col := DesignTokens.ACCENT_AMBER if mon else DesignTokens.TEXT_DISABLED
+			_music_mute_btn.add_theme_color_override("icon_normal_color", ic_col)
+			_music_mute_btn.add_theme_color_override("icon_hover_color", DesignTokens.TEXT_BRIGHT if mon else DesignTokens.TEXT_PRIMARY)
+			_music_mute_btn.add_theme_color_override("icon_pressed_color", ic_col)
+	if DiscordPresence != null:
+		var don: bool = DiscordPresence.is_presence_enabled()
+		if _discord_check != null:
+			_discord_check.set_pressed_no_signal(don)
+		if _discord_status_lbl != null:
+			var dst: Dictionary = DiscordPresence.get_status()
+			if not don:
+				_discord_status_lbl.text = "Отключено"
+				_discord_status_lbl.add_theme_color_override("font_color", DesignTokens.TEXT_DISABLED)
+			elif not bool(dst.get("app_id_configured", false)):
+				_discord_status_lbl.text = "Ожидание Application ID"
+				_discord_status_lbl.add_theme_color_override("font_color", DesignTokens.TEXT_SECONDARY)
+			elif bool(dst.get("connected", false)):
+				_discord_status_lbl.text = "Discord подключён"
+				_discord_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN)
+			else:
+				_discord_status_lbl.text = "Ожидание клиента Discord"
+				_discord_status_lbl.add_theme_color_override("font_color", DesignTokens.TEXT_SECONDARY)
 	if _pan_slider != null:
 		_pan_slider.set_value_no_signal(GameBridge.cam_pan_sensitivity)
 		_pan_val_lbl.text = "%.1fx" % GameBridge.cam_pan_sensitivity
