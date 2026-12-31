@@ -8,6 +8,7 @@ signal action_completed()
 signal peace_conference_requested(target_cid: int)
 signal territory_deal_requested(target_cid: int)
 signal transfer_aid_requested(target_cid: int)
+signal pick_war_goal_region_requested(target_cid: int)
 
 var map_ctrl: WorldMapController = null
 var passport_dlg: CountryPassportDialog = null
@@ -15,6 +16,16 @@ var passport_dlg: CountryPassportDialog = null
 var _target_cid: int = 0
 var _confirm_war_mode: bool = false
 var _selected_war_goal: String = "conquest"
+var _selected_war_goal_type: int = 0
+var _wg_selected_regions: Array[int] = []
+var _wg_beneficiary_id: int = 0
+var _wg_region_panel: PanelContainer
+var _wg_region_hdr: Label
+var _wg_regions_box: VBoxContainer
+var _wg_pick_map_btn: Button
+var _wg_val_lbl: Label
+var _wg_confirm_btn: Button
+var _wg_region_chks: Dictionary = {}
 
 var _flag_rect: TextureRect
 var _emblem_rect: TextureRect
@@ -67,6 +78,8 @@ var _btn_passport: Button
 var _btn_transfer_aid: Button
 var _top_offset_y: float = 78.0
 
+var _fear_card: PanelContainer
+var _ra_card: PanelContainer
 var _war_confirm_box: VBoxContainer
 var _war_warn_lbl: Label
 var _goal_btns: Dictionary = {}
@@ -266,6 +279,7 @@ func _build_ui() -> void:
 	# ==================== FEAR SCALE CARD (0..100%) ====================
 	var fear_card := PanelContainer.new()
 	fear_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 7))
+	_fear_card = fear_card
 	root.add_child(fear_card)
 	var fvb := VBoxContainer.new()
 	fvb.add_theme_constant_override("separation", 4)
@@ -327,6 +341,7 @@ func _build_ui() -> void:
 
 	# ==================== RELATION ANALYZER COMPACT PANEL & FORECAST ====================
 	var ra_card := PanelContainer.new()
+	_ra_card = ra_card
 	ra_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 7))
 	root.add_child(ra_card)
 	_rel_dossier_box = VBoxContainer.new()
@@ -661,7 +676,7 @@ func _build_ui() -> void:
 	# ==================== WAR DECLARATION CONFIRMATION & WAR GOALS ====================
 	_war_confirm_box = VBoxContainer.new()
 	_war_confirm_box.visible = false
-	_war_confirm_box.add_theme_constant_override("separation", 8)
+	_war_confirm_box.add_theme_constant_override("separation", 6)
 	root.add_child(_war_confirm_box)
 
 	var wh := Label.new()
@@ -675,24 +690,78 @@ func _build_ui() -> void:
 	_war_confirm_box.add_child(_war_warn_lbl)
 
 	var goals := [
-		["conquest", "Захват территорий", "Расширение границ и присоединение захваченных земель"],
-		["regime_change", "Смена режима", "Установление дружественной формы правления после победы"],
-		["colony", "Превращение в колонию", "Подчинение государства, сбор налогов и ресурсов"],
+		[0, "Завоевание региона", "Передача выбранных областей. Тикающий счёт войны при их удержании.", "wargoal_conquer"],
+		[1, "Полная аннексия", "Полное присоединение всей страны (требуется высокий счёт войны).", "wargoal_annex"],
+		[2, "Вассализация (марионетка)", "Перевод побеждённого в вассалы с налогом, союзом и правом прохода.", "wargoal_puppet"],
+		[3, "Репарации и унижение", "Взыскание казны + ежемесячные выплаты и краткое перемирие.", "wargoal_reparations"],
+		[4, "Возврат / освобождение территорий", "Возврат национальных регионов (core) себе или союзнику.", "wargoal_liberate"],
 	]
 	for gdef in goals:
-		var gkey: String = str(gdef[0])
+		var gtype: int = int(gdef[0])
 		var gb := Button.new()
 		gb.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		gb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		gb.icon = IconLibrary.get_icon(str(gdef[3]))
 		gb.text = "%s\n%s" % [str(gdef[1]), str(gdef[2])]
-		gb.add_theme_font_size_override("font_size", 12)
-		gb.custom_minimum_size = Vector2(0, 48)
+		gb.add_theme_font_size_override("font_size", 11)
+		gb.custom_minimum_size = Vector2(0, 42)
 		gb.pressed.connect(func():
-			_selected_war_goal = gkey
+			_selected_war_goal_type = gtype
+			_wg_selected_regions.clear()
 			_update_goal_btn_styles()
+			_populate_war_goal_regions()
+			_update_war_goal_validation()
 			AudioSynth.play_click()
 		)
 		_war_confirm_box.add_child(gb)
-		_goal_btns[gkey] = gb
+		_goal_btns[gtype] = gb
+
+	_wg_region_panel = PanelContainer.new()
+	_wg_region_panel.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(8, 6))
+	_war_confirm_box.add_child(_wg_region_panel)
+
+	var wgr_vb := VBoxContainer.new()
+	wgr_vb.add_theme_constant_override("separation", 4)
+	_wg_region_panel.add_child(wgr_vb)
+
+	var wgr_top := HBoxContainer.new()
+	wgr_top.add_theme_constant_override("separation", 6)
+	wgr_vb.add_child(wgr_top)
+
+	_wg_region_hdr = Label.new()
+	_wg_region_hdr.text = "Целевые регионы (до 8):"
+	_wg_region_hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	DesignTokens.apply_ui(_wg_region_hdr, 11, "semibold", DesignTokens.TEXT_PRIMARY)
+	wgr_top.add_child(_wg_region_hdr)
+
+	_wg_pick_map_btn = Button.new()
+	_wg_pick_map_btn.text = "Выбрать на карте"
+	_wg_pick_map_btn.icon = IconLibrary.get_icon("wargoal_conquer")
+	_wg_pick_map_btn.custom_minimum_size = Vector2(0, 24)
+	DesignTokens.style_button(_wg_pick_map_btn, "amber", 8, 2)
+	DesignTokens.apply_ui(_wg_pick_map_btn, 10, "semibold", DesignTokens.TEXT_BRIGHT)
+	_wg_pick_map_btn.pressed.connect(func():
+		if _target_cid > 0:
+			pick_war_goal_region_requested.emit(_target_cid)
+			AudioSynth.play_click()
+	)
+	wgr_top.add_child(_wg_pick_map_btn)
+
+	var wgr_scroll := ScrollContainer.new()
+	wgr_scroll.custom_minimum_size = Vector2(0, 92)
+	wgr_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	wgr_vb.add_child(wgr_scroll)
+
+	_wg_regions_box = VBoxContainer.new()
+	_wg_regions_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_wg_regions_box.add_theme_constant_override("separation", 2)
+	wgr_scroll.add_child(_wg_regions_box)
+
+	_wg_val_lbl = Label.new()
+	_wg_val_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	DesignTokens.apply_mono(_wg_val_lbl, 10, true, DesignTokens.ACCENT_AMBER)
+	_war_confirm_box.add_child(_wg_val_lbl)
+
 	_update_goal_btn_styles()
 
 	var crow := HBoxContainer.new()
@@ -702,25 +771,24 @@ func _build_ui() -> void:
 	var cancel_b := Button.new()
 	cancel_b.text = "Отмена"
 	cancel_b.icon = IconLibrary.get_icon("back")
-	cancel_b.custom_minimum_size = Vector2(106, 40)
+	cancel_b.custom_minimum_size = Vector2(106, 38)
 	DesignTokens.style_button(cancel_b, "normal", 10, 6)
 	cancel_b.pressed.connect(func():
+		if map_ctrl != null and map_ctrl.tool_mode == "pick_war_goal_region":
+			map_ctrl.set_tool_mode("select")
 		_set_war_confirm_mode(false)
 		AudioSynth.play_click()
 	)
 	crow.add_child(cancel_b)
 
-	var confirm_b := Button.new()
-	confirm_b.text = "ПОДТВЕРДИТЬ ВОЙНУ"
-	confirm_b.icon = IconLibrary.get_icon("military")
-	confirm_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	confirm_b.custom_minimum_size = Vector2(0, 40)
-	DesignTokens.style_chamfer_cta(confirm_b, "danger", 9.0, 12, 6)
-	confirm_b.pressed.connect(func():
-		_exec_diplo("declare_war", _selected_war_goal)
-		_set_war_confirm_mode(false)
-	)
-	crow.add_child(confirm_b)
+	_wg_confirm_btn = Button.new()
+	_wg_confirm_btn.text = "ПОДТВЕРДИТЬ ВОЙНУ"
+	_wg_confirm_btn.icon = IconLibrary.get_icon("military")
+	_wg_confirm_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_wg_confirm_btn.custom_minimum_size = Vector2(0, 38)
+	DesignTokens.style_chamfer_cta(_wg_confirm_btn, "danger", 9.0, 12, 6)
+	_wg_confirm_btn.pressed.connect(_on_confirm_war_goal_pressed)
+	crow.add_child(_wg_confirm_btn)
 
 	# ==================== ULTIMATUM (THREAT OF WAR) BUILDER ====================
 	_ultimatum_box = VBoxContainer.new()
@@ -889,7 +957,124 @@ func _build_ui() -> void:
 func _update_goal_btn_styles() -> void:
 	for k in _goal_btns.keys():
 		var b: Button = _goal_btns[k]
-		DesignTokens.style_button(b, "danger" if str(k) == _selected_war_goal else "recessed", 10, 7)
+		DesignTokens.style_button(b, "danger" if int(k) == _selected_war_goal_type else "recessed", 10, 6)
+
+
+func _populate_war_goal_regions() -> void:
+	var needs_regions := (_selected_war_goal_type == 0 or _selected_war_goal_type == 4)
+	if _wg_region_panel != null:
+		_wg_region_panel.visible = needs_regions
+	if _wg_regions_box == null:
+		return
+	for ch in _wg_regions_box.get_children():
+		_wg_regions_box.remove_child(ch)
+		ch.queue_free()
+	_wg_region_chks.clear()
+	if not needs_regions or GameBridge.sim == null or _target_cid <= 0:
+		return
+	if _wg_region_hdr != null:
+		_wg_region_hdr.text = "Целевые регионы противника (до 8):" if _selected_war_goal_type == 0 else "Регионы для освобождения (чужие core):"
+	var cands: Array = GameBridge.sim.call("get_war_goal_candidate_regions", GameBridge.player_country_id, _target_cid, _selected_war_goal_type) if GameBridge.sim.has_method("get_war_goal_candidate_regions") else []
+	if cands.is_empty():
+		var el := Label.new()
+		el.text = "Нет подходящих регионов (для этой цели у противника нет чужих национальных земель)." if _selected_war_goal_type == 4 else "У цели нет доступных регионов."
+		el.autowrap_mode = TextServer.AUTOWRAP_WORD
+		DesignTokens.apply_ui(el, 10, "regular", DesignTokens.TEXT_SECONDARY)
+		_wg_regions_box.add_child(el)
+		return
+	if _wg_selected_regions.is_empty():
+		_wg_selected_regions.append(int(cands[0].get("id", 0)))
+	for reg in cands:
+		var rid := int(reg.get("id", 0))
+		var rname := str(reg.get("name", ""))
+		if rname.is_empty():
+			rname = str(reg.get("city", "Регион #%d" % rid))
+		var pop_m := float(reg.get("population", 0)) / 1000000.0
+		var cap_tag := " [Столица]" if bool(reg.get("is_capital", false)) else ""
+		var core_nm := str(reg.get("core_owner_name", ""))
+		var core_tag := (" -> %s" % core_nm) if (_selected_war_goal_type == 4 and core_nm != "") else ""
+		var chk := CheckBox.new()
+		chk.text = "%s%s%s (%.1f млн)" % [rname, cap_tag, core_tag, pop_m]
+		chk.button_pressed = _wg_selected_regions.has(rid)
+		DesignTokens.apply_ui(chk, 10, "regular", DesignTokens.ACCENT_AMBER if cap_tag != "" else DesignTokens.TEXT_PRIMARY)
+		var cap_rid := rid
+		chk.toggled.connect(func(pressed: bool):
+			if pressed:
+				if not _wg_selected_regions.has(cap_rid):
+					if _wg_selected_regions.size() >= 8:
+						chk.set_pressed_no_signal(false)
+						return
+					_wg_selected_regions.append(cap_rid)
+			else:
+				_wg_selected_regions.erase(cap_rid)
+			_update_war_goal_validation()
+		)
+		_wg_regions_box.add_child(chk)
+		_wg_region_chks[rid] = chk
+
+
+func _update_war_goal_validation() -> void:
+	if GameBridge.sim == null or _target_cid <= 0:
+		return
+	var packed := PackedInt32Array()
+	for rid in _wg_selected_regions:
+		packed.append(int(rid))
+	var val: Dictionary = GameBridge.sim.call("validate_war_goal", GameBridge.player_country_id, _target_cid, _selected_war_goal_type, packed, _wg_beneficiary_id) if GameBridge.sim.has_method("validate_war_goal") else {"valid": true, "required_warscore": 50}
+	var is_ok := bool(val.get("valid", false))
+	var req_ws := int(val.get("required_warscore", 50))
+	_wg_beneficiary_id = int(val.get("beneficiary_id", GameBridge.player_country_id))
+	if _wg_val_lbl != null:
+		if is_ok:
+			var sel_note := (" | Выбрано рег.: %d" % _wg_selected_regions.size()) if (_selected_war_goal_type == 0 or _selected_war_goal_type == 4) else ""
+			_wg_val_lbl.text = "Цель валидна | Требуемый счёт войны: %d%%%s" % [req_ws, sel_note]
+			_wg_val_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN)
+		else:
+			_wg_val_lbl.text = str(val.get("message", "Невалидная цель войны"))
+			_wg_val_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_RED)
+	if _wg_confirm_btn != null:
+		_wg_confirm_btn.disabled = not is_ok
+
+
+func on_map_war_goal_region_picked(rid: int) -> void:
+	if rid <= 0 or _target_cid <= 0:
+		return
+	visible = true
+	if not _confirm_war_mode:
+		_set_war_confirm_mode(true)
+	if _selected_war_goal_type != 0 and _selected_war_goal_type != 4:
+		_selected_war_goal_type = 0
+		_update_goal_btn_styles()
+		_populate_war_goal_regions()
+	if _wg_selected_regions.has(rid):
+		_wg_selected_regions.erase(rid)
+	elif _wg_selected_regions.size() < 8:
+		_wg_selected_regions.append(rid)
+	if _wg_region_chks.has(rid):
+		var chk: CheckBox = _wg_region_chks[rid]
+		chk.set_pressed_no_signal(_wg_selected_regions.has(rid))
+	_update_war_goal_validation()
+	AudioSynth.play_click()
+
+
+func _on_confirm_war_goal_pressed() -> void:
+	if GameBridge.sim == null or _target_cid <= 0:
+		return
+	if map_ctrl != null and map_ctrl.tool_mode == "pick_war_goal_region":
+		map_ctrl.set_tool_mode("select")
+	var rids_copy: Array[int] = []
+	for rid in _wg_selected_regions:
+		rids_copy.append(int(rid))
+	GameBridge.submit_command({
+		"action": "declare_war_goal",
+		"target_id": _target_cid,
+		"goal_type": _selected_war_goal_type,
+		"target_region_ids": rids_copy,
+		"beneficiary_id": _wg_beneficiary_id,
+	})
+	AudioSynth.play_war_horn()
+	_set_war_confirm_mode(false)
+	refresh_content()
+	action_completed.emit()
 
 
 func _set_war_confirm_mode(on: bool) -> void:
@@ -898,8 +1083,15 @@ func _set_war_confirm_mode(on: bool) -> void:
 		_ultimatum_mode = false
 		if _ultimatum_box != null:
 			_ultimatum_box.visible = false
+		_update_goal_btn_styles()
+		_populate_war_goal_regions()
+		_update_war_goal_validation()
 	_actions_box.visible = (not on) and (not _ultimatum_mode)
 	_war_confirm_box.visible = on
+	if _fear_card != null:
+		_fear_card.visible = (not on) and (not _ultimatum_mode)
+	if _ra_card != null:
+		_ra_card.visible = (not on) and (not _ultimatum_mode)
 
 
 func _set_ultimatum_mode(on: bool) -> void:
@@ -912,6 +1104,10 @@ func _set_ultimatum_mode(on: bool) -> void:
 	_actions_box.visible = (not on) and (not _confirm_war_mode)
 	if _ultimatum_box != null:
 		_ultimatum_box.visible = on
+	if _fear_card != null:
+		_fear_card.visible = (not on) and (not _confirm_war_mode)
+	if _ra_card != null:
+		_ra_card.visible = (not on) and (not _confirm_war_mode)
 
 
 func _populate_ultimatum_builder() -> void:
@@ -1034,6 +1230,9 @@ func open_for_country(cid: int, direct_war_confirm: bool = false) -> void:
 		return
 	_target_cid = cid
 	_selected_war_goal = "conquest"
+	_selected_war_goal_type = 0
+	_wg_selected_regions.clear()
+	_wg_beneficiary_id = GameBridge.player_country_id
 	_ultimatum_mode = false
 	if _ultimatum_box != null:
 		_ultimatum_box.visible = false

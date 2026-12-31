@@ -21,6 +21,7 @@ signal deal_region_toggled(region_id: int, is_give: bool)
 signal deal_polygon_added(poly: PackedVector2Array, is_give: bool)
 signal deal_lasso_completed(poly: PackedVector2Array, preview: Dictionary, mode: String)
 signal sandbox_map_clicked(tool: String, cell: Vector2)
+signal war_goal_region_picked(region_id: int)
 
 const UNIT_VISUAL_RANK := {
 	"carrier": 17, "cruiser": 16, "destroyer": 15, "submarine": 14,
@@ -55,6 +56,21 @@ var terrain_tex: Texture2D
 var relief_tex: Texture2D
 var relief_extra_tex: Texture2D
 var sea_noise_tex: Texture2D
+var cloud_noise_tex: Texture2D
+var weather_img: Image
+var weather_tex: ImageTexture
+var weather_climate_img: Image
+var weather_climate_tex: ImageTexture
+var weather_precip_overlay: ColorRect = null
+var _weather_precip_mat: ShaderMaterial = null
+var _last_weather_ver: int = -1
+var _visual_world_hour: float = 0.0
+var _last_pushed_vis_hour: float = -99.0
+var _last_pushed_dn_on: int = -1
+var _last_pushed_decl: float = -99.0
+var _last_pushed_yfrac: float = -99.0
+var _war_goal_pick_target_cid: int = 0
+var _war_goal_highlight_coords: PackedVector2Array = PackedVector2Array()
 var palette_img: Image
 var palette_tex: ImageTexture
 var _map_shader: Shader
@@ -204,6 +220,7 @@ func _ready() -> void:
 	relief_tex = _load_png_texture_safe("res://data/world_map/relief_baked.png", true)
 	relief_extra_tex = _load_png_texture_safe("res://data/world_map/relief_extra_baked.png", true)
 	sea_noise_tex = _load_png_texture_safe("res://data/world_map/sea_noise_tile.png", false)
+	cloud_noise_tex = _load_png_texture_safe("res://data/world_map/cloud_noise_tile.png", true)
 	_battle_font = IconLibrary.get_mono_font(true)
 	_load_sprites()
 	AudioSynth.bind_camera(camera, map_scale, float(grid_size.x) * map_scale)
@@ -219,11 +236,34 @@ func set_city_overlay(overlay: CityOverlay) -> void:
 		city_overlay.camera_ref = camera
 
 
+func set_weather_precip_overlay(overlay: ColorRect) -> void:
+	weather_precip_overlay = overlay
+	if weather_precip_overlay != null:
+		var psh := load("res://shaders/weather_precip_overlay.gdshader") as Shader
+		if psh != null:
+			_weather_precip_mat = ShaderMaterial.new()
+			_weather_precip_mat.shader = psh
+			weather_precip_overlay.material = _weather_precip_mat
+			if weather_tex != null:
+				_weather_precip_mat.set_shader_parameter("weather_tex", weather_tex)
+			if weather_climate_tex != null:
+				_weather_precip_mat.set_shader_parameter("weather_climate_tex", weather_climate_tex)
+
+
 static func _load_png_texture_safe(res_path: String, gen_mipmaps: bool) -> Texture2D:
-	if ResourceLoader.exists(res_path):
-		var loaded := load(res_path) as Texture2D
-		if loaded != null:
-			return loaded
+	# Prefer imported .ctex ONLY when its compiled artifact actually exists (optimal VRAM + zero missing-.ctex stderr spam!)
+	var imp_path := res_path + ".import"
+	if FileAccess.file_exists(imp_path):
+		var imp_txt := FileAccess.get_file_as_string(imp_path)
+		var p_idx := imp_txt.find("path=\"")
+		if p_idx >= 0:
+			var p_end := imp_txt.find("\"", p_idx + 6)
+			if p_end > p_idx + 6:
+				var ctex_path := imp_txt.substr(p_idx + 6, p_end - (p_idx + 6))
+				if FileAccess.file_exists(ctex_path) and ResourceLoader.exists(res_path):
+					var loaded := load(res_path) as Texture2D
+					if loaded != null:
+						return loaded
 	if FileAccess.file_exists(res_path):
 		var f := FileAccess.open(res_path, FileAccess.READ)
 		if f != null:
@@ -234,6 +274,10 @@ static func _load_png_texture_safe(res_path: String, gen_mipmaps: bool) -> Textu
 				if gen_mipmaps:
 					img.generate_mipmaps()
 				return ImageTexture.create_from_image(img)
+	if ResourceLoader.exists(res_path):
+		var loaded := load(res_path) as Texture2D
+		if loaded != null:
+			return loaded
 	return null
 
 
@@ -471,6 +515,8 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 				mat.set_shader_parameter("relief_extra_tex", relief_extra_tex)
 			if sea_noise_tex != null:
 				mat.set_shader_parameter("sea_noise_tex", sea_noise_tex)
+			if cloud_noise_tex != null:
+				mat.set_shader_parameter("cloud_noise_tex", cloud_noise_tex)
 			mat.set_shader_parameter("use_baked_luts", 1 if (_is_standard_world_relief and relief_extra_tex != null) else 0)
 			mat.set_shader_parameter("chunk_size_px", Vector2(float(rect.size.x), float(rect.size.y)))
 			mat.set_shader_parameter("chunk_origin_px", Vector2(float(rect.position.x), float(rect.position.y)))
@@ -517,9 +563,21 @@ func bind_world_from_sim(custom_terrain_path: String = "", load_world_cities: bo
 	RenderingServer.global_shader_parameter_set(&"pw_sea_quality", GameBridge.sea_animation_quality)
 	RenderingServer.global_shader_parameter_set(&"pw_global_flag_fill", 1 if GameBridge.map_flag_fill_global else 0)
 	RenderingServer.global_shader_parameter_set(&"pw_camera_zoom", camera.zoom.x)
+	RenderingServer.global_shader_parameter_set(&"pw_weather_quality", GameBridge.weather_visual_quality)
+	RenderingServer.global_shader_parameter_set(&"pw_day_night_enabled", 1 if GameBridge.day_night_visual_enabled else 0)
+	_last_weather_ver = -1
+	_last_pushed_vis_hour = -99.0
+	_last_pushed_dn_on = -1
+	_last_pushed_decl = -99.0
+	_last_pushed_yfrac = -99.0
+	_refresh_weather_textures(true)
+	_update_day_night_visual(0.0, true)
 
 	if s.has_method("render_set_sea_quality"):
 		s.call("render_set_sea_quality", GameBridge.sea_animation_quality)
+	_last_weather_ver = -1
+	_refresh_weather_textures(true)
+	_update_day_night_visual(0.0, true)
 	var countries_once: Array = s.get_all_countries_summary()
 	_rebuild_flag_atlas_and_colors(countries_once)
 	if s.has_method("get_flag_atlas_version"):
@@ -598,6 +656,9 @@ func refresh_world_after_snapshot(custom_terrain_path: String = "", load_world_c
 
 	if s.has_method("render_set_sea_quality"):
 		s.call("render_set_sea_quality", GameBridge.sea_animation_quality)
+	_last_weather_ver = -1
+	_refresh_weather_textures(true)
+	_update_day_night_visual(0.0, true)
 	var countries_once: Array = s.get_all_countries_summary()
 	_rebuild_flag_atlas_and_colors(countries_once)
 	if s.has_method("get_flag_atlas_version"):
@@ -1018,10 +1079,134 @@ func set_global_flag_fill(enabled: bool) -> void:
 	RenderingServer.global_shader_parameter_set(&"pw_global_flag_fill", v)
 
 
+func set_weather_quality(q: int) -> void:
+	var eff := clampi(q, 0, 2)
+	RenderingServer.global_shader_parameter_set(&"pw_weather_quality", eff)
+	if weather_precip_overlay != null:
+		weather_precip_overlay.visible = visible and (eff >= 2) and (camera != null and camera.zoom.x >= 0.42)
+
+
+func set_day_night_visual_enabled(enabled: bool) -> void:
+	var v := 1 if enabled else 0
+	_last_pushed_dn_on = v
+	RenderingServer.global_shader_parameter_set(&"pw_day_night_enabled", v)
+	if GameBridge.sim != null and GameBridge.sim.has_method("render_set_day_night_visual"):
+		GameBridge.sim.call("render_set_day_night_visual", enabled, _visual_world_hour)
+		_tactical_force_redraw = true
+
+
 func _on_graphics_settings_changed() -> void:
 	set_relief_quality(GameBridge.map_relief_quality)
 	set_sea_quality(GameBridge.sea_animation_quality)
 	set_global_flag_fill(GameBridge.map_flag_fill_global)
+	set_weather_quality(GameBridge.weather_visual_quality)
+	set_day_night_visual_enabled(GameBridge.day_night_visual_enabled)
+
+
+func _refresh_weather_textures(force: bool = false) -> void:
+	var s := GameBridge.sim
+	if s == null or not s.is_initialized() or not s.has_method("get_weather_version"):
+		return
+	var cur_ver: int = int(s.call("get_weather_version"))
+	if not force and cur_ver == _last_weather_ver and weather_tex != null:
+		return
+	_last_weather_ver = cur_ver
+	var wgs: Vector2i = s.call("get_weather_grid_size")
+	if wgs.x <= 0 or wgs.y <= 0:
+		return
+	var w_bytes: PackedByteArray = s.call("get_weather_grid_rgba8")
+	var c_bytes: PackedByteArray = s.call("get_weather_climate_rgba8")
+	if w_bytes.size() < wgs.x * wgs.y * 4 or c_bytes.size() < wgs.x * wgs.y * 4:
+		return
+	var created := false
+	if weather_img == null or weather_img.get_width() != wgs.x or weather_img.get_height() != wgs.y:
+		weather_img = Image.create_from_data(wgs.x, wgs.y, false, Image.FORMAT_RGBA8, w_bytes)
+		weather_tex = ImageTexture.create_from_image(weather_img)
+		weather_climate_img = Image.create_from_data(wgs.x, wgs.y, false, Image.FORMAT_RGBA8, c_bytes)
+		weather_climate_tex = ImageTexture.create_from_image(weather_climate_img)
+		created = true
+	else:
+		weather_img.set_data(wgs.x, wgs.y, false, Image.FORMAT_RGBA8, w_bytes)
+		weather_tex.update(weather_img)
+		weather_climate_img.set_data(wgs.x, wgs.y, false, Image.FORMAT_RGBA8, c_bytes)
+		weather_climate_tex.update(weather_climate_img)
+	if created or force:
+		for mat: ShaderMaterial in _chunk_mats:
+			mat.set_shader_parameter("weather_tex", weather_tex)
+			mat.set_shader_parameter("weather_climate_tex", weather_climate_tex)
+			if cloud_noise_tex != null:
+				mat.set_shader_parameter("cloud_noise_tex", cloud_noise_tex)
+		if _weather_precip_mat != null:
+			_weather_precip_mat.set_shader_parameter("weather_tex", weather_tex)
+			_weather_precip_mat.set_shader_parameter("weather_climate_tex", weather_climate_tex)
+
+	var ti: Dictionary = s.call("get_world_time_info")
+	var decl_rad := deg_to_rad(float(ti.get("solar_decl_deg", -22.5)))
+	var yfrac := float(ti.get("season_year_frac", 0.0))
+	if absf(decl_rad - _last_pushed_decl) > 0.002 or force:
+		_last_pushed_decl = decl_rad
+		RenderingServer.global_shader_parameter_set(&"pw_solar_decl_rad", decl_rad)
+	if absf(yfrac - _last_pushed_yfrac) > 0.001 or force:
+		_last_pushed_yfrac = yfrac
+		RenderingServer.global_shader_parameter_set(&"pw_season_year_frac", yfrac)
+
+
+func _update_day_night_visual(delta: float, snap: bool = false) -> void:
+	var s := GameBridge.sim
+	if s == null or not s.is_initialized() or not s.has_method("get_world_time_info"):
+		return
+	var dn_on := GameBridge.day_night_visual_enabled
+	var dn_i := 1 if dn_on else 0
+	if dn_i != _last_pushed_dn_on:
+		_last_pushed_dn_on = dn_i
+		RenderingServer.global_shader_parameter_set(&"pw_day_night_enabled", dn_i)
+		_tactical_force_redraw = true
+	if not dn_on:
+		if s.has_method("render_set_day_night_visual"):
+			s.call("render_set_day_night_visual", false, _visual_world_hour)
+		return
+
+	var sim_hour := float(s.call("get_world_hour")) if s.has_method("get_world_hour") else float(s.call("get_world_time_info").get("world_hour", 0))
+	# Anti-strobe guard at high game speed (4x-5x): smoothly settle terminator at a calm reference angle
+	# so the map NEVER flashes while the C++20 combat simulation continues using exact real-time hours!
+	var target_h := sim_hour
+	var blend_rate := 4.5
+	if GameBridge.game_speed >= 4:
+		target_h = 2.0
+		blend_rate = 1.4
+	if snap:
+		_visual_world_hour = target_h
+	else:
+		var dh := fposmod(target_h - _visual_world_hour + 12.0, 24.0) - 12.0
+		_visual_world_hour = fposmod(_visual_world_hour + dh * clampf(1.0 - exp(-blend_rate * delta), 0.0, 1.0), 24.0)
+	if absf(_visual_world_hour - _last_pushed_vis_hour) > 0.03 or snap:
+		var big_shift := absf(_visual_world_hour - _last_pushed_vis_hour) > 0.18 or snap
+		_last_pushed_vis_hour = _visual_world_hour
+		RenderingServer.global_shader_parameter_set(&"pw_visual_world_hour", _visual_world_hour)
+		if s.has_method("render_set_day_night_visual"):
+			s.call("render_set_day_night_visual", true, _visual_world_hour)
+		if big_shift:
+			_tactical_force_redraw = true
+
+
+func start_war_goal_region_pick_mode(target_cid: int) -> void:
+	_war_goal_pick_target_cid = target_cid
+	set_tool_mode("pick_war_goal_region")
+
+
+func set_war_goal_highlight_regions(rids: PackedInt32Array) -> void:
+	if rids.is_empty() or GameBridge.sim == null or not GameBridge.sim.is_initialized():
+		_war_goal_highlight_coords = PackedVector2Array()
+	else:
+		_war_goal_highlight_coords = GameBridge.sim.get_region_coords_by_ids(rids)
+	if tactical_overlay != null:
+		tactical_overlay.queue_redraw()
+
+
+func clear_war_goal_highlights() -> void:
+	_war_goal_highlight_coords = PackedVector2Array()
+	if tactical_overlay != null:
+		tactical_overlay.queue_redraw()
 
 
 func _enqueue_dirty_chunks(ids: PackedInt32Array) -> void:
@@ -1182,7 +1367,13 @@ func _process(delta: float) -> void:
 		_tex_upload_cooldown -= delta
 
 	if not visible:
+		if weather_precip_overlay != null and weather_precip_overlay.visible:
+			weather_precip_overlay.visible = false
 		return
+
+	# O(1) WeatherGrid GPU texture sync (only re-uploads tiny 96x48 image when WeatherGrid version changes!)
+	_refresh_weather_textures(false)
+	_update_day_night_visual(delta, false)
 
 	# Live Viewport AoI reporting to host (~5 Hz or immediately on significant camera pan/zoom -> 20-30 Hz visible unit priority!)
 	if GameBridge.is_multiplayer and not GameBridge.is_host and GameBridge.net_state == GameBridge.NetState.IN_GAME:
@@ -1385,7 +1576,17 @@ func _process(delta: float) -> void:
 				AudioSynth.play_weapon_fire(skind, ax, ay)
 			ai += 3
 
-	if _drawing_lasso or _draft_lasso_active or _box_dragging or tool_mode == "build_base" or tool_mode == "deploy_base_target" or tool_mode == "nuke_tac" or tool_mode == "nuke_strat" or tool_mode == "disembark_target" or tool_mode == "trade_port_target" or tool_mode == "naval_escort_target" or tool_mode == "naval_blockade_target" or tool_mode == "air_mission_target" or tool_mode.begins_with("sandbox_") or not _deal_give_polygons.is_empty() or not _deal_take_polygons.is_empty() or not _deal_give_coords.is_empty() or not _deal_take_coords.is_empty():
+	if weather_precip_overlay != null:
+		var show_precip := visible and (GameBridge.weather_visual_quality >= 2) and (new_z >= 0.42) and (weather_tex != null)
+		weather_precip_overlay.visible = show_precip
+		if show_precip and _weather_precip_mat != null:
+			_weather_precip_mat.set_shader_parameter("cam_pos", camera.position)
+			_weather_precip_mat.set_shader_parameter("cam_zoom", new_z)
+			_weather_precip_mat.set_shader_parameter("vp_size", get_viewport_rect().size)
+			_weather_precip_mat.set_shader_parameter("full_map_size", Vector2(float(grid_size.x), float(grid_size.y)))
+			_weather_precip_mat.set_shader_parameter("map_scale", map_scale)
+
+	if _drawing_lasso or _draft_lasso_active or _box_dragging or tool_mode == "build_base" or tool_mode == "deploy_base_target" or tool_mode == "nuke_tac" or tool_mode == "nuke_strat" or tool_mode == "disembark_target" or tool_mode == "trade_port_target" or tool_mode == "naval_escort_target" or tool_mode == "naval_blockade_target" or tool_mode == "air_mission_target" or tool_mode == "pick_war_goal_region" or tool_mode.begins_with("sandbox_") or not _deal_give_polygons.is_empty() or not _deal_take_polygons.is_empty() or not _deal_give_coords.is_empty() or not _deal_take_coords.is_empty() or not _war_goal_highlight_coords.is_empty():
 		tactical_overlay.queue_redraw()
 
 
@@ -1724,6 +1925,19 @@ func _handle_left_click(pressed: bool, vp_pos: Vector2 = Vector2(-1.0, -1.0)) ->
 			AudioSynth.play_confirm()
 			set_tool_mode("select")
 		else:
+			AudioSynth.play_diplo_reject()
+		return
+
+	if tool_mode == "pick_war_goal_region" and pressed:
+		var cid_wg: int = GameBridge.sim.call("get_country_at_cell", int(cell.x), int(cell.y))
+		var rid_wg: int = GameBridge.sim.call("get_region_at_cell", int(cell.x), int(cell.y))
+		if rid_wg > 0 and (_war_goal_pick_target_cid <= 0 or cid_wg == _war_goal_pick_target_cid):
+			selected_region = rid_wg
+			war_goal_region_picked.emit(rid_wg)
+			AudioSynth.play_confirm()
+			set_tool_mode("select")
+		else:
+			GameBridge.notification_received.emit("info_toast", "Выберите регион, принадлежащий целевой стране.")
 			AudioSynth.play_diplo_reject()
 		return
 
@@ -2102,6 +2316,21 @@ func _draw_tactical_overlay() -> void:
 					tactical_overlay.draw_circle(rpos_t, rad_h, Color(take_col.r, take_col.g, take_col.b, 0.28))
 					tactical_overlay.draw_arc(rpos_t, rad_h, 0.0, TAU, 28, take_col, 2.6 * inv_z)
 					tactical_overlay.draw_arc(rpos_t, rad_h * 0.55, 0.0, TAU, 20, Color(1.0, 1.0, 1.0, 0.78), 1.4 * inv_z)
+
+		# 2c. War Goal Target Region subtle tactical highlight rings (shown when War/Peace dialog is open or hovered)
+		if not _war_goal_highlight_coords.is_empty():
+			var wpulse := 0.72 + 0.28 * sin(_time_sec * 4.2)
+			var wcol := Color(0.92, 0.62, 0.16, wpulse)
+			var wrad := 18.0 * inv_z
+			for wgc in _war_goal_highlight_coords:
+				var wpos := wgc * map_scale
+				if local_cam_rect.has_point(wpos):
+					tactical_overlay.draw_circle(wpos, wrad, Color(0.88, 0.42, 0.16, 0.20 * wpulse))
+					tactical_overlay.draw_arc(wpos, wrad, 0.0, TAU, 28, wcol, 2.2 * inv_z)
+					tactical_overlay.draw_arc(wpos, wrad * 0.52, 0.0, TAU, 18, Color(0.96, 0.86, 0.52, 0.82), 1.3 * inv_z)
+					var cr_w := 5.5 * inv_z
+					tactical_overlay.draw_line(wpos + Vector2(-cr_w, 0), wpos + Vector2(cr_w, 0), wcol, 1.3 * inv_z)
+					tactical_overlay.draw_line(wpos + Vector2(0, -cr_w), wpos + Vector2(0, cr_w), wcol, 1.3 * inv_z)
 
 		# 4b. Instant local RMB/lasso move & spawn confirmation ripples
 		if not _local_move_ripples.is_empty():

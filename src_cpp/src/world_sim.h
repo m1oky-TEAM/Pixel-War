@@ -135,6 +135,145 @@ enum class AttackMode : uint8_t {
     BREAKTHROUGH = 3
 };
 
+enum class WeatherType : uint8_t {
+    CLEAR = 0,
+    CLOUDY = 1,
+    RAIN = 2,
+    STORM = 3,
+    SNOW = 4,
+    BLIZZARD = 5,
+    FOG = 6,
+    DUST_HEAT = 7
+};
+
+enum class SeasonType : uint8_t {
+    WINTER = 0,
+    SPRING = 1,
+    SUMMER = 2,
+    AUTUMN = 3,
+    DRY_TROPIC = 4,
+    WET_TROPIC = 5
+};
+
+enum class DayPhase : uint8_t {
+    DAWN = 0,
+    DAY = 1,
+    DUSK = 2,
+    NIGHT = 3
+};
+
+struct WeatherCell {
+    uint8_t weather_type = 0; // WeatherType
+    uint8_t cloud_q = 0;      // 0..255 -> 0..1
+    uint8_t precip_q = 0;     // 0..255 -> 0..1
+    int8_t temp_c = 15;       // -50..+55 C
+    int8_t wind_x_q = 8;      // 0.25 m/s per unit (-32..+32 m/s)
+    int8_t wind_y_q = 0;      // 0.25 m/s per unit (-32..+32 m/s)
+    uint8_t snow_q = 0;       // 0..255 -> 0..1 snow cover
+    uint8_t mud_q = 0;        // 0..255 -> 0..1 mud / rasputitsa
+};
+
+struct WeatherCellStatic {
+    float lat_deg = 0.0f;
+    float lon_deg = 0.0f;
+    float ocean_frac = 0.0f;
+    float elev_avg = 0.0f;
+    float desert_frac = 0.0f;
+    float forest_frac = 0.0f;
+    float mountain_frac = 0.0f;
+};
+
+struct WeatherFront {
+    float x = 0.0f;           // 0..WEATHER_W (wraps by X)
+    float y = 24.0f;          // 0..WEATHER_H
+    float vx = 0.4f;          // cells per weather step
+    float vy = 0.0f;
+    float radius_x = 10.0f;
+    float radius_y = 6.0f;
+    float intensity = 0.7f;   // 0.2..1.0
+    float moisture_add = 0.6f;
+    int16_t ttl_steps = 40;
+    uint8_t kind = 0;         // 0=cyclone/low, 1=anticyclone/high, 2=storm/monsoon, 3=heat_ridge
+};
+
+struct CombatEnvModifiers {
+    uint8_t terrain_kind = 1; // 0=water,1=plains,2=forest,3=mountains,4=desert,5=tundra,6=jungle,7=urban,8=hills
+    bool is_river_crossing = false;
+    bool is_urban_center = false;
+    bool is_capital_city = false;
+    uint8_t weather_type = 0;
+    uint8_t season_type = 0;
+    uint8_t day_phase = 1;
+    float local_hour = 12.0f;
+    float temp_c = 15.0f;
+    float wind_ms = 2.0f;
+    float wind_x_ms = 2.0f;
+    float wind_y_ms = 0.0f;
+    float cloud = 0.0f;
+    float precip = 0.0f;
+    float snow = 0.0f;
+    float mud = 0.0f;
+
+    // Factor deltas (percentage points as fractions, e.g. -0.25 = -25%) for UI breakdown
+    float terrain_atk_mod = 0.0f;
+    float terrain_def_mod = 0.0f;
+    float terrain_spd_mod = 0.0f;
+    float weather_atk_mod = 0.0f;
+    float weather_def_mod = 0.0f;
+    float weather_spd_mod = 0.0f;
+    float wind_support_mod = 0.0f;
+    float season_atk_mod = 0.0f;
+    float season_spd_mod = 0.0f;
+    float time_atk_mod = 0.0f;
+    float time_def_mod = 0.0f;
+    float time_spd_mod = 0.0f;
+
+    // Final clamped combat/movement multipliers (strictly bounded, never 0 or NaN!)
+    float atk_mult = 1.0f;          // [0.25 .. 1.50]
+    float def_mult = 1.0f;          // [0.40 .. 1.85]
+    float spd_mult = 1.0f;          // [0.25 .. 1.25]
+    float bth_mult = 1.0f;          // [0.25 .. 1.40]
+    float air_eff_mult = 1.0f;      // [0.30 .. 1.15]
+    float supply_drain_mult = 1.0f; // [1.00 .. 2.20]
+    float attrition_hp_tick = 0.0f; // [0.00 .. 0.14]
+    float org_rec_mult = 1.0f;      // [0.35 .. 1.15]
+};
+
+enum class WarGoalType : uint8_t {
+    CONQUER_REGION = 0,
+    ANNEX_ALL = 1,
+    PUPPET = 2,
+    REPARATIONS = 3,
+    LIBERATE_CORES = 4
+};
+
+enum class WarGoalStatus : uint8_t {
+    ACTIVE = 0,
+    ACHIEVED = 1,
+    FAILED = 2
+};
+
+struct WarGoalData {
+    WarGoalType type = WarGoalType::CONQUER_REGION;
+    WarGoalStatus status = WarGoalStatus::ACTIVE;
+    int32_t attacker_id = 0;
+    int32_t defender_id = 0;
+    int32_t beneficiary_id = 0;
+    std::vector<int32_t> target_region_ids;
+    float war_goal_progress = 0.0f; // -35..+50 ticking warscore bonus
+    int32_t required_warscore = 40;
+    bool goal_held_by_attacker = false;
+};
+
+struct ActiveReparationPact {
+    int32_t id = 0;
+    int32_t payer_id = 0;
+    int32_t receiver_id = 0;
+    int64_t monthly_cents = 0;
+    int32_t months_left = 12;
+    int32_t next_pay_day = 0;
+};
+
 struct AttackModeMods {
     float atk_dmg = 1.0f;
     float armor_atk_bonus = 1.0f;
@@ -873,6 +1012,7 @@ struct WarRecord {
     int32_t id = 0;
     std::string name;
     std::string war_goal = "conquest";
+    WarGoalData goal_data;
     uint64_t started_tick = 0;
     std::string started_date;
     std::vector<WarParticipant> attackers;
@@ -1009,6 +1149,56 @@ private:
     int32_t game_year = 2026;
     int32_t game_month = 1;
     int32_t game_day = 1;
+    uint8_t world_hour = 0; // 0..23 UTC-shifted sub-day hour (advances +2 per sim tick; local_hour = fmod(world_hour + x/W*24, 24))
+
+    // Deterministic Coarse WeatherGrid (96x48, wrap-by-X), Elevation LUT & War Reparations
+    static constexpr int32_t WEATHER_W = 96;
+    static constexpr int32_t WEATHER_H = 48;
+    static constexpr int32_t WEATHER_CELLS = WEATHER_W * WEATHER_H;
+    uint64_t weather_rng_state = 0x9E3779B97F4A7C15ULL;
+    uint32_t weather_step_seq = 0;
+    uint64_t weather_visual_version = 1;
+    std::array<WeatherCell, WEATHER_CELLS> weather_cells{};
+    std::array<WeatherCellStatic, WEATHER_CELLS> weather_static{};
+    std::vector<WeatherFront> weather_fronts;
+    int32_t elev_w = 0;
+    int32_t elev_h = 0;
+    std::vector<uint8_t> elev_grid;
+    std::vector<ActiveReparationPact> active_reparations;
+    int32_t next_reparation_id = 1;
+    uint32_t net_last_weather_seq = UINT32_MAX;
+    uint8_t net_last_world_hour = 255u;
+    std::array<WeatherCell, WEATHER_CELLS> net_last_weather_cells{};
+    bool net_weather_has_baseline = false;
+    bool net_weather_force_full = false;
+    int32_t net_last_weather_day = -1;
+    uint64_t net_weather_bytes_sent = 0;
+    uint32_t net_weather_packets_sent = 0;
+    bool render_day_night_enabled = true;
+    float render_visual_hour = 0.0f;
+
+    // Derived zero-cost lookup caches for compute_combat_env_modifiers() (purely derived from world state; 0 hash impact!)
+    struct RegionUrbanHint {
+        float cx = 0.0f;
+        float cy = 0.0f;
+        uint8_t valid = 0;
+        uint8_t is_capital = 0;
+    };
+    mutable std::vector<RegionUrbanHint> env_region_lut;
+    mutable size_t env_region_lut_count = 0;
+    mutable int32_t env_astro_doy = -1;
+    mutable uint8_t env_astro_hour = 255u;
+    mutable float env_decl_sin = 0.0f;
+    mutable float env_decl_cos = 1.0f;
+    mutable std::array<float, WEATHER_H> env_lat_sin{};
+    mutable std::array<float, WEATHER_H> env_lat_cos{};
+    mutable std::array<float, WEATHER_H> env_lat_deg{};
+    mutable std::array<SeasonType, WEATHER_H> env_lat_season{};
+    mutable std::array<float, WEATHER_W> env_lon_cos_ha{};
+    mutable std::array<float, WEATHER_W> env_lon_local_h{};
+    mutable bool env_lat_trig_init = false;
+    std::vector<float> scratch_unit_env_spd;
+    void refresh_env_fast_caches() const;
     uint64_t next_unit_id = 1;
     uint64_t next_spawn_release_id = 1;
     uint64_t next_missile_id = 1;
@@ -2130,6 +2320,30 @@ private:
     void apply_finished_building(CountryData &c, RegionData &r, const std::string &bt, int32_t count);
 
     void step_calendar();
+    void load_elevation_lut_from_relief(const String &relief_png_path);
+    void build_weather_static_climate();
+    void init_weather_for_world();
+    void step_weather_grid();
+    void step_war_goals_daily();
+    void step_reparations_daily();
+    void migrate_legacy_war_goals();
+    uint64_t weather_next_u64();
+    float weather_rand01();
+    float compute_latitude_deg(float y) const;
+    int32_t compute_day_of_year() const;
+    SeasonType compute_season_at_lat(float lat_deg, int32_t month, int32_t day) const;
+    DayPhase compute_day_phase_at(float x, float y, float *out_local_hour = nullptr, float *out_daylight = nullptr) const;
+    float sample_elevation_01(float x, float y) const;
+    const WeatherCell &get_weather_cell_at(float x, float y, int32_t *out_wx = nullptr, int32_t *out_wy = nullptr) const;
+    CombatEnvModifiers compute_combat_env_modifiers(float x, float y, int32_t domain, bool is_armor, bool is_artillery,
+                                                    uint8_t attack_mode, bool is_attacker, float supply_pct = 100.0f) const;
+    Dictionary env_modifiers_to_dict(const CombatEnvModifiers &m) const;
+    WarRecord *find_war_between(int32_t a, int32_t b);
+    const WarRecord *find_war_between(int32_t a, int32_t b) const;
+    std::string format_war_goal_short_ru(const WarGoalData &g) const;
+    bool check_war_goal_held_by_attacker(const WarGoalData &g) const;
+    double compute_effective_warscore_against(int32_t winner_id, int32_t loser_id, const WarRecord **out_war = nullptr) const;
+    void sanitize_war_goal_targets(WarRecord &wr);
     void step_economy_and_demographics();
     void step_construction_queue();
     void step_unit_production_queue();
@@ -2373,6 +2587,32 @@ public:
     void render_reset_visuals();
     void render_set_sea_quality(int32_t q);
     int32_t render_get_sea_quality() const { return render_sea_quality; }
+    void render_set_day_night_visual(bool enabled, float visual_hour);
+    // Weather, Seasons, Time-of-Day & Combat Environment Modifiers API (C++20)
+    int64_t get_weather_version() const { return static_cast<int64_t>(weather_visual_version); }
+    Vector2i get_weather_grid_size() const { return Vector2i(WEATHER_W, WEATHER_H); }
+    PackedByteArray get_weather_grid_rgba8() const;
+    PackedByteArray get_weather_climate_rgba8() const;
+    Dictionary get_world_time_info() const;
+    int32_t get_world_hour() const { return static_cast<int32_t>(world_hour); }
+    Dictionary get_weather_at_cell(float x, float y) const;
+    Dictionary get_env_modifiers_at_cell(float x, float y, int32_t domain = 0, bool is_armor = false,
+                                         bool is_artillery = false, int32_t attack_mode = 1, bool is_attacker = true,
+                                         float supply_pct = 100.0f) const;
+    Dictionary get_unit_env_modifiers(int64_t unit_id) const;
+    Dictionary get_weather_net_telemetry() const;
+    bool cmd_sandbox_set_weather_area(float cx, float cy, float radius_cells, int32_t weather_type,
+                                      float temp_c, float wind_x_ms, float wind_y_ms, float snow_01, float mud_01,
+                                      int32_t set_month = -1, int32_t set_day = -1, int32_t set_world_hour = -1);
+
+    // Structured War Goals API (5 WarGoalTypes, validation, candidates & progress)
+    Array get_war_goal_candidate_regions(int32_t actor_id, int32_t target_id, int32_t goal_type) const;
+    Dictionary validate_war_goal(int32_t actor_id, int32_t target_id, int32_t goal_type,
+                                 const PackedInt32Array &target_region_ids, int32_t beneficiary_id = 0) const;
+    Dictionary cmd_declare_war_with_goal(int32_t actor_id, int32_t target_id, int32_t goal_type,
+                                         const PackedInt32Array &target_region_ids, int32_t beneficiary_id = 0);
+    Dictionary get_war_goal_info(int32_t war_id) const;
+    Array get_active_reparations_snapshot(int32_t country_id = 0) const;
     PackedFloat32Array render_step_and_draw_tactical(const RID &canvas_item, float delta, float time_sec,
                                                      const Rect2 &cam_rect, float zoom, float map_scale,
                                                      int32_t player_cid, const Vector2 &mouse_world,

@@ -43,6 +43,8 @@ var _zoom_val_lbl: Label
 var _relief_opt: OptionButton
 var _sea_opt: OptionButton
 var _flag_fill_opt: OptionButton
+var _weather_opt: OptionButton
+var _day_night_check: CheckBox
 var _fs_check: CheckBox
 
 
@@ -563,6 +565,36 @@ func _build_ui() -> void:
 	)
 	fr.add_child(_flag_fill_opt)
 
+	var wr := HBoxContainer.new()
+	wr.add_theme_constant_override("separation", 8)
+	gvb.add_child(wr)
+	var wl := Label.new()
+	wl.text = "Погода и облака:"
+	wl.custom_minimum_size = Vector2(230, 0)
+	DesignTokens.apply_ui(wl, 12, "regular", DesignTokens.TEXT_PRIMARY)
+	wr.add_child(wl)
+	_weather_opt = OptionButton.new()
+	_weather_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_weather_opt.add_item("Выкл (чистая карта)", 0)
+	_weather_opt.add_item("Обычный (облака и сезоны)", 1)
+	_weather_opt.add_item("Высокий (облака, сезоны, дождь/снег с ветром)", 2)
+	_weather_opt.tooltip_text = "Только визуальный слой — боевые и погодные модификаторы симуляции всегда едины в SP и MP."
+	_weather_opt.item_selected.connect(func(idx: int):
+		GameBridge.set_weather_visual_quality(idx)
+		AudioSynth.play_click()
+	)
+	wr.add_child(_weather_opt)
+
+	_day_night_check = CheckBox.new()
+	_day_night_check.text = "Смена дня и ночи (визуал, авто-антистроб на 4x–5x)"
+	_day_night_check.tooltip_text = "Визуальный терминатор и огни городов. Не влияет на боевые модификаторы и state_hash."
+	DesignTokens.apply_ui(_day_night_check, 12, "medium", DesignTokens.TEXT_PRIMARY)
+	_day_night_check.toggled.connect(func(on: bool):
+		GameBridge.set_day_night_visual_enabled(on)
+		AudioSynth.play_click()
+	)
+	gvb.add_child(_day_night_check)
+
 	_fs_check = CheckBox.new()
 	_fs_check.text = "Полноэкранный режим (переключение: %s)" % KeybindManager.get_badge_text("sys_fullscreen")
 	DesignTokens.apply_ui(_fs_check, 12, "medium", DesignTokens.TEXT_PRIMARY)
@@ -638,6 +670,10 @@ func _sync_general_controls() -> void:
 		_sea_opt.selected = clampi(GameBridge.sea_animation_quality, 0, 2)
 	if _flag_fill_opt != null:
 		_flag_fill_opt.selected = 1 if GameBridge.map_flag_fill_global else 0
+	if _weather_opt != null:
+		_weather_opt.selected = clampi(GameBridge.weather_visual_quality, 0, 2)
+	if _day_night_check != null:
+		_day_night_check.set_pressed_no_signal(GameBridge.day_night_visual_enabled)
 	if _fs_check != null:
 		var wm := DisplayServer.window_get_mode()
 		_fs_check.set_pressed_no_signal(wm == DisplayServer.WINDOW_MODE_FULLSCREEN or wm == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN)

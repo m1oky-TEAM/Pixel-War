@@ -83,3 +83,23 @@ pw_camera_zoom={
 "type": "float",
 "value": 1.0
 }
+pw_weather_quality={
+"type": "int",
+"value": 2
+}
+pw_day_night_enabled={
+"type": "int",
+"value": 1
+}
+pw_visual_world_hour={
+"type": "float",
+"value": 0.0
+}
+pw_solar_decl_rad={
+"type": "float",
+"value": -0.39
+}
+pw_season_year_frac={
+"type": "float",
+"value": 0.0
+}

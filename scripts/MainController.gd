@@ -10,6 +10,7 @@ const QuickHelpDialogScript := preload("res://scripts/ui/QuickHelpDialog.gd")
 const UnionDialogScript := preload("res://scripts/ui/UnionDialog.gd")
 
 var map_ctrl: WorldMapController
+var weather_precip_overlay: ColorRect
 var city_overlay: CityOverlay
 var menu_lobby: MainMenuLobby
 var custom_editor: CustomMapEditorUI
@@ -62,6 +63,16 @@ func _ready() -> void:
 	map_ctrl.name = "WorldMapController"
 	map_ctrl.visible = false
 	world_root.add_child(map_ctrl)
+
+	# Single-pass GPU Precipitation Overlay (slanted rain/snow/dust by wind) BEHIND city names & HUD!
+	weather_precip_overlay = ColorRect.new()
+	weather_precip_overlay.name = "WeatherPrecipOverlay"
+	weather_precip_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	weather_precip_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	weather_precip_overlay.color = Color(1.0, 1.0, 1.0, 1.0)
+	weather_precip_overlay.visible = false
+	ui_layer.add_child(weather_precip_overlay)
+	map_ctrl.set_weather_precip_overlay(weather_precip_overlay)
 
 	# Screen-space CityOverlay mounted FIRST inside UILayer so labels stay crisp at native px
 	# while ALWAYS rendering cleanly BEHIND HUD panels and dialogs!
@@ -168,6 +179,26 @@ func _ready() -> void:
 		map_ctrl.capital_region_picked.connect(func(rid: int):
 			if passport_dlg != null and passport_dlg.has_method("on_map_capital_picked"):
 				passport_dlg.on_map_capital_picked(rid)
+		)
+	if country_action_dlg != null and country_action_dlg.has_signal("pick_war_goal_region_requested"):
+		country_action_dlg.pick_war_goal_region_requested.connect(func(target_cid: int):
+			if map_ctrl != null and map_ctrl.has_method("start_war_goal_region_pick_mode"):
+				map_ctrl.start_war_goal_region_pick_mode(target_cid)
+		)
+	if map_ctrl != null and map_ctrl.has_signal("war_goal_region_picked"):
+		map_ctrl.war_goal_region_picked.connect(func(rid: int):
+			if country_action_dlg != null and country_action_dlg.has_method("on_map_war_goal_region_picked"):
+				country_action_dlg.on_map_war_goal_region_picked(rid)
+		)
+	if war_analyzer_dlg != null and war_analyzer_dlg.has_signal("war_goal_highlight_changed"):
+		war_analyzer_dlg.war_goal_highlight_changed.connect(func(rids: PackedInt32Array):
+			if map_ctrl != null and map_ctrl.has_method("set_war_goal_highlight_regions"):
+				map_ctrl.set_war_goal_highlight_regions(rids)
+		)
+	if peace_treaty_dlg != null and peace_treaty_dlg.has_signal("war_goal_highlight_changed"):
+		peace_treaty_dlg.war_goal_highlight_changed.connect(func(rids: PackedInt32Array):
+			if map_ctrl != null and map_ctrl.has_method("set_war_goal_highlight_regions"):
+				map_ctrl.set_war_goal_highlight_regions(rids)
 		)
 
 	GameBridge.mp_sync_progress.connect(_on_mp_sync_progress)
@@ -617,6 +648,8 @@ func _on_return_to_menu() -> void:
 	hud.visible = false
 	custom_editor.visible = false
 	_close_all_session_dialogs()
+	if weather_precip_overlay != null:
+		weather_precip_overlay.visible = false
 	city_overlay.visible = false
 	map_ctrl.visible = false
 	if menu_lobby != null and menu_lobby.has_method("reset_to_start_screen"):

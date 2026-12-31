@@ -2931,6 +2931,80 @@ void PixelWarSim::serialize_geo_economy_v10(std::vector<uint8_t> &out_buf) const
     w.pod(kExt2Magic);
     w.pod(static_cast<uint32_t>(ext2_buf.size()));
     w.bytes(ext2_buf.data(), ext2_buf.size());
+
+    // PWSV v13+ WeatherGrid, Sub-day Time, Structured War Goals & Active Reparations ("EXT3", length-prefixed & backward-compatible)
+    constexpr uint32_t kExt3Magic = 0x45585433u; // "EXT3"
+    constexpr uint32_t kExt3Version = 1u;
+    constexpr uint32_t kExt3EndSentinel = 0x33545845u; // "3TXE"
+    std::vector<uint8_t> ext3_buf;
+    ext3_buf.reserve(44000);
+    GeoBinW e3{ext3_buf};
+    e3.pod(kExt3Version);
+
+    // 1. Sub-day clock & WeatherGrid deterministic state
+    e3.pod(world_hour);
+    e3.pod(weather_step_seq);
+    e3.pod(weather_rng_state);
+    e3.pod(static_cast<uint32_t>(weather_fronts.size()));
+    for (const WeatherFront &wf : weather_fronts) {
+        e3.pod(wf.x);
+        e3.pod(wf.y);
+        e3.pod(wf.vx);
+        e3.pod(wf.vy);
+        e3.pod(wf.radius_x);
+        e3.pod(wf.radius_y);
+        e3.pod(wf.intensity);
+        e3.pod(wf.moisture_add);
+        e3.pod(wf.ttl_steps);
+        e3.pod(wf.kind);
+    }
+    // Planar layout of WEATHER_CELLS (4608) for high ZSTD compression ratio
+    e3.pod(static_cast<uint32_t>(WEATHER_CELLS));
+    for (int32_t i = 0; i < WEATHER_CELLS; ++i) e3.pod(weather_cells[static_cast<size_t>(i)].weather_type);
+    for (int32_t i = 0; i < WEATHER_CELLS; ++i) e3.pod(weather_cells[static_cast<size_t>(i)].cloud_q);
+    for (int32_t i = 0; i < WEATHER_CELLS; ++i) e3.pod(weather_cells[static_cast<size_t>(i)].precip_q);
+    for (int32_t i = 0; i < WEATHER_CELLS; ++i) e3.pod(weather_cells[static_cast<size_t>(i)].temp_c);
+    for (int32_t i = 0; i < WEATHER_CELLS; ++i) e3.pod(weather_cells[static_cast<size_t>(i)].wind_x_q);
+    for (int32_t i = 0; i < WEATHER_CELLS; ++i) e3.pod(weather_cells[static_cast<size_t>(i)].wind_y_q);
+    for (int32_t i = 0; i < WEATHER_CELLS; ++i) e3.pod(weather_cells[static_cast<size_t>(i)].snow_q);
+    for (int32_t i = 0; i < WEATHER_CELLS; ++i) e3.pod(weather_cells[static_cast<size_t>(i)].mud_q);
+
+    // 2. Structured WarGoalData per active war (sorted by war_id)
+    std::vector<int32_t> sorted_wids;
+    sorted_wids.reserve(active_wars.size());
+    for (const auto &wkv : active_wars) sorted_wids.push_back(wkv.first);
+    std::sort(sorted_wids.begin(), sorted_wids.end());
+    e3.pod(static_cast<uint32_t>(sorted_wids.size()));
+    for (int32_t wid : sorted_wids) {
+        const WarGoalData &g = active_wars.at(wid).goal_data;
+        e3.pod(wid);
+        e3.pod(static_cast<uint8_t>(g.type));
+        e3.pod(static_cast<uint8_t>(g.status));
+        e3.pod(g.attacker_id);
+        e3.pod(g.defender_id);
+        e3.pod(g.beneficiary_id);
+        e3.pod(g.war_goal_progress);
+        e3.pod(g.required_warscore);
+        e3.pod(g.goal_held_by_attacker);
+        e3.i32_vec(g.target_region_ids);
+    }
+
+    // 3. Active war reparation monthly pacts
+    e3.pod(next_reparation_id);
+    e3.pod(static_cast<uint32_t>(active_reparations.size()));
+    for (const ActiveReparationPact &rp : active_reparations) {
+        e3.pod(rp.id);
+        e3.pod(rp.payer_id);
+        e3.pod(rp.receiver_id);
+        e3.pod(rp.monthly_cents);
+        e3.pod(rp.months_left);
+        e3.pod(rp.next_pay_day);
+    }
+    e3.pod(kExt3EndSentinel);
+
+    w.pod(kExt3Magic);
+    w.pod(static_cast<uint32_t>(ext3_buf.size()));
+    w.bytes(ext3_buf.data(), ext3_buf.size());
 }
 
 bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, size_t &pos) {
@@ -3646,6 +3720,103 @@ bool PixelWarSim::deserialize_geo_economy_v10(const uint8_t *data, size_t size, 
             return false;
         }
         flag_atlas_version++;
+    }
+
+    // Optional PWSV v13+ EXT3 block (absent in v3..v12 saves -> safe deterministic defaults filled on load!)
+    world_hour = 0u;
+    weather_step_seq = 0u;
+    weather_fronts.clear();
+    active_reparations.clear();
+    next_reparation_id = 1;
+    if (r.peek_u32(peek_m) && peek_m == 0x45585433u) {
+        (void)r.pod<uint32_t>();
+        const uint32_t ext3_len = r.pod<uint32_t>();
+        if (!r.ok || r.pos + static_cast<size_t>(ext3_len) > size) { r.ok = false; return false; }
+        const size_t ext3_end = r.pos + static_cast<size_t>(ext3_len);
+        const uint32_t ext3_ver = r.pod<uint32_t>();
+        if (!r.ok || ext3_ver != 1u) { r.ok = false; return false; }
+
+        world_hour = static_cast<uint8_t>(r.pod<uint8_t>() % 24u);
+        weather_step_seq = r.pod<uint32_t>();
+        weather_rng_state = r.pod<uint64_t>();
+        uint32_t f_n = r.pod<uint32_t>();
+        if (!r.check_count(f_n, 256u)) return false;
+        weather_fronts.resize(f_n);
+        for (uint32_t i = 0; i < f_n && r.ok; ++i) {
+            WeatherFront &wf = weather_fronts[i];
+            wf.x = r.pod<float>();
+            wf.y = r.pod<float>();
+            wf.vx = r.pod<float>();
+            wf.vy = r.pod<float>();
+            wf.radius_x = r.pod<float>();
+            wf.radius_y = r.pod<float>();
+            wf.intensity = r.pod<float>();
+            wf.moisture_add = r.pod<float>();
+            wf.ttl_steps = r.pod<int16_t>();
+            wf.kind = r.pod<uint8_t>();
+        }
+        uint32_t wc_n = r.pod<uint32_t>();
+        if (!r.ok || wc_n != static_cast<uint32_t>(WEATHER_CELLS)) { r.ok = false; return false; }
+        for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) weather_cells[static_cast<size_t>(i)].weather_type = std::min<uint8_t>(r.pod<uint8_t>(), 7u);
+        for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) weather_cells[static_cast<size_t>(i)].cloud_q = r.pod<uint8_t>();
+        for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) weather_cells[static_cast<size_t>(i)].precip_q = r.pod<uint8_t>();
+        for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) weather_cells[static_cast<size_t>(i)].temp_c = r.pod<int8_t>();
+        for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) weather_cells[static_cast<size_t>(i)].wind_x_q = r.pod<int8_t>();
+        for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) weather_cells[static_cast<size_t>(i)].wind_y_q = r.pod<int8_t>();
+        for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) weather_cells[static_cast<size_t>(i)].snow_q = r.pod<uint8_t>();
+        for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) weather_cells[static_cast<size_t>(i)].mud_q = r.pod<uint8_t>();
+
+        uint32_t wg_n = r.pod<uint32_t>();
+        if (!r.check_count(wg_n, 2048u)) return false;
+        for (uint32_t i = 0; i < wg_n && r.ok; ++i) {
+            int32_t wid = r.pod<int32_t>();
+            uint8_t gt = r.pod<uint8_t>();
+            uint8_t gs = r.pod<uint8_t>();
+            int32_t atk = r.pod<int32_t>();
+            int32_t def = r.pod<int32_t>();
+            int32_t ben = r.pod<int32_t>();
+            float prog = r.pod<float>();
+            int32_t req = r.pod<int32_t>();
+            bool held = r.pod<bool>();
+            std::vector<int32_t> rids = r.i32_vec();
+            auto wit = active_wars.find(wid);
+            if (r.ok && wit != active_wars.end()) {
+                WarGoalData &g = wit->second.goal_data;
+                g.type = static_cast<WarGoalType>(std::min<uint8_t>(gt, 4u));
+                g.status = static_cast<WarGoalStatus>(std::min<uint8_t>(gs, 2u));
+                g.attacker_id = atk;
+                g.defender_id = def;
+                g.beneficiary_id = ben;
+                g.war_goal_progress = std::isfinite(prog) ? std::clamp(prog, -40.0f, 60.0f) : 0.0f;
+                g.required_warscore = std::clamp(req, 10, 100);
+                g.goal_held_by_attacker = held;
+                g.target_region_ids = std::move(rids);
+            }
+        }
+
+        next_reparation_id = std::max<int32_t>(1, r.pod<int32_t>());
+        uint32_t rp_n = r.pod<uint32_t>();
+        if (!r.check_count(rp_n, 2048u)) return false;
+        active_reparations.reserve(rp_n);
+        for (uint32_t i = 0; i < rp_n && r.ok; ++i) {
+            ActiveReparationPact rp;
+            rp.id = r.pod<int32_t>();
+            rp.payer_id = r.pod<int32_t>();
+            rp.receiver_id = r.pod<int32_t>();
+            rp.monthly_cents = r.pod<int64_t>();
+            rp.months_left = r.pod<int32_t>();
+            rp.next_pay_day = r.pod<int32_t>();
+            if (r.ok && rp.months_left > 0 && rp.monthly_cents > 0) {
+                active_reparations.push_back(rp);
+            }
+        }
+
+        uint32_t end3 = r.pod<uint32_t>();
+        if (!r.ok || end3 != 0x33545845u || r.pos != ext3_end) {
+            r.ok = false;
+            return false;
+        }
+        weather_visual_version++;
     }
     resolve_formables_for_loaded_world();
     sync_all_legacy_from_eco();

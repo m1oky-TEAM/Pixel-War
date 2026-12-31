@@ -9,6 +9,7 @@ extends PanelContainer
 signal peace_requested(winner_id: int, loser_id: int)
 signal country_dossier_requested(cid: int)
 signal ally_help_requested(cid: int)
+signal war_goal_highlight_changed(rids: PackedInt32Array)
 
 var _selected_war_id: int = -1
 var _primary_enemy_id: int = 0
@@ -19,6 +20,12 @@ var _btn_peace_sign: Button
 var _wars_list_box: VBoxContainer
 var _title_lbl: Label
 var _meta_lbl: Label
+var _wg_card: PanelContainer
+var _wg_icon: TextureRect
+var _wg_title_lbl: Label
+var _wg_status_lbl: Label
+var _wg_score_lbl: Label
+var _wg_prog_bar: ProgressBar
 var _atk_box: VBoxContainer
 var _def_box: VBoxContainer
 var _balance_box: VBoxContainer
@@ -28,6 +35,7 @@ var _cap_atk_bar: ProgressBar
 var _cap_def_bar: ProgressBar
 var _cap_atk_lbl: Label
 var _cap_def_lbl: Label
+var _env_box: VBoxContainer
 var _diag_box: VBoxContainer
 var _empty_lbl: Label
 var _content_split: HBoxContainer
@@ -48,6 +56,10 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_fit_to_viewport)
 	_fit_to_viewport()
 	GameBridge.state_updated.connect(_on_state_tick)
+	visibility_changed.connect(func():
+		if not visible:
+			war_goal_highlight_changed.emit(PackedInt32Array())
+	)
 
 
 func _fit_to_viewport() -> void:
@@ -55,11 +67,11 @@ func _fit_to_viewport() -> void:
 	if vp.x < 100.0 or vp.y < 100.0:
 		vp = Vector2(1600, 900)
 	var w := minf(960.0, vp.x - 40.0)
-	var h := minf(650.0, vp.y - 56.0)
+	var h := minf(560.0, vp.y - 160.0)
 	offset_left = -w * 0.5
 	offset_right = w * 0.5
-	offset_top = -h * 0.5
-	offset_bottom = h * 0.5
+	offset_top = -h * 0.5 - 38.0
+	offset_bottom = h * 0.5 - 38.0
 
 
 func _make_style(bg: Color, border: Color, radius: int = 1, px: float = 10.0, py: float = 7.0) -> StyleBoxFlat:
@@ -123,6 +135,7 @@ func _build_ui() -> void:
 	DesignTokens.style_button(close_b, "ghost", 3, 2)
 	close_b.pressed.connect(func():
 		visible = false
+		war_goal_highlight_changed.emit(PackedInt32Array())
 		AudioSynth.play_click()
 	)
 	hdr.add_child(close_b)
@@ -182,6 +195,66 @@ func _build_ui() -> void:
 	rvb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rvb.add_theme_constant_override("separation", 10)
 	rscroll.add_child(rvb)
+
+	# 0. Active War Goal Progress Card
+	_wg_card = PanelContainer.new()
+	_wg_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_wg_card.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_RECESSED, DesignTokens.ACCENT_AMBER, 3, 1, 1, 1, 1, 10, 7))
+	rvb.add_child(_wg_card)
+
+	var wg_vb := VBoxContainer.new()
+	wg_vb.add_theme_constant_override("separation", 5)
+	_wg_card.add_child(wg_vb)
+
+	var wg_hdr := HBoxContainer.new()
+	wg_hdr.add_theme_constant_override("separation", 8)
+	wg_vb.add_child(wg_hdr)
+
+	_wg_icon = TextureRect.new()
+	_wg_icon.texture = IconLibrary.get_icon("wargoal_conquer")
+	_wg_icon.custom_minimum_size = Vector2(18, 18)
+	_wg_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_wg_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_wg_icon.modulate = DesignTokens.ACCENT_AMBER
+	wg_hdr.add_child(_wg_icon)
+
+	_wg_title_lbl = Label.new()
+	_wg_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_wg_title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	DesignTokens.apply_display(_wg_title_lbl, 11, true, DesignTokens.TEXT_PRIMARY)
+	wg_hdr.add_child(_wg_title_lbl)
+
+	_wg_status_lbl = Label.new()
+	DesignTokens.apply_mono(_wg_status_lbl, 10, true, DesignTokens.ACCENT_AMBER)
+	wg_hdr.add_child(_wg_status_lbl)
+
+	_wg_prog_bar = ProgressBar.new()
+	_wg_prog_bar.max_value = 100.0
+	_wg_prog_bar.show_percentage = false
+	_wg_prog_bar.custom_minimum_size = Vector2(0, 9)
+	_wg_prog_bar.add_theme_stylebox_override("background", DesignTokens.make_progress_bg())
+	_wg_prog_bar.add_theme_stylebox_override("fill", DesignTokens.make_progress_fill(DesignTokens.ACCENT_AMBER))
+	wg_vb.add_child(_wg_prog_bar)
+
+	_wg_score_lbl = Label.new()
+	DesignTokens.apply_mono(_wg_score_lbl, 10, false, DesignTokens.TEXT_SECONDARY)
+	wg_vb.add_child(_wg_score_lbl)
+
+	# 0.5. Combat Environment Modifiers (Terrain / Weather / Season / Time / Wind) — visible immediately without scrolling!
+	var env_card := PanelContainer.new()
+	env_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	env_card.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(10, 7))
+	rvb.add_child(env_card)
+	var evb := VBoxContainer.new()
+	evb.add_theme_constant_override("separation", 4)
+	env_card.add_child(evb)
+	var eh := Label.new()
+	eh.text = "УСЛОВИЯ БОЯ НА ФРОНТЕ (РЕЛЬЕФ / ПОГОДА / СЕЗОН / ВРЕМЯ СУТОК)"
+	DesignTokens.apply_display(eh, 10, true, DesignTokens.ACCENT_AMBER)
+	evb.add_child(eh)
+	_env_box = VBoxContainer.new()
+	_env_box.add_theme_constant_override("separation", 4)
+	evb.add_child(_env_box)
 
 	# 1. Two-column Belligerents (Attackers vs Defenders with Join Reasons!)
 	var sides_row := HBoxContainer.new()
@@ -478,6 +551,7 @@ func refresh(force: bool = false) -> void:
 		_selected_war_id = -1
 		_last_wars_sig = "empty"
 		_last_detail_sig = "empty"
+		war_goal_highlight_changed.emit(PackedInt32Array())
 		return
 
 	_empty_lbl.visible = false
@@ -524,7 +598,9 @@ func refresh(force: bool = false) -> void:
 	var dt: Dictionary = cur_war.get("def_totals", {})
 	var caps: Array = cur_war.get("captured_cities", [])
 	var diags: Array = cur_war.get("front_analysis", [])
-	var detail_sig := "%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d" % [
+	var wg_info: Dictionary = cur_war.get("war_goal_info", {})
+	var battles: Array = GameBridge.sim.call("get_active_battles") if GameBridge.sim.has_method("get_active_battles") else []
+	var detail_sig := "%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d" % [
 		_selected_war_id,
 		int(cur_war.get("duration_days", 0)),
 		(cur_war.get("attackers", []) as Array).size(),
@@ -538,16 +614,44 @@ func refresh(force: bool = false) -> void:
 		int(at.get("manpower_lost", 0)), int(dt.get("manpower_lost", 0)),
 		int(at.get("equipment_lost", 0)), int(dt.get("equipment_lost", 0)),
 		int(at.get("capitulation_pct", 0.0)), int(dt.get("capitulation_pct", 0.0)),
-		(caps.size() * 100 + diags.size() * 2 + (1 if bool(cur_war.get("can_sign_peace", false)) else 0))
+		(caps.size() * 100 + diags.size() * 2 + (1 if bool(cur_war.get("can_sign_peace", false)) else 0)),
+		int(round(float(wg_info.get("war_goal_progress", 0.0)) * 10.0)),
+		int(wg_info.get("effective_warscore", 0)),
+		battles.size()
 	]
 	if not force and detail_sig == _last_detail_sig:
 		return
 	_last_detail_sig = detail_sig
 
 	_title_lbl.text = str(cur_war.get("name", ""))
-	_meta_lbl.text = "Цель: %s | Начало: %s (%d дн.)" % [
-		str(cur_war.get("war_goal_ru", "")), str(cur_war.get("started_date", "")), int(cur_war.get("duration_days", 0))
+	_meta_lbl.text = "Начало: %s (%d дн.)" % [
+		str(cur_war.get("started_date", "")), int(cur_war.get("duration_days", 0))
 	]
+
+	# Populate War Goal card + target region map highlight
+	var wg_valid := bool(wg_info.get("valid", false))
+	if _wg_card != null:
+		_wg_card.visible = wg_valid
+		if wg_valid:
+			var wgt := int(wg_info.get("type", 0))
+			var wg_icons := ["wargoal_conquer", "wargoal_annex", "wargoal_puppet", "wargoal_reparations", "wargoal_liberate"]
+			_wg_icon.texture = IconLibrary.get_icon(wg_icons[clampi(wgt, 0, wg_icons.size() - 1)])
+			_wg_title_lbl.text = "ЦЕЛЬ ВОЙНЫ: %s" % str(wg_info.get("short_ru", cur_war.get("war_goal_ru", "")))
+			var st_ru := str(wg_info.get("status_ru", "Активна"))
+			var st_code := int(wg_info.get("status", 0))
+			_wg_status_lbl.text = st_ru.to_upper()
+			_wg_status_lbl.add_theme_color_override("font_color", DesignTokens.ACCENT_GREEN if st_code == 1 else (DesignTokens.ACCENT_RED if st_code == 2 else DesignTokens.ACCENT_AMBER))
+			var wg_prog := float(wg_info.get("war_goal_progress", 0.0))
+			var eff_ws := int(wg_info.get("effective_warscore", 0))
+			var req_ws := int(wg_info.get("required_warscore", 50))
+			var held := bool(wg_info.get("goal_held_by_attacker", false))
+			_wg_prog_bar.value = clampf((float(eff_ws) / maxf(1.0, float(req_ws))) * 100.0, 0.0, 100.0)
+			_wg_score_lbl.text = "Счёт войны: %d%% / требуется %d%%  |  Тикающий бонус цели: %+.1f%% (%s)" % [
+				eff_ws, req_ws, wg_prog, "цель удерживается" if held else "цель не захвачена"
+			]
+	if visible:
+		var hl_rids: PackedInt32Array = wg_info.get("target_region_ids", PackedInt32Array()) if wg_valid else PackedInt32Array()
+		war_goal_highlight_changed.emit(hl_rids)
 
 	_populate_side_box(_atk_box, cur_war.get("attackers", []))
 	_populate_side_box(_def_box, cur_war.get("defenders", []))
@@ -608,6 +712,54 @@ func refresh(force: bool = false) -> void:
 	else:
 		_btn_peace_sign.tooltip_text = "Доступно при перевесе >= 70%% или готовности врага к миру (сейчас: %d%%)" % int(cur_war.get("primary_enemy_cap_pct", 0))
 
+	# Populate Frontline Combat Environment Modifiers
+	if _env_box != null:
+		_clear_box(_env_box)
+		var side_ids: Dictionary = {}
+		for p in cur_war.get("attackers", []):
+			side_ids[int(p.get("country_id", 0))] = true
+		for p in cur_war.get("defenders", []):
+			side_ids[int(p.get("country_id", 0))] = true
+		var war_battles: Array = []
+		for b in battles:
+			if side_ids.has(int(b.get("attacker_id", 0))) and side_ids.has(int(b.get("defender_id", 0))):
+				war_battles.append(b)
+		if war_battles.is_empty():
+			# Fallback: show current environmental modifiers in the primary war theater (defender capital)
+			var def_list: Array = cur_war.get("defenders", [])
+			var theater_env: Dictionary = {}
+			if not def_list.is_empty():
+				var dcid := int(def_list[0].get("country_id", 0))
+				var dcinfo: Dictionary = GameBridge.sim.call("get_country_info", dcid)
+				if not dcinfo.is_empty() and GameBridge.sim.has_method("get_env_modifiers_at_cell"):
+					theater_env = GameBridge.sim.call("get_env_modifiers_at_cell", float(dcinfo.get("cap_x", 0.0)), float(dcinfo.get("cap_y", 0.0)), 0, false, false, 1, true, 100.0)
+			var rtl := RichTextLabel.new()
+			rtl.bbcode_enabled = true
+			rtl.fit_content = true
+			rtl.scroll_active = false
+			rtl.add_theme_font_override("normal_font", IconLibrary.get_mono_font(false))
+			rtl.add_theme_font_size_override("normal_font_size", 11)
+			if not theater_env.is_empty():
+				rtl.text = "ТВД (нет активных боёв сейчас): " + _format_env_line_bbcode(theater_env)
+			else:
+				rtl.text = "[color=#9BA398]Активных столкновений в данном тике нет.[/color]"
+			_env_box.add_child(rtl)
+		else:
+			for i in range(mini(war_battles.size(), 4)):
+				var b: Dictionary = war_battles[i]
+				var env: Dictionary = b.get("env", {})
+				var pc := PanelContainer.new()
+				pc.add_theme_stylebox_override("panel", DesignTokens.make_flat_edges(DesignTokens.BG_ELEVATED, DesignTokens.BORDER_GRID, 2, 1, 1, 1, 1, 8, 4))
+				var rtl := RichTextLabel.new()
+				rtl.bbcode_enabled = true
+				rtl.fit_content = true
+				rtl.scroll_active = false
+				rtl.add_theme_font_override("normal_font", IconLibrary.get_mono_font(false))
+				rtl.add_theme_font_size_override("normal_font_size", 10)
+				rtl.text = "Сектор #%d: %s" % [i + 1, _format_env_line_bbcode(env)]
+				pc.add_child(rtl)
+				_env_box.add_child(pc)
+
 	_clear_box(_diag_box)
 	for dg in diags:
 		var kind := str(dg.get("kind", "warn"))
@@ -620,3 +772,26 @@ func refresh(force: bool = false) -> void:
 		DesignTokens.apply_ui(dl, 11, "regular", DesignTokens.TEXT_PRIMARY)
 		pc.add_child(dl)
 		_diag_box.add_child(pc)
+
+
+func _fmt_pct_chip(label: String, pct: int) -> String:
+	if pct == 0:
+		return "[color=#9BA398]%s: 0%%[/color]" % label
+	var col := "#58B872" if pct > 0 else ("#E05252" if pct <= -20 else "#E09C28")
+	return "[color=%s]%s: %+d%%[/color]" % [col, label, pct]
+
+
+func _format_env_line_bbcode(env: Dictionary) -> String:
+	var parts: Array[String] = []
+	parts.append(_fmt_pct_chip(str(env.get("terrain_ru", "Рельеф")), int(env.get("terrain_atk_pct", 0))))
+	parts.append(_fmt_pct_chip(str(env.get("weather_ru", "Погода")), int(env.get("weather_atk_pct", 0))))
+	parts.append(_fmt_pct_chip(str(env.get("season_ru", "Сезон")), int(env.get("season_atk_pct", 0))))
+	parts.append(_fmt_pct_chip(str(env.get("day_phase_ru", "Время")), int(env.get("time_atk_pct", 0))))
+	var wms := float(env.get("wind_ms", 0.0))
+	var wcol := "#E09C28" if wms >= 10.0 else "#9BA398"
+	parts.append("[color=%s]Ветер: %.0f м/с[/color]" % [wcol, wms])
+	var atk_m := int(round(float(env.get("atk_mult", 1.0)) * 100.0))
+	var def_m := int(round(float(env.get("def_mult", 1.0)) * 100.0))
+	var spd_m := int(round(float(env.get("spd_mult", 1.0)) * 100.0))
+	parts.append("[color=#D6DDD2]Итог Атк %d%% / Защ %d%% / Скор %d%%[/color]" % [atk_m, def_m, spd_m])
+	return "  |  ".join(parts)

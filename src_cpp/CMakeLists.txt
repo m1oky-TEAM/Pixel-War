@@ -44,6 +44,7 @@ set(PIXELWAR_SOURCES
     src/geo_economy_catalog.cpp
     src/geo_economy_sim.cpp
     src/geo_diplomacy_sim.cpp
+    src/weather_war_sim.cpp
     src/mp_sync.cpp
 )
 

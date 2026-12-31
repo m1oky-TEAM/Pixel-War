@@ -17,7 +17,7 @@ namespace godot {
 
 namespace {
 
-static constexpr int32_t PW_NET_PROTOCOL_VERSION = 16;
+static constexpr int32_t PW_NET_PROTOCOL_VERSION = 17;
 static constexpr uint32_t PWSN_MAGIC = 0x4E535750u; // "PWSN" (RLE + ZSTD compact network snapshot)
 static constexpr uint32_t PWSN_VERSION = 1u;
 static constexpr uint8_t RSUB_CELLS = 1;
@@ -36,6 +36,7 @@ static constexpr uint8_t RSUB_WARS_AND_ALLIANCES = 13;
 static constexpr uint8_t RSUB_NUKE_EVENTS = 14;
 static constexpr uint8_t RSUB_SANDBOX = 15;
 static constexpr uint8_t RSUB_TERRITORY_OPS = 16;
+static constexpr uint8_t RSUB_WEATHER = 17;
 
 inline bool mp_point_in_polygon(float px, float py, const std::vector<float> &vx, const std::vector<float> &vy) {
     const size_t n = vx.size();
@@ -379,7 +380,7 @@ String PixelWarSim::get_core_build_hash() const {
     if (cached_hash.empty()) {
         uint64_t h = 14695981039346656037ULL;
         h = fnv_mix(h, static_cast<uint64_t>(PW_NET_PROTOCOL_VERSION));
-        h = fnv_mix(h, static_cast<uint64_t>(12u)); // PWSV_VERSION = 12
+        h = fnv_mix(h, static_cast<uint64_t>(13u)); // PWSV_VERSION = 13
         h = fnv_mix(h, static_cast<uint64_t>(COMMODITY_COUNT));
         h = fnv_mix(h, static_cast<uint64_t>(sizeof(CountryEcoProfile)));
         h = fnv_mix(h, static_cast<uint64_t>(sizeof(RelationModifier)));
@@ -568,6 +569,19 @@ Dictionary PixelWarSim::compute_subsystem_hashes() const {
         }
     }
 
+    // WeatherGrid deterministic hash (mixed into map_h and exposed separately!)
+    uint64_t weather_h = 14695981039346656037ULL;
+    weather_h = fnv_mix(weather_h, static_cast<uint64_t>(weather_step_seq));
+    weather_h = fnv_mix(weather_h, weather_rng_state);
+    for (int32_t i = 0; i < WEATHER_CELLS; ++i) {
+        const WeatherCell &wc = weather_cells[static_cast<size_t>(i)];
+        uint64_t packed = 0ULL;
+        static_assert(sizeof(WeatherCell) == sizeof(uint64_t), "WeatherCell must be 8 bytes");
+        std::memcpy(&packed, &wc, sizeof(uint64_t));
+        weather_h = fnv_mix(weather_h, packed);
+    }
+    map_h = fnv_mix(map_h, weather_h);
+
     // 2. UNITS HASH (order-independent over authoritative reliable unit roster/state)
     uint64_t u_sum = 0, u_xor = 0;
     for (const UnitData &u : units.dense()) {
@@ -636,6 +650,14 @@ Dictionary PixelWarSim::compute_subsystem_hashes() const {
     for (const auto &tf : transfer_offers) {
         eco_h = fnv_mix(eco_h, static_cast<uint64_t>(tf.id));
         eco_h = fnv_mix(eco_h, static_cast<uint64_t>(tf.status));
+    }
+    eco_h = fnv_mix(eco_h, static_cast<uint64_t>(active_reparations.size()));
+    for (const ActiveReparationPact &rp : active_reparations) {
+        eco_h = fnv_mix(eco_h, static_cast<uint64_t>(rp.id));
+        eco_h = fnv_mix(eco_h, static_cast<uint64_t>(rp.payer_id));
+        eco_h = fnv_mix(eco_h, static_cast<uint64_t>(rp.receiver_id));
+        eco_h = fnv_mix(eco_h, static_cast<uint64_t>(rp.monthly_cents));
+        eco_h = fnv_mix(eco_h, static_cast<uint64_t>(rp.months_left));
     }
     eco_h = fnv_mix(eco_h, compute_sandbox_hash());
 
@@ -733,6 +755,31 @@ Dictionary PixelWarSim::compute_subsystem_hashes() const {
         diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(pr.id));
         diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(pr.status));
     }
+    // Include active WarGoals in diplo_hash (order-independent over active_wars)
+    {
+        uint64_t wg_sum = 0, wg_xor = 0;
+        for (const auto &wkv : active_wars) {
+            const WarRecord &wr = wkv.second;
+            const WarGoalData &g = wr.goal_data;
+            uint64_t wh = fnv_mix(14695981039346656037ULL, static_cast<uint64_t>(wr.id));
+            wh = fnv_mix(wh, static_cast<uint64_t>(g.type));
+            wh = fnv_mix(wh, static_cast<uint64_t>(g.status));
+            wh = fnv_mix(wh, static_cast<uint64_t>(g.attacker_id));
+            wh = fnv_mix(wh, static_cast<uint64_t>(g.defender_id));
+            wh = fnv_mix(wh, static_cast<uint64_t>(g.beneficiary_id));
+            wh = fnv_mix(wh, static_cast<uint64_t>(std::lround(g.war_goal_progress * 10.0f)));
+            wh = fnv_mix(wh, static_cast<uint64_t>(g.required_warscore));
+            wh = fnv_mix(wh, g.goal_held_by_attacker ? 1ULL : 0ULL);
+            wh = fnv_mix(wh, static_cast<uint64_t>(g.target_region_ids.size()));
+            for (int32_t rid : g.target_region_ids) wh = fnv_mix(wh, static_cast<uint64_t>(rid));
+            uint64_t wm = splitmix64(wh);
+            wg_sum += wm;
+            wg_xor ^= wm;
+        }
+        diplo_h = fnv_mix(diplo_h, static_cast<uint64_t>(active_wars.size()));
+        diplo_h = fnv_mix(diplo_h, wg_sum);
+        diplo_h = fnv_mix(diplo_h, wg_xor);
+    }
 
     // 5. RNG / CLOCK HASH
     uint64_t rng_h = 14695981039346656037ULL;
@@ -741,6 +788,7 @@ Dictionary PixelWarSim::compute_subsystem_hashes() const {
     rng_h = fnv_mix(rng_h, static_cast<uint64_t>(game_year));
     rng_h = fnv_mix(rng_h, static_cast<uint64_t>(game_month));
     rng_h = fnv_mix(rng_h, static_cast<uint64_t>(game_day));
+    rng_h = fnv_mix(rng_h, static_cast<uint64_t>(world_hour));
     rng_h = fnv_mix(rng_h, next_unit_id);
 
     uint64_t total_h = 14695981039346656037ULL;
@@ -754,6 +802,7 @@ Dictionary PixelWarSim::compute_subsystem_hashes() const {
     d["sim_tick"] = static_cast<int64_t>(sim_tick);
     d["state_hash"] = static_cast<int64_t>(total_h);
     d["map_hash"] = static_cast<int64_t>(map_h);
+    d["weather_hash"] = static_cast<int64_t>(weather_h);
     d["units_hash"] = static_cast<int64_t>(units_h);
     d["eco_hash"] = static_cast<int64_t>(eco_h);
     d["diplo_hash"] = static_cast<int64_t>(diplo_h);
@@ -1061,6 +1110,14 @@ void PixelWarSim::reset_network_delta_trackers() {
 
     net_last_wars_alliances_hash = compute_wars_alliances_sync_hash();
     net_last_sandbox_hash = compute_sandbox_hash();
+    net_last_weather_seq = weather_step_seq;
+    net_last_world_hour = world_hour;
+    net_last_weather_cells = weather_cells;
+    net_weather_has_baseline = true;
+    net_weather_force_full = false;
+    net_last_weather_day = total_sim_days;
+    net_weather_bytes_sent = 0;
+    net_weather_packets_sent = 0;
 }
 
 uint64_t PixelWarSim::compute_wars_alliances_sync_hash() const {
@@ -1081,11 +1138,31 @@ uint64_t PixelWarSim::compute_wars_alliances_sync_hash() const {
             wh = fnv_mix(wh, static_cast<uint64_t>(p.divisions_lost));
         }
         wh = fnv_mix(wh, static_cast<uint64_t>(wkv.second.captured_city_controllers.size()));
+        const WarGoalData &g = wkv.second.goal_data;
+        wh = fnv_mix(wh, static_cast<uint64_t>(g.type));
+        wh = fnv_mix(wh, static_cast<uint64_t>(g.status));
+        wh = fnv_mix(wh, static_cast<uint64_t>(g.attacker_id));
+        wh = fnv_mix(wh, static_cast<uint64_t>(g.defender_id));
+        wh = fnv_mix(wh, static_cast<uint64_t>(g.beneficiary_id));
+        wh = fnv_mix(wh, static_cast<uint64_t>(std::lround(g.war_goal_progress * 10.0f)));
+        wh = fnv_mix(wh, static_cast<uint64_t>(g.required_warscore));
+        wh = fnv_mix(wh, g.goal_held_by_attacker ? 1ULL : 0ULL);
+        wh = fnv_mix(wh, static_cast<uint64_t>(g.target_region_ids.size()));
+        for (int32_t rid : g.target_region_ids) wh = fnv_mix(wh, static_cast<uint64_t>(rid));
         uint64_t wm = splitmix64(wh);
         aw_sum += wm; aw_xor ^= wm;
     }
     wah = fnv_mix(wah, aw_sum);
     wah = fnv_mix(wah, aw_xor);
+    wah = fnv_mix(wah, static_cast<uint64_t>(active_reparations.size()));
+    for (const ActiveReparationPact &rp : active_reparations) {
+        wah = fnv_mix(wah, static_cast<uint64_t>(rp.id));
+        wah = fnv_mix(wah, static_cast<uint64_t>(rp.payer_id));
+        wah = fnv_mix(wah, static_cast<uint64_t>(rp.receiver_id));
+        wah = fnv_mix(wah, static_cast<uint64_t>(rp.monthly_cents));
+        wah = fnv_mix(wah, static_cast<uint64_t>(rp.months_left));
+        wah = fnv_mix(wah, static_cast<uint64_t>(rp.next_pay_day));
+    }
     wah = fnv_mix(wah, static_cast<uint64_t>(pending_peace_conferences.size()));
     for (const auto &pc : pending_peace_conferences) {
         wah = fnv_mix(wah, static_cast<uint64_t>(pc.id));
@@ -1808,6 +1885,7 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
             w.pod(game_year);
             w.pod(game_month);
             w.pod(game_day);
+            w.pod(world_hour);
             w.pod(next_unit_id);
             w.pod(active_random_seed);
             w.pod(static_cast<uint16_t>(cnt));
@@ -1980,6 +2058,26 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
                     w.pod(ck.first);
                     w.pod(ck.second);
                 }
+                const WarGoalData &g = wr.goal_data;
+                w.pod(static_cast<uint8_t>(g.type));
+                w.pod(static_cast<uint8_t>(g.status));
+                w.pod(g.attacker_id);
+                w.pod(g.defender_id);
+                w.pod(g.beneficiary_id);
+                w.pod(g.war_goal_progress);
+                w.pod(g.required_warscore);
+                w.pod(g.goal_held_by_attacker);
+                w.i32_vec(g.target_region_ids);
+            }
+            w.pod(static_cast<uint16_t>(std::min<size_t>(active_reparations.size(), 128)));
+            for (size_t i = 0; i < std::min<size_t>(active_reparations.size(), 128); ++i) {
+                const ActiveReparationPact &rp = active_reparations[i];
+                w.pod(rp.id);
+                w.pod(rp.payer_id);
+                w.pod(rp.receiver_id);
+                w.pod(rp.monthly_cents);
+                w.pod(rp.months_left);
+                w.pod(rp.next_pay_day);
             }
             w.pod(static_cast<uint16_t>(std::min<size_t>(pending_peace_conferences.size(), 64)));
             for (size_t i = 0; i < std::min<size_t>(pending_peace_conferences.size(), 64); ++i) {
@@ -2432,6 +2530,59 @@ Array PixelWarSim::pop_reliable_sync_packets_ex(bool force_geo_if_dirty, bool al
         push_mtu_safe(w.buf.data(), w.buf.size());
     }
 
+    // 8. RSUB_WEATHER: Authoritative byte-delta planar ZSTD sync of WeatherGrid (emitted ONLY once per weather step — zero per-tick flood, 100% bit-exact!)
+    if (weather_step_seq != net_last_weather_seq) {
+        const int64_t pkts_before = packets.size();
+        MpBinW w;
+        w.pod(RSUB_WEATHER);
+        w.pod(sim_tick);
+        w.pod(world_hour);
+        const uint8_t mode_b = net_weather_has_baseline ? 3u : 1u;
+        w.pod(mode_b);
+        w.pod(weather_step_seq);
+        w.pod(weather_rng_state);
+        const uint16_t fcnt = static_cast<uint16_t>(std::min<size_t>(weather_fronts.size(), 64));
+        w.pod(fcnt);
+        for (uint16_t i = 0; i < fcnt; ++i) {
+            const WeatherFront &wf = weather_fronts[i];
+            w.pod(wf.x); w.pod(wf.y); w.pod(wf.vx); w.pod(wf.vy);
+            w.pod(wf.radius_x); w.pod(wf.radius_y);
+            w.pod(wf.intensity); w.pod(wf.moisture_add);
+            w.pod(wf.ttl_steps); w.pod(wf.kind);
+        }
+        if (mode_b == 3u) {
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(static_cast<uint8_t>(weather_cells[static_cast<size_t>(i)].weather_type - net_last_weather_cells[static_cast<size_t>(i)].weather_type));
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(static_cast<uint8_t>(weather_cells[static_cast<size_t>(i)].cloud_q - net_last_weather_cells[static_cast<size_t>(i)].cloud_q));
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(static_cast<uint8_t>(weather_cells[static_cast<size_t>(i)].precip_q - net_last_weather_cells[static_cast<size_t>(i)].precip_q));
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(static_cast<uint8_t>(static_cast<uint8_t>(weather_cells[static_cast<size_t>(i)].temp_c) - static_cast<uint8_t>(net_last_weather_cells[static_cast<size_t>(i)].temp_c)));
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(static_cast<uint8_t>(static_cast<uint8_t>(weather_cells[static_cast<size_t>(i)].wind_x_q) - static_cast<uint8_t>(net_last_weather_cells[static_cast<size_t>(i)].wind_x_q)));
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(static_cast<uint8_t>(static_cast<uint8_t>(weather_cells[static_cast<size_t>(i)].wind_y_q) - static_cast<uint8_t>(net_last_weather_cells[static_cast<size_t>(i)].wind_y_q)));
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(static_cast<uint8_t>(weather_cells[static_cast<size_t>(i)].snow_q - net_last_weather_cells[static_cast<size_t>(i)].snow_q));
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(static_cast<uint8_t>(weather_cells[static_cast<size_t>(i)].mud_q - net_last_weather_cells[static_cast<size_t>(i)].mud_q));
+        } else {
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(weather_cells[static_cast<size_t>(i)].weather_type);
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(weather_cells[static_cast<size_t>(i)].cloud_q);
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(weather_cells[static_cast<size_t>(i)].precip_q);
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(weather_cells[static_cast<size_t>(i)].temp_c);
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(weather_cells[static_cast<size_t>(i)].wind_x_q);
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(weather_cells[static_cast<size_t>(i)].wind_y_q);
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(weather_cells[static_cast<size_t>(i)].snow_q);
+            for (int32_t i = 0; i < WEATHER_CELLS; ++i) w.pod(weather_cells[static_cast<size_t>(i)].mud_q);
+        }
+        net_last_weather_seq = weather_step_seq;
+        net_last_weather_cells = weather_cells;
+        net_weather_has_baseline = true;
+        net_weather_force_full = false;
+        net_last_weather_day = total_sim_days;
+        net_last_world_hour = world_hour;
+        push_mtu_safe(w.buf.data(), w.buf.size());
+        for (int64_t pi = pkts_before; pi < packets.size(); ++pi) {
+            PackedByteArray pb = packets[pi];
+            net_weather_bytes_sent += static_cast<uint64_t>(pb.size());
+            net_weather_packets_sent++;
+        }
+    }
+
     return packets;
 }
 
@@ -2765,6 +2916,7 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
         game_year = r.pod<int32_t>();
         game_month = r.pod<int32_t>();
         game_day = r.pod<int32_t>();
+        world_hour = static_cast<uint8_t>(r.pod<uint8_t>() % 24u);
         next_unit_id = r.pod<uint64_t>();
         active_random_seed = r.pod<int32_t>();
         uint16_t cnt = r.pod<uint16_t>();
@@ -3402,11 +3554,33 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
                 int32_t ctrl = r.pod<int32_t>();
                 wr.captured_city_controllers[rid] = ctrl;
             }
+            wr.goal_data.type = static_cast<WarGoalType>(std::min<uint8_t>(r.pod<uint8_t>(), 4u));
+            wr.goal_data.status = static_cast<WarGoalStatus>(std::min<uint8_t>(r.pod<uint8_t>(), 2u));
+            wr.goal_data.attacker_id = r.pod<int32_t>();
+            wr.goal_data.defender_id = r.pod<int32_t>();
+            wr.goal_data.beneficiary_id = r.pod<int32_t>();
+            wr.goal_data.war_goal_progress = r.pod<float>();
+            wr.goal_data.required_warscore = r.pod<int32_t>();
+            wr.goal_data.goal_held_by_attacker = r.pod<bool>();
+            wr.goal_data.target_region_ids = r.i32_vec();
             auto oit = active_wars.find(wr.id);
             if (oit != active_wars.end()) {
                 wr.cell_orig_owner = std::move(oit->second.cell_orig_owner);
             }
             next_wars[wr.id] = std::move(wr);
+        }
+        uint16_t rpn = r.pod<uint16_t>();
+        std::vector<ActiveReparationPact> next_reps;
+        next_reps.reserve(rpn);
+        for (uint16_t i = 0; i < rpn && r.ok; ++i) {
+            ActiveReparationPact rp;
+            rp.id = r.pod<int32_t>();
+            rp.payer_id = r.pod<int32_t>();
+            rp.receiver_id = r.pod<int32_t>();
+            rp.monthly_cents = r.pod<int64_t>();
+            rp.months_left = r.pod<int32_t>();
+            rp.next_pay_day = r.pod<int32_t>();
+            next_reps.push_back(rp);
         }
         uint16_t pcn = r.pod<uint16_t>();
         std::vector<PendingPeaceConference> next_pcs;
@@ -3465,6 +3639,7 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
         }
         if (r.ok) {
             active_wars = std::move(next_wars);
+            active_reparations = std::move(next_reps);
             rebuild_active_wars_dense();
             pending_peace_conferences = std::move(next_pcs);
             alliances = std::move(next_al);
@@ -3492,6 +3667,101 @@ bool PixelWarSim::apply_reliable_subpacket_raw(const uint8_t *raw_ptr, size_t ra
             palette_dirty = true;
         }
         return r.ok;
+    }
+
+    if (sub == RSUB_WEATHER) {
+        const uint8_t nhr = r.pod<uint8_t>();
+        const uint8_t mode = r.pod<uint8_t>();
+        if (!r.ok) return false;
+        world_hour = static_cast<uint8_t>(nhr % 24u);
+        if (mode == 0u) {
+            return true;
+        }
+        if (mode == 4u) {
+            const uint32_t target_seq = r.pod<uint32_t>();
+            const uint8_t steps = r.pod<uint8_t>();
+            if (!r.ok || steps == 0u || steps > 16u) return false;
+            for (uint8_t si = 0u; si < steps; ++si) {
+                step_weather_grid();
+            }
+            weather_step_seq = target_seq;
+            return true;
+        }
+        const uint32_t seq = r.pod<uint32_t>();
+        const uint64_t rng_s = r.pod<uint64_t>();
+        const uint16_t fcnt = r.pod<uint16_t>();
+        if (!r.ok || fcnt > 128u) return false;
+        std::vector<WeatherFront> next_fronts(fcnt);
+        for (uint16_t i = 0; i < fcnt && r.ok; ++i) {
+            WeatherFront &wf = next_fronts[i];
+            wf.x = r.pod<float>(); wf.y = r.pod<float>(); wf.vx = r.pod<float>(); wf.vy = r.pod<float>();
+            wf.radius_x = r.pod<float>(); wf.radius_y = r.pod<float>();
+            wf.intensity = r.pod<float>(); wf.moisture_add = r.pod<float>();
+            wf.ttl_steps = r.pod<int16_t>(); wf.kind = r.pod<uint8_t>();
+        }
+        if (mode == 3u) {
+            std::array<WeatherCell, WEATHER_CELLS> next_cells = weather_cells;
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].weather_type = std::min<uint8_t>(static_cast<uint8_t>(next_cells[static_cast<size_t>(i)].weather_type + r.pod<uint8_t>()), 7u);
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].cloud_q = static_cast<uint8_t>(next_cells[static_cast<size_t>(i)].cloud_q + r.pod<uint8_t>());
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].precip_q = static_cast<uint8_t>(next_cells[static_cast<size_t>(i)].precip_q + r.pod<uint8_t>());
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].temp_c = static_cast<int8_t>(static_cast<uint8_t>(next_cells[static_cast<size_t>(i)].temp_c) + r.pod<uint8_t>());
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].wind_x_q = static_cast<int8_t>(static_cast<uint8_t>(next_cells[static_cast<size_t>(i)].wind_x_q) + r.pod<uint8_t>());
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].wind_y_q = static_cast<int8_t>(static_cast<uint8_t>(next_cells[static_cast<size_t>(i)].wind_y_q) + r.pod<uint8_t>());
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].snow_q = static_cast<uint8_t>(next_cells[static_cast<size_t>(i)].snow_q + r.pod<uint8_t>());
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].mud_q = static_cast<uint8_t>(next_cells[static_cast<size_t>(i)].mud_q + r.pod<uint8_t>());
+            if (r.ok) {
+                weather_step_seq = seq;
+                weather_rng_state = rng_s;
+                weather_fronts = std::move(next_fronts);
+                weather_cells = next_cells;
+                weather_visual_version++;
+            }
+            return r.ok;
+        }
+        if (mode == 1u) {
+            std::array<WeatherCell, WEATHER_CELLS> next_cells{};
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].weather_type = std::min<uint8_t>(r.pod<uint8_t>(), 7u);
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].cloud_q = r.pod<uint8_t>();
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].precip_q = r.pod<uint8_t>();
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].temp_c = r.pod<int8_t>();
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].wind_x_q = r.pod<int8_t>();
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].wind_y_q = r.pod<int8_t>();
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].snow_q = r.pod<uint8_t>();
+            for (int32_t i = 0; i < WEATHER_CELLS && r.ok; ++i) next_cells[static_cast<size_t>(i)].mud_q = r.pod<uint8_t>();
+            if (r.ok) {
+                weather_step_seq = seq;
+                weather_rng_state = rng_s;
+                weather_fronts = std::move(next_fronts);
+                weather_cells = next_cells;
+                weather_visual_version++;
+            }
+            return r.ok;
+        }
+        if (mode == 2u) {
+            const uint16_t dcnt = r.pod<uint16_t>();
+            if (!r.ok || dcnt > static_cast<uint16_t>(WEATHER_CELLS)) return false;
+            std::vector<std::pair<uint16_t, WeatherCell>> patches;
+            patches.reserve(dcnt);
+            for (uint16_t i = 0; i < dcnt && r.ok; ++i) {
+                uint16_t ci = r.pod<uint16_t>();
+                WeatherCell wc = r.pod<WeatherCell>();
+                if (ci < static_cast<uint16_t>(WEATHER_CELLS)) {
+                    wc.weather_type = std::min<uint8_t>(wc.weather_type, 7u);
+                    patches.emplace_back(ci, wc);
+                }
+            }
+            if (r.ok) {
+                weather_step_seq = seq;
+                weather_rng_state = rng_s;
+                weather_fronts = std::move(next_fronts);
+                for (const auto &p : patches) {
+                    weather_cells[p.first] = p.second;
+                }
+                weather_visual_version++;
+            }
+            return r.ok;
+        }
+        return false;
     }
 
     return false;
@@ -5114,6 +5384,15 @@ bool PixelWarSim::deserialize_net_snapshot_bytes(const PackedByteArray &compress
     if (ai_country_states.size() < country_by_id.size()) {
         init_ai_doctrines_from_seed();
     }
+    if (elev_grid.empty()) {
+        load_elevation_lut_from_relief("res://data/world_map/relief_baked.png");
+    }
+    build_weather_static_climate();
+    if (weather_fronts.empty() && weather_step_seq == 0u) {
+        init_weather_for_world();
+    }
+    migrate_legacy_war_goals();
+    weather_visual_version++;
 
     initialized = true;
     net_last_snapshot_tick = sim_tick;

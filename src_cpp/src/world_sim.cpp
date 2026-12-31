@@ -36,7 +36,7 @@ namespace godot {
 namespace {
 
 constexpr uint32_t PWSV_MAGIC = 0x56535750u; // "PWSV"
-constexpr uint32_t PWSV_VERSION = 12u;
+constexpr uint32_t PWSV_VERSION = 13u;
 constexpr uint32_t PWCF_MAGIC = 0x46435750u; // "PWCF" (Pixel-War Checked File container)
 constexpr uint32_t PWCF_VERSION = 1u;
 constexpr size_t PWCF_HDR_SIZE = 56u;
@@ -252,9 +252,12 @@ std::string color_to_hex(uint32_t rgb) {
 }
 
 std::string war_goal_to_ru(const std::string &goal) {
-    if (goal == "regime_change") return "Смена режима";
-    if (goal == "colony") return "Превращение в колонию";
-    return "Захват территорий";
+    if (goal == "conquer_region") return "Завоевание региона";
+    if (goal == "annex_all" || goal == "full_annex") return "Полная аннексия";
+    if (goal == "puppet" || goal == "colony") return "Вассализация";
+    if (goal == "reparations" || goal == "regime_change") return "Репарации и унижение";
+    if (goal == "liberate_cores") return "Освобождение территорий";
+    return "Завоевание региона";
 }
 
 std::string gov_to_ru(const std::string &gov) {
@@ -765,6 +768,33 @@ void PixelWarSim::_bind_methods() {
                          &PixelWarSim::cmd_sandbox_paint_region);
     ClassDB::bind_method(D_METHOD("cmd_sandbox_test_nuke", "actor_cid", "attacker_cid", "wx", "wy", "strategic", "actor_is_host"),
                          &PixelWarSim::cmd_sandbox_test_nuke);
+
+    // Weather, Seasons, Time-of-Day, Combat Environment Modifiers & Structured War Goals (C++20)
+    ClassDB::bind_method(D_METHOD("render_set_day_night_visual", "enabled", "visual_hour"),
+                         &PixelWarSim::render_set_day_night_visual);
+    ClassDB::bind_method(D_METHOD("get_weather_version"), &PixelWarSim::get_weather_version);
+    ClassDB::bind_method(D_METHOD("get_weather_grid_size"), &PixelWarSim::get_weather_grid_size);
+    ClassDB::bind_method(D_METHOD("get_weather_grid_rgba8"), &PixelWarSim::get_weather_grid_rgba8);
+    ClassDB::bind_method(D_METHOD("get_weather_climate_rgba8"), &PixelWarSim::get_weather_climate_rgba8);
+    ClassDB::bind_method(D_METHOD("get_world_time_info"), &PixelWarSim::get_world_time_info);
+    ClassDB::bind_method(D_METHOD("get_world_hour"), &PixelWarSim::get_world_hour);
+    ClassDB::bind_method(D_METHOD("get_weather_at_cell", "x", "y"), &PixelWarSim::get_weather_at_cell);
+    ClassDB::bind_method(D_METHOD("get_env_modifiers_at_cell", "x", "y", "domain", "is_armor", "is_artillery", "attack_mode", "is_attacker", "supply_pct"),
+                         &PixelWarSim::get_env_modifiers_at_cell, DEFVAL(0), DEFVAL(false), DEFVAL(false), DEFVAL(1), DEFVAL(true), DEFVAL(100.0f));
+    ClassDB::bind_method(D_METHOD("get_unit_env_modifiers", "unit_id"), &PixelWarSim::get_unit_env_modifiers);
+    ClassDB::bind_method(D_METHOD("get_weather_net_telemetry"), &PixelWarSim::get_weather_net_telemetry);
+    ClassDB::bind_method(D_METHOD("cmd_sandbox_set_weather_area", "cx", "cy", "radius_cells", "weather_type", "temp_c", "wind_x_ms", "wind_y_ms", "snow_01", "mud_01", "set_month", "set_day", "set_world_hour"),
+                         &PixelWarSim::cmd_sandbox_set_weather_area, DEFVAL(-1), DEFVAL(-1), DEFVAL(-1));
+
+    ClassDB::bind_method(D_METHOD("get_war_goal_candidate_regions", "actor_id", "target_id", "goal_type"),
+                         &PixelWarSim::get_war_goal_candidate_regions);
+    ClassDB::bind_method(D_METHOD("validate_war_goal", "actor_id", "target_id", "goal_type", "target_region_ids", "beneficiary_id"),
+                         &PixelWarSim::validate_war_goal, DEFVAL(0));
+    ClassDB::bind_method(D_METHOD("cmd_declare_war_with_goal", "actor_id", "target_id", "goal_type", "target_region_ids", "beneficiary_id"),
+                         &PixelWarSim::cmd_declare_war_with_goal, DEFVAL(0));
+    ClassDB::bind_method(D_METHOD("get_war_goal_info", "war_id"), &PixelWarSim::get_war_goal_info);
+    ClassDB::bind_method(D_METHOD("get_active_reparations_snapshot", "country_id"),
+                         &PixelWarSim::get_active_reparations_snapshot, DEFVAL(0));
 }
 
 void PixelWarSim::set_human_country(int32_t cid) {
@@ -4117,6 +4147,10 @@ bool PixelWarSim::load_baked_world(const String &ownership_png_path, const Strin
     last_global_ai_war_tick = 0;
     is_custom_map_world = false;
     save_meta_players_json.clear();
+    active_reparations.clear();
+    next_reparation_id = 1;
+    load_elevation_lut_from_relief(String("res://data/world_map/relief_baked.png"));
+    init_weather_for_world();
     init_ai_doctrines_from_seed();
 
     initialized = true;
@@ -4361,6 +4395,10 @@ bool PixelWarSim::generate_procedural_world(int32_t seed, int32_t width, int32_t
     last_global_ai_war_tick = 0;
     is_custom_map_world = true;
     save_meta_players_json.clear();
+    active_reparations.clear();
+    next_reparation_id = 1;
+    load_elevation_lut_from_relief(String(""));
+    init_weather_for_world();
     init_ai_doctrines_from_seed();
     recompute_map_checksum();
     reset_network_delta_trackers();
@@ -10287,12 +10325,45 @@ int32_t PixelWarSim::find_or_create_war_record(int32_t attacker_id, int32_t defe
     std::string aname = countries.count(attacker_id) ? countries.at(attacker_id).name : "Страна";
     std::string bname = countries.count(defender_id) ? countries.at(defender_id).name : "Страна";
     wr.name = aname + " — " + bname;
-    wr.war_goal = war_goal.empty() ? "conquest" : war_goal;
+    wr.war_goal = war_goal.empty() ? "conquer_region" : war_goal;
     wr.started_tick = sim_tick;
     wr.started_date = format_date_ru(game_day, game_month, game_year);
     wr.attackers.push_back(WarParticipant{attacker_id, atk_reason.empty() ? "Инициатор" : atk_reason, 0, 0, 0});
     wr.defenders.push_back(WarParticipant{defender_id, def_reason.empty() ? "Оборона территории" : def_reason, 0, 0, 0});
     wr.active = true;
+    // Populate structured WarGoalData cleanly (legacy string calls get auto-picked closest border region!)
+    wr.goal_data = WarGoalData{};
+    if (wr.war_goal == "annex_all" || wr.war_goal == "full_annex") wr.goal_data.type = WarGoalType::ANNEX_ALL;
+    else if (wr.war_goal == "puppet" || wr.war_goal == "colony") wr.goal_data.type = WarGoalType::PUPPET;
+    else if (wr.war_goal == "reparations" || wr.war_goal == "regime_change") wr.goal_data.type = WarGoalType::REPARATIONS;
+    else if (wr.war_goal == "liberate_cores") wr.goal_data.type = WarGoalType::LIBERATE_CORES;
+    else wr.goal_data.type = WarGoalType::CONQUER_REGION;
+    wr.goal_data.status = WarGoalStatus::ACTIVE;
+    wr.goal_data.attacker_id = attacker_id;
+    wr.goal_data.defender_id = defender_id;
+    wr.goal_data.beneficiary_id = attacker_id;
+    if (wr.goal_data.type == WarGoalType::CONQUER_REGION) {
+        const CountryData *ac = get_country_ptr(attacker_id);
+        float ax = ac ? ac->cap_x : static_cast<float>(grid_w) * 0.5f;
+        float ay = ac ? ac->cap_y : static_cast<float>(grid_h) * 0.5f;
+        int32_t best_rid = 0;
+        float best_d2 = 1e30f;
+        for (const RegionData *rp : regions_dense) {
+            if (rp->owner_id != defender_id) continue;
+            float d2 = wrap_dist_sq(ax, ay, rp->cx, rp->cy);
+            if (d2 < best_d2) { best_d2 = d2; best_rid = rp->id; }
+        }
+        if (best_rid > 0) wr.goal_data.target_region_ids.push_back(best_rid);
+        wr.goal_data.required_warscore = 35;
+    } else if (wr.goal_data.type == WarGoalType::ANNEX_ALL) {
+        wr.goal_data.required_warscore = 85;
+    } else if (wr.goal_data.type == WarGoalType::PUPPET) {
+        wr.goal_data.required_warscore = 65;
+    } else if (wr.goal_data.type == WarGoalType::REPARATIONS) {
+        wr.goal_data.required_warscore = 40;
+    } else {
+        wr.goal_data.required_warscore = 35;
+    }
     int32_t wid = wr.id;
     active_wars[wid] = std::move(wr);
     rebuild_active_wars_dense();
@@ -11165,7 +11236,11 @@ Dictionary PixelWarSim::cmd_diplomacy_action_ex(int32_t actor_id, int32_t target
             }
         }
         std::string goal = extra.utf8().get_data();
-        if (goal != "conquest" && goal != "regime_change" && goal != "colony") goal = "conquest";
+        if (goal != "conquest" && goal != "conquer_region" && goal != "annex_all" &&
+            goal != "puppet" && goal != "colony" && goal != "reparations" &&
+            goal != "regime_change" && goal != "liberate_cores") {
+            goal = "conquer_region";
+        }
         declare_war_internal(actor_id, target_id, true, goal);
         out["ok"] = true;
         out["code"] = String("ok");
@@ -11261,7 +11336,11 @@ bool PixelWarSim::execute_diplomacy_action_authorized(int32_t actor_id, int32_t 
             }
         }
         std::string goal = extra_s;
-        if (goal != "conquest" && goal != "regime_change" && goal != "colony") goal = "conquest";
+        if (goal != "conquest" && goal != "conquer_region" && goal != "annex_all" &&
+            goal != "puppet" && goal != "colony" && goal != "reparations" &&
+            goal != "regime_change" && goal != "liberate_cores") {
+            goal = "conquer_region";
+        }
         declare_war_internal(actor_id, target_id, true, goal);
         return true;
     } else if (act == "make_peace") {
@@ -11804,7 +11883,9 @@ void PixelWarSim::recompute_supply_encirclements() {
 }
 
 void PixelWarSim::step_calendar() {
-    if (sim_tick % 12 != 0) return;
+    // Sub-day deterministic world hour (12 ticks/day -> +2 hours per tick, zero change to economy cadence!)
+    world_hour = static_cast<uint8_t>((world_hour + 2u) % 24u);
+    if (sim_tick % 12ULL != 0ULL) return;
     game_day++;
     static constexpr int kDaysInMonth[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     if (game_day > kDaysInMonth[(game_month - 1) % 12]) {
@@ -11815,6 +11896,9 @@ void PixelWarSim::step_calendar() {
             game_year++;
         }
     }
+    step_weather_grid();
+    step_war_goals_daily();
+    step_reparations_daily();
 }
 
 void PixelWarSim::step_economy_and_demographics() {
@@ -14345,32 +14429,13 @@ void PixelWarSim::step_units_and_combat() {
         PerfAccum::add(perf_acc.sum_spatial_build, perf_acc.max_spatial_build, ms);
     }
 
-    // Bounded cover mitigation: max -55% incoming damage (NEVER 99% invincible bunkers!)
-    auto get_cover_damage_mult = [&](size_t cidx, int ix, int iy, bool shooter_is_artillery) -> float {
-        float red = static_cast<float>(get_cell_bunker(cidx)) * 0.055f; // up to -27.5% at bunker lvl 5
-        uint8_t t = cell_terrain[cidx];
-        if (t == 3) red += 0.22f;                 // Mountains
-        else if (t == 2 || t == 6) red += 0.10f;  // Forest / Taiga
-        if ((ix > 0 && cell_terrain[cidx - 1] == 0) ||
-            (ix + 1 < grid_w && cell_terrain[cidx + 1] == 0) ||
-            (iy > 0 && cell_terrain[cidx - grid_w] == 0) ||
-            (iy + 1 < grid_h && cell_terrain[cidx + grid_w] == 0)) {
-            red += 0.10f; // River / coast cover
-        }
-        uint16_t rid = cell_region[cidx];
-        if (const RegionData *rp = get_region_ptr(rid)) {
-            float dx = rp->cx - static_cast<float>(ix);
-            float dy = rp->cy - static_cast<float>(iy);
-            if (dx * dx + dy * dy <= (6.5f * sc) * (6.5f * sc)) {
-                if (rp->is_capital) red += 0.22f;
-                else if (rp->population >= 500000) red += 0.16f;
-                else red += 0.10f;
-            }
-        }
+    // Bounded fortification cover mitigation (bunkers only; terrain/urban/river/weather/night defense comes from compute_combat_env_modifiers!)
+    auto get_cover_damage_mult = [&](size_t cidx, int /*ix*/, int /*iy*/, bool shooter_is_artillery) -> float {
+        float red = static_cast<float>(get_cell_bunker(cidx)) * 0.06f; // up to -30% at bunker lvl 5
         if (shooter_is_artillery) {
-            red *= 0.45f; // Artillery / MLRS bypasses more than half of trenches & urban cover!
+            red *= 0.45f; // Artillery / MLRS bypasses more than half of trenches & bunkers!
         }
-        float capped_red = std::clamp(red, 0.0f, 0.55f);
+        float capped_red = std::clamp(red, 0.0f, 0.42f);
         return 1.0f - capped_red;
     };
 
@@ -14413,6 +14478,7 @@ void PixelWarSim::step_units_and_combat() {
 
     scratch_unit_local_adv.assign(u_cnt_init, 1.0f);
     scratch_unit_scan.assign(u_cnt_init, UnitCombatScan{});
+    scratch_unit_env_spd.assign(u_cnt_init, 1.0f);
 
     auto mp_for = [](const UnitData &u, float hp_dmg) -> int64_t {
         return static_cast<int64_t>(std::llround(static_cast<double>(hp_dmg / std::max(1.0f, u.max_hp)) * static_cast<double>(u.cached_manpower_cost)));
@@ -14738,11 +14804,24 @@ void PixelWarSim::step_units_and_combat() {
             mode_atk_m *= a_mod.armor_atk_bonus;
         }
 
+        // Unified Deterministic Environment Modifiers (Terrain + Weather + Wind + Season + Time of Day)
+        const CombatEnvModifiers a_env = compute_combat_env_modifiers(
+            a.x, a.y, a.domain, a.cached_is_armor, a.cached_is_artillery, atk_mode, true, a.supply);
+        const CombatEnvModifiers d_env = compute_combat_env_modifiers(
+            tgt.x, tgt.y, tgt.domain, tgt.cached_is_armor, tgt.cached_is_artillery, def_mode, false, tgt.supply);
+        const float env_atk_m = (a.domain == 1) ? (a_env.atk_mult * a_env.air_eff_mult) : a_env.atk_mult;
+        const float env_def_div = std::clamp(d_env.def_mult, 0.40f, 1.85f);
+        // Cautious/holding night skirmish reduces casualties slightly for entrenched defender
+        const float night_cautious_mit = (d_env.day_phase == static_cast<uint8_t>(DayPhase::NIGHT) &&
+                                          (def_mode == static_cast<uint8_t>(AttackMode::CAUTIOUS) ||
+                                           tgt.combat_state == static_cast<uint8_t>(UnitCombatState::HOLDING_COMBAT)))
+            ? 0.90f : 1.0f;
+
         float raw_dmg = (eff_atk * armor_mult * cover_mult * sup_m * fuel_atk_m * hp_m * diseng_m *
-                         stack_atk_m * stack_vul_m * mode_atk_m * mode_def_vul) /
-                        (1.0f + tgt.defense * 0.028f) * (0.28f * std::max(1.5f, a.reload_time));
-        float min_floor = std::max(0.45f, eff_atk * 0.14f * 0.22f * std::max(1.0f, a.reload_time * 0.5f) *
-                                   stack_atk_m * mode_atk_m * mode_def_vul);
+                         stack_atk_m * stack_vul_m * mode_atk_m * mode_def_vul * env_atk_m * night_cautious_mit) /
+                        ((1.0f + tgt.defense * 0.028f) * env_def_div) * (0.28f * std::max(1.5f, a.reload_time));
+        float min_floor = std::max(0.28f, eff_atk * 0.14f * 0.22f * std::max(1.0f, a.reload_time * 0.5f) *
+                                   stack_atk_m * mode_atk_m * mode_def_vul * (env_atk_m / env_def_div));
         float hp_dmg = std::max(min_floor, raw_dmg);
 
         const uint8_t tgt_tc = tgt.cached_type_code;
@@ -14769,7 +14848,9 @@ void PixelWarSim::step_units_and_combat() {
         tgt.combat_fatigue = std::min(100.0f, tgt.combat_fatigue + 2.2f);
         a.combat_fatigue = std::min(100.0f, a.combat_fatigue + 1.0f);
         if (a_mod.combat_supply_drain > 0.0f) {
-            a.supply = std::max(0.0f, a.supply - a_mod.combat_supply_drain);
+            a.supply = std::max(0.0f, a.supply - a_mod.combat_supply_drain * a_env.supply_drain_mult);
+        } else if (a_env.supply_drain_mult > 1.25f) {
+            a.supply = std::max(0.0f, a.supply - 0.14f * (a_env.supply_drain_mult - 1.0f));
         }
 
         if (a.domain == 1) {
@@ -14950,6 +15031,8 @@ void PixelWarSim::step_units_and_combat() {
             if (!scratch_unit_local_adv.empty()) scratch_unit_local_adv.pop_back();
             if (i + 1 < scratch_unit_scan.size()) scratch_unit_scan[i] = scratch_unit_scan.back();
             if (!scratch_unit_scan.empty()) scratch_unit_scan.pop_back();
+            if (i + 1 < scratch_unit_env_spd.size()) scratch_unit_env_spd[i] = scratch_unit_env_spd.back();
+            if (!scratch_unit_env_spd.empty()) scratch_unit_env_spd.pop_back();
             units.erase_at(i);
             continue;
         }
@@ -15048,29 +15131,54 @@ void PixelWarSim::step_units_and_combat() {
                     }
                 }
             }
+            const CombatEnvModifiers u_env = compute_combat_env_modifiers(
+                u.x, u.y, u.domain, u.cached_is_armor, u.cached_is_artillery, get_unit_attack_mode(u), true, u.supply);
+            if (i < scratch_unit_env_spd.size()) scratch_unit_env_spd[i] = u_env.spd_mult;
+            if (u_env.attrition_hp_tick > 0.001f) {
+                const bool harsh_active = u.in_combat || on_unsupplied || u.supply < 65.0f ||
+                                          u.combat_state == static_cast<uint8_t>(UnitCombatState::MOVING) ||
+                                          u.combat_state == static_cast<uint8_t>(UnitCombatState::ADVANCING_IN_COMBAT);
+                const float attr_scale = harsh_active ? 1.0f : 0.35f;
+                const float hp_floor = (on_unsupplied || u.in_combat || u.supply < 35.0f) ? 0.0f : (u.max_hp * 0.35f);
+                if (u.hp > hp_floor) {
+                    u.hp = std::max(hp_floor, u.hp - u_env.attrition_hp_tick * attr_scale);
+                }
+            }
             u.encircled = on_unsupplied;
             if (u.encircled) {
-                u.supply = std::max(0.0f, u.supply - 1.2f);
-                if (u.supply < 10.0f) u.hp -= 0.45f;
+                u.supply = std::max(0.0f, u.supply - 1.2f * u_env.supply_drain_mult);
+                if (u.supply < 10.0f) u.hp -= (0.45f + u_env.attrition_hp_tick * 1.5f);
             } else if (island_overcrowded) {
-                u.supply = std::max(0.0f, u.supply - island_drain);
+                u.supply = std::max(0.0f, u.supply - island_drain * u_env.supply_drain_mult);
                 if (u.supply < 15.0f) u.hp -= 0.22f;
             } else {
+                const float sup_rec = 1.2f / std::max(1.0f, u_env.supply_drain_mult);
                 if (u.supply > max_sup) u.supply = std::max(max_sup, u.supply - 0.8f);
-                else u.supply = std::min(max_sup, u.supply + 1.2f);
+                else u.supply = std::min(max_sup, u.supply + sup_rec);
+                if (u_env.supply_drain_mult > 1.35f &&
+                    (u.combat_state == static_cast<uint8_t>(UnitCombatState::MOVING) ||
+                     u.combat_state == static_cast<uint8_t>(UnitCombatState::ADVANCING_IN_COMBAT))) {
+                    u.supply = std::max(15.0f, u.supply - 0.28f * (u_env.supply_drain_mult - 1.0f));
+                }
                 if (u.out_of_combat_ticks >= 36 && u.combat_state != static_cast<uint8_t>(UnitCombatState::ROUTING)) {
-                    if (u.hp < u.max_hp) u.hp = std::min(u.max_hp, u.hp + 0.16f);
-                    if (u.org < u.max_org) u.org = std::min(u.max_org, u.org + 1.45f);
-                    u.combat_fatigue = std::max(0.0f, u.combat_fatigue - 1.8f);
+                    if (u.hp < u.max_hp) u.hp = std::min(u.max_hp, u.hp + 0.16f * u_env.org_rec_mult);
+                    if (u.org < u.max_org) u.org = std::min(u.max_org, u.org + 1.45f * u_env.org_rec_mult);
+                    u.combat_fatigue = std::max(0.0f, u.combat_fatigue - 1.8f * u_env.org_rec_mult);
                 }
             }
         } else {
+            const CombatEnvModifiers u_env = compute_combat_env_modifiers(
+                u.x, u.y, u.domain, u.cached_is_armor, u.cached_is_artillery, get_unit_attack_mode(u), true, u.supply);
+            if (i < scratch_unit_env_spd.size()) scratch_unit_env_spd[i] = u_env.spd_mult;
+            if (u_env.attrition_hp_tick > 0.001f && u.domain == 2 && u.hp > u.max_hp * 0.45f) {
+                u.hp = std::max(u.max_hp * 0.45f, u.hp - u_env.attrition_hp_tick * 0.5f);
+            }
             if (u.supply > max_sup) u.supply = std::max(max_sup, u.supply - 0.8f);
-            else u.supply = std::min(max_sup, u.supply + 1.2f);
+            else u.supply = std::min(max_sup, u.supply + 1.2f / std::max(1.0f, u_env.supply_drain_mult));
             if (u.out_of_combat_ticks >= 36 && u.combat_state != static_cast<uint8_t>(UnitCombatState::ROUTING)) {
-                if (u.hp < u.max_hp) u.hp = std::min(u.max_hp, u.hp + 0.18f);
-                if (u.org < u.max_org) u.org = std::min(u.max_org, u.org + 1.6f);
-                u.combat_fatigue = std::max(0.0f, u.combat_fatigue - 2.0f);
+                if (u.hp < u.max_hp) u.hp = std::min(u.max_hp, u.hp + 0.18f * u_env.org_rec_mult);
+                if (u.org < u.max_org) u.org = std::min(u.max_org, u.org + 1.6f * u_env.org_rec_mult);
+                u.combat_fatigue = std::max(0.0f, u.combat_fatigue - 2.0f * u_env.org_rec_mult);
             }
         }
 
@@ -15085,6 +15193,8 @@ void PixelWarSim::step_units_and_combat() {
             if (!scratch_unit_local_adv.empty()) scratch_unit_local_adv.pop_back();
             if (i + 1 < scratch_unit_scan.size()) scratch_unit_scan[i] = scratch_unit_scan.back();
             if (!scratch_unit_scan.empty()) scratch_unit_scan.pop_back();
+            if (i + 1 < scratch_unit_env_spd.size()) scratch_unit_env_spd[i] = scratch_unit_env_spd.back();
+            if (!scratch_unit_env_spd.empty()) scratch_unit_env_spd.pop_back();
             units.erase_at(i);
             continue;
         }
@@ -15482,16 +15592,12 @@ void PixelWarSim::step_units_and_combat() {
             int ux = std::clamp(static_cast<int>(u.x), 0, grid_w - 1);
             int uy = std::clamp(static_cast<int>(u.y), 0, grid_h - 1);
             size_t uidx = static_cast<size_t>(uy) * static_cast<size_t>(grid_w) + static_cast<size_t>(ux);
-            float ter_mult = 1.0f;
-            if (u.domain == 0) {
-                uint8_t t = cell_terrain[uidx];
-                if (t == 3) ter_mult = (u_ncls == NavClass::ARMOR) ? 0.44f : 0.58f;
-                else if (t == 2 || t == 6) ter_mult = (u_ncls == NavClass::ARMOR) ? 0.72f : 0.82f;
-                if (has_cell_fallout(uidx)) {
-                    float fi = (uidx < cell_fallout_lvl.size() && cell_fallout_lvl[uidx] > 0)
-                        ? (static_cast<float>(cell_fallout_lvl[uidx]) / 15.0f) : 0.65f;
-                    ter_mult *= (1.0f - 0.36f * fi);
-                }
+            // Reuse unit's deterministic spd_mult already computed in deaths_rec this tick (0 redundant env calls!)
+            float ter_mult = (ui < scratch_unit_env_spd.size()) ? scratch_unit_env_spd[ui] : 1.0f;
+            if (u.domain == 0 && has_cell_fallout(uidx)) {
+                float fi = (uidx < cell_fallout_lvl.size() && cell_fallout_lvl[uidx] > 0)
+                    ? (static_cast<float>(cell_fallout_lvl[uidx]) / 15.0f) : 0.65f;
+                ter_mult = std::max(0.22f, ter_mult * (1.0f - 0.36f * fi));
             }
             // Smooth arrival deceleration inside arrive_slow_r on final leg (zero overshoot / orbiting!)
             float arrive_mult = 1.0f;
@@ -16153,8 +16259,10 @@ void PixelWarSim::step_lasso_capture() {
             def_res *= 0.42;
         }
 
+        const CombatEnvModifiers cap_env = compute_combat_env_modifiers(fx, fy, 0, false, has_artillery_support, amode, true, 100.0f);
         double organic_var = 0.72 + 0.56 * static_cast<double>(hash2d(ix, iy, cid * 17 + static_cast<int>(enemy_id)));
-        double pace_mult = static_cast<double>(am.capture_pace);
+        double pace_mult = static_cast<double>(am.capture_pace) *
+                           std::clamp(static_cast<double>(cap_env.bth_mult * (0.55f + 0.45f * cap_env.spd_mult)), 0.28, 1.35);
         if (amode == static_cast<uint8_t>(AttackMode::BREAKTHROUGH) &&
             (local_def_units < 0.1 || !is_cell_supplied(idx) || get_cell_bunker(idx) == 0)) {
             pace_mult *= static_cast<double>(am.weak_sector_cap_bonus);
@@ -17143,6 +17251,7 @@ Dictionary PixelWarSim::get_world_summary() const {
     d["year"] = game_year;
     d["month"] = game_month;
     d["day"] = game_day;
+    d["world_hour"] = static_cast<int32_t>(world_hour);
     d["tick"] = static_cast<int64_t>(sim_tick);
     d["difficulty"] = difficulty;
     d["alive_countries"] = alive_cnt;
@@ -17839,6 +17948,7 @@ Array PixelWarSim::get_active_battles() const {
         d["progress"] = b.progress;
         d["active_ticks"] = b.active_ticks;
         d["player_involved"] = (b.attacker_id == human_country_id || b.defender_id == human_country_id);
+        d["env"] = get_env_modifiers_at_cell(b.x, b.y, 0, false, false, 1, true, 100.0f);
         arr.append(d);
     }
     return arr;
@@ -18074,7 +18184,8 @@ Array PixelWarSim::get_wars_analyzer_data() const {
         wd["id"] = wr->id;
         wd["name"] = String::utf8(wr->name.c_str());
         wd["war_goal"] = String::utf8(wr->war_goal.c_str());
-        wd["war_goal_ru"] = String::utf8(war_goal_to_ru(wr->war_goal).c_str());
+        wd["war_goal_ru"] = String::utf8(format_war_goal_short_ru(wr->goal_data).c_str());
+        wd["war_goal_info"] = get_war_goal_info(wr->id);
         wd["started_date"] = String::utf8(wr->started_date.c_str());
         int64_t dur_days = static_cast<int64_t>((sim_tick >= wr->started_tick ? (sim_tick - wr->started_tick) : 0) / 12);
         wd["duration_days"] = dur_days;
@@ -18231,8 +18342,14 @@ Array PixelWarSim::get_wars_analyzer_data() const {
             }
         }
         bool can_peace = false;
+        double eff_ws_primary = primary_enemy_cap;
         if (primary_enemy_id > 0) {
-            if (pending_conf_id > 0 || primary_enemy_cap >= 70.0) {
+            eff_ws_primary = compute_effective_warscore_against(human_country_id, primary_enemy_id);
+            const bool goal_ready = (wr->goal_data.attacker_id == human_country_id &&
+                                     wr->goal_data.defender_id == primary_enemy_id &&
+                                     wr->goal_data.status == WarGoalStatus::ACTIVE &&
+                                     eff_ws_primary >= static_cast<double>(wr->goal_data.required_warscore));
+            if (pending_conf_id > 0 || primary_enemy_cap >= 70.0 || goal_ready) {
                 can_peace = true;
             } else {
                 Dictionary ev = evaluate_diplomacy_proposal(human_country_id, primary_enemy_id, "make_peace");
@@ -18242,6 +18359,7 @@ Array PixelWarSim::get_wars_analyzer_data() const {
         wd["primary_enemy_id"] = primary_enemy_id;
         wd["primary_enemy_name"] = String::utf8(primary_enemy_name.c_str());
         wd["primary_enemy_cap_pct"] = std::round(primary_enemy_cap);
+        wd["primary_effective_warscore"] = std::round(eff_ws_primary);
         wd["can_sign_peace"] = can_peace;
         wd["pending_conference_id"] = pending_conf_id;
 
@@ -18698,9 +18816,38 @@ Dictionary PixelWarSim::get_peace_conference_preview(int32_t winner_id, int32_t 
         Dictionary ev = evaluate_diplomacy_proposal(winner_id, loser_id, "make_peace");
         ai_willing = bool(ev.get("accepted", false));
     }
-    bool can_sign = forced || cap_pct >= 70.0 || ai_willing;
+    const WarRecord *war_ref = nullptr;
+    const double eff_warscore = compute_effective_warscore_against(winner_id, loser_id, &war_ref);
+    bool has_active_goal = false;
+    int32_t goal_req_score = 45;
+    double goal_progress = 0.0;
+    std::string goal_short_ru = "Завоевание региона";
+    int32_t goal_type_i = 0;
+    PackedInt32Array goal_rids;
+    Dictionary goal_info;
+    if (war_ref) {
+        goal_info = get_war_goal_info(war_ref->id);
+        const WarGoalData &g = war_ref->goal_data;
+        has_active_goal = (g.status == WarGoalStatus::ACTIVE) && (g.attacker_id == winner_id && g.defender_id == loser_id);
+        goal_req_score = g.required_warscore;
+        goal_progress = static_cast<double>(g.war_goal_progress);
+        goal_short_ru = format_war_goal_short_ru(g);
+        goal_type_i = static_cast<int32_t>(g.type);
+        for (int32_t rid : g.target_region_ids) goal_rids.append(rid);
+    }
+    const bool can_enforce_goal = has_active_goal && (forced || eff_warscore >= static_cast<double>(goal_req_score) || !l.alive);
+    const bool can_sign = forced || cap_pct >= 70.0 || can_enforce_goal || ai_willing;
 
     out["valid"] = are_at_war(winner_id, loser_id) || forced;
+    out["effective_warscore"] = std::round(eff_warscore);
+    out["has_war_goal"] = has_active_goal;
+    out["can_enforce_war_goal"] = can_enforce_goal;
+    out["war_goal_required_score"] = goal_req_score;
+    out["war_goal_progress"] = std::round(goal_progress * 10.0) / 10.0;
+    out["war_goal_short_ru"] = String::utf8(goal_short_ru.c_str());
+    out["war_goal_type"] = goal_type_i;
+    out["war_goal_target_regions"] = goal_rids;
+    out["war_goal_info"] = goal_info;
     out["conference_id"] = conf_id;
     out["winner_id"] = winner_id;
     out["loser_id"] = loser_id;
@@ -18841,8 +18988,34 @@ Dictionary PixelWarSim::cmd_sign_peace_treaty(int32_t actor_id, int32_t target_i
         return res;
     }
 
+    const WarRecord *war_ref_s = nullptr;
+    const double eff_ws = compute_effective_warscore_against(actor_id, target_id, &war_ref_s);
+    WarGoalData active_goal_copy;
+    bool has_enforcable_goal = false;
+    if (war_ref_s && war_ref_s->goal_data.status == WarGoalStatus::ACTIVE &&
+        war_ref_s->goal_data.attacker_id == actor_id && war_ref_s->goal_data.defender_id == target_id) {
+        active_goal_copy = war_ref_s->goal_data;
+        has_enforcable_goal = true;
+    }
+
     bool can_impose = forced || (cap_pct >= 70.0) || (!ib->second.alive);
-    if (!can_impose && ttype != "white_peace") {
+    if (ttype == "enforce_war_goal") {
+        if (!has_enforcable_goal) {
+            res["message"] = String::utf8("Для этой войны нет активной цели войны, которую можно исполнить.");
+            return res;
+        }
+        if (!forced && ib->second.alive && eff_ws < static_cast<double>(active_goal_copy.required_warscore)) {
+            res["message"] = String::utf8(("Недостаточный счёт войны для исполнения цели (" +
+                std::to_string(static_cast<int>(std::round(eff_ws))) + "% из " +
+                std::to_string(active_goal_copy.required_warscore) + "%).").c_str());
+            return res;
+        }
+        if (target_is_human && !true_total_capitulation &&
+            (active_goal_copy.type == WarGoalType::ANNEX_ALL || active_goal_copy.type == WarGoalType::PUPPET)) {
+            res["message"] = String::utf8("Нельзя аннексировать или вассализировать живого игрока без 100% капитуляции.");
+            return res;
+        }
+    } else if (!can_impose && ttype != "white_peace") {
         res["message"] = String::utf8("Для навязывания условий мира требуется перевес не менее 70% или капитуляция врага.");
         return res;
     }
@@ -18857,8 +19030,142 @@ Dictionary PixelWarSim::cmd_sign_peace_treaty(int32_t actor_id, int32_t target_i
     CountryData &a = ia->second;
     CountryData &b = ib->second;
     std::string msg;
+    bool short_reparations_truce = false;
 
-    if (ttype == "keep_occupied") {
+    if (ttype == "enforce_war_goal") {
+        if (WarRecord *wmut = find_war_between(actor_id, target_id)) {
+            wmut->goal_data.status = WarGoalStatus::ACHIEVED;
+        }
+        if (active_goal_copy.type == WarGoalType::ANNEX_ALL) {
+            ttype = "full_annex";
+        } else if (active_goal_copy.type == WarGoalType::PUPPET) {
+            ttype = "make_colony";
+        }
+    }
+
+    if (ttype == "enforce_war_goal" && (active_goal_copy.type == WarGoalType::CONQUER_REGION || active_goal_copy.type == WarGoalType::LIBERATE_CORES)) {
+        // Restore non-target war borders first, then cleanly transfer exact target_region_ids!
+        restore_war_borders_between(actor_id, target_id);
+        const bool is_liberate = (active_goal_copy.type == WarGoalType::LIBERATE_CORES);
+        std::unordered_map<int32_t, std::vector<uint16_t>> regs_by_recipient;
+        std::unordered_set<int32_t> target_rset;
+        std::string names_joined;
+        for (int32_t rid : active_goal_copy.target_region_ids) {
+            RegionData *rp = get_region_ptr(rid);
+            if (!rp) continue;
+            int32_t recipient = actor_id;
+            if (is_liberate) {
+                if (active_goal_copy.beneficiary_id > 0 && active_goal_copy.beneficiary_id != target_id &&
+                    countries.count(active_goal_copy.beneficiary_id) && countries[active_goal_copy.beneficiary_id].alive) {
+                    recipient = active_goal_copy.beneficiary_id;
+                } else if (rp->core_owner_id > 0 && rp->core_owner_id != target_id &&
+                           countries.count(rp->core_owner_id) && countries[rp->core_owner_id].alive) {
+                    recipient = rp->core_owner_id;
+                }
+            }
+            target_rset.insert(rid);
+            regs_by_recipient[recipient].push_back(static_cast<uint16_t>(rid));
+            if (!names_joined.empty()) names_joined += ", ";
+            names_joined += (rp->name.empty() ? rp->city_name : rp->name);
+        }
+        for (const auto &rkv : regs_by_recipient) {
+            const int32_t rec_cid = rkv.first;
+            std::unordered_set<uint16_t> rset(rkv.second.begin(), rkv.second.end());
+            bool any_px = false;
+            for (size_t idx = 0; idx < cell_owner.size(); ++idx) {
+                if (cell_terrain[idx] == 0u) continue;
+                if (rset.count(cell_region[idx])) {
+                    cell_owner[idx] = static_cast<uint16_t>(rec_cid);
+                    clear_cell_capture(static_cast<uint32_t>(idx));
+                    mark_cell_dirty_local_only(static_cast<uint32_t>(idx), true);
+                    any_px = true;
+                }
+            }
+            if (any_px) {
+                NetTerritoryOp op;
+                op.kind = NetTerrOpKind::REGIONS_TRANSFER;
+                op.from_cid = 0;
+                op.to_cid = rec_cid;
+                op.region_ids = rkv.second;
+                enqueue_net_territory_op(std::move(op));
+            }
+            for (uint16_t rid_u : rkv.second) {
+                if (RegionData *rp = get_region_ptr(static_cast<int32_t>(rid_u))) {
+                    rp->owner_id = rec_cid;
+                    // Preserve original core_owner_id on conquered regions so LIBERATE_CORES can reclaim them!
+                    if (is_liberate && rp->core_owner_id <= 0) rp->core_owner_id = rec_cid;
+                    rp->is_capital = false;
+                    net_dirty_regions.insert(static_cast<int32_t>(rid_u));
+                }
+            }
+            for (auto &bkv : military_bases) {
+                MilitaryBaseData &mb = bkv.second;
+                if (rset.count(static_cast<uint16_t>(mb.region_id)) && mb.owner_id == target_id) {
+                    mb.owner_id = rec_cid;
+                    mb.host_country_id = rec_cid;
+                    bases_version++;
+                    bases_cache_dirty = true;
+                    mark_nav_cell_dirty_pixel(static_cast<int32_t>(mb.x), static_cast<int32_t>(mb.y));
+                }
+            }
+            mark_country_label_dirty(rec_cid);
+        }
+        init_country_cell_counts();
+        if (b.current_cells == 0) {
+            b.alive = false;
+            for (size_t ui = 0; ui < units.size();) {
+                if (units.dense()[ui].country_id == target_id) units.erase_at(ui);
+                else ++ui;
+            }
+        } else {
+            ensure_country_capital_valid(target_id);
+        }
+        ensure_country_capital_valid(actor_id);
+        a.starting_cells = std::max<uint32_t>(1u, a.current_cells);
+        b.starting_cells = std::max<uint32_t>(1u, b.current_cells);
+        if (is_liberate) {
+            msg = "Цель войны выполнена: освобождены и возвращены территории (" + names_joined + ").";
+        } else {
+            msg = "Цель войны выполнена: " + a.name + " присоединила целевые регионы (" + names_joined + ").";
+        }
+    } else if (ttype == "enforce_war_goal" && active_goal_copy.type == WarGoalType::REPARATIONS) {
+        restore_war_borders_between(actor_id, target_id);
+        b.alive = true;
+        const CountryEcoProfile *eb_rep = get_eco_ptr(target_id);
+        const int64_t avail_b = eb_rep ? std::max<int64_t>(0LL, eb_rep->treasury_cents) : 0LL;
+        const int64_t lump_rep = std::min(avail_b, std::max<int64_t>(15000LL, avail_b * 35LL / 100LL));
+        if (lump_rep > 0LL) ledger_transfer_money(target_id, actor_id, lump_rep);
+
+        // Monthly war reparations pact (12 months, funded from real ledger!)
+        const int64_t monthly_c = std::clamp<int64_t>(
+            static_cast<int64_t>(std::llround(std::max(40.0, b.gdp_billions * 0.18) * 100.0)),
+            4000LL, 60000LL);
+        ActiveReparationPact pact;
+        pact.id = next_reparation_id++;
+        pact.payer_id = target_id;
+        pact.receiver_id = actor_id;
+        pact.monthly_cents = monthly_c;
+        pact.months_left = 12;
+        pact.next_pay_day = total_sim_days + 30;
+        active_reparations.push_back(pact);
+
+        // Humiliation penalty on loser + short truce
+        b.political_power = std::max(0.0, b.political_power - 45.0);
+        b.stability = std::max(15.0, b.stability - 10.0);
+        a.political_power = std::min(500.0, a.political_power + 30.0);
+        short_reparations_truce = true;
+
+        init_country_cell_counts();
+        ensure_country_capital_valid(target_id);
+        ensure_country_capital_valid(actor_id);
+        a.starting_cells = std::max<uint32_t>(1u, a.current_cells);
+        b.starting_cells = std::max<uint32_t>(1u, b.current_cells);
+        msg = "Цель войны выполнена (Репарации и унижение): получено +" +
+              std::to_string(static_cast<int>(std::round(cents_to_double(lump_rep)))) +
+              " казны и ежемесячные выплаты +" +
+              std::to_string(static_cast<int>(std::round(cents_to_double(monthly_c)))) +
+              "/мес на 12 мес.";
+    } else if (ttype == "keep_occupied") {
         // Lock all occupied pixels to their current holder & align region ownership
         for (auto &rkv : regions) {
             RegionData &reg = rkv.second;
@@ -19100,6 +19407,9 @@ Dictionary PixelWarSim::cmd_sign_peace_treaty(int32_t actor_id, int32_t target_i
 
     // End war cleanly (and if target died, end all its remaining wars too!)
     end_war_internal(actor_id, target_id);
+    if (short_reparations_truce && actor_id > 0 && target_id > 0 && actor_id != target_id) {
+        truce_until_tick[pack_country_pair(actor_id, target_id)] = sim_tick + 360ULL; // Short 30-day truce for Reparations!
+    }
     if (!b.alive) {
         auto rem_wars = b.wars_with;
         for (int32_t oe : rem_wars) {
@@ -23186,6 +23496,15 @@ bool PixelWarSim::deserialize_world_bytes_internal(const PackedByteArray &compre
         // Legacy save migration without AI1S block: preserve world_seed & initialize fresh doctrines deterministically
         init_ai_doctrines_from_seed();
     }
+    // Restore static elevation LUT & climate table; initialize WeatherGrid & migrate legacy war goals for v3..v12 saves!
+    load_elevation_lut_from_relief(is_custom_map_world ? String("") : String("res://data/world_map/relief_baked.png"));
+    build_weather_static_climate();
+    if (weather_step_seq == 0u || weather_fronts.empty()) {
+        init_weather_for_world();
+    } else {
+        weather_visual_version++;
+    }
+    migrate_legacy_war_goals();
     initialized = true;
     net_last_snapshot_tick = sim_tick;
     net_last_applied_unreliable_tick = sim_tick;

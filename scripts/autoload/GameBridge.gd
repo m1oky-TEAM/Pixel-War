@@ -80,6 +80,8 @@ var cam_zoom_speed: float = 1.0
 var map_relief_quality: int = 2 # 0=Off, 1=Normal (normal+AO), 2=High (+raymarch shadows)
 var sea_animation_quality: int = 2 # 0=Off, 1=Normal (waves+foam), 2=High (waves+glints+wildlife+wakes)
 var map_flag_fill_global: bool = false # Global map overlay: show country flags on all countries
+var weather_visual_quality: int = 2 # 0=Off, 1=Normal (clouds+seasons), 2=High (+rain/snow/wind) — client visual only!
+var day_night_visual_enabled: bool = true # Client-only visual terminator (auto anti-strobe on 4x-5x)
 var _cached_display_version: String = ""
 var autosave_interval_months: int = 1 # 0=off, 1=monthly, 3=quarterly
 var sp_autosave_slot: int = 0
@@ -319,6 +321,8 @@ func _load_profile() -> void:
 		map_relief_quality = clampi(int(cfg.get_value("graphics", "relief_quality", 2)), 0, 2)
 		sea_animation_quality = clampi(int(cfg.get_value("graphics", "sea_quality", 2)), 0, 2)
 		map_flag_fill_global = bool(cfg.get_value("graphics", "map_flag_fill_global", false))
+		weather_visual_quality = clampi(int(cfg.get_value("graphics", "weather_quality", 2)), 0, 2)
+		day_night_visual_enabled = bool(cfg.get_value("graphics", "day_night_visual", true))
 		autosave_interval_months = int(cfg.get_value("saves", "autosave_interval_months", 1))
 		if autosave_interval_months not in [0, 1, 3]:
 			autosave_interval_months = 1
@@ -356,6 +360,8 @@ func save_profile() -> void:
 	cfg.set_value("graphics", "relief_quality", map_relief_quality)
 	cfg.set_value("graphics", "sea_quality", sea_animation_quality)
 	cfg.set_value("graphics", "map_flag_fill_global", map_flag_fill_global)
+	cfg.set_value("graphics", "weather_quality", weather_visual_quality)
+	cfg.set_value("graphics", "day_night_visual", day_night_visual_enabled)
 	cfg.set_value("saves", "autosave_interval_months", autosave_interval_months)
 	cfg.set_value("world", "dynamic_world_mode", dynamic_world_mode)
 	if AudioSynth != null:
@@ -405,6 +411,23 @@ func set_map_flag_fill_global(enabled: bool) -> void:
 	graphics_settings_changed.emit()
 
 
+func set_weather_visual_quality(q: int) -> void:
+	var clamped := clampi(q, 0, 2)
+	if weather_visual_quality == clamped:
+		return
+	weather_visual_quality = clamped
+	save_profile()
+	graphics_settings_changed.emit()
+
+
+func set_day_night_visual_enabled(enabled: bool) -> void:
+	if day_night_visual_enabled == enabled:
+		return
+	day_night_visual_enabled = enabled
+	save_profile()
+	graphics_settings_changed.emit()
+
+
 func get_display_version() -> String:
 	if _cached_display_version != "":
 		return _cached_display_version
@@ -435,7 +458,7 @@ func get_local_protocol_version() -> int:
 		return mp_debug_protocol_override
 	if sim != null and sim.has_method("get_protocol_version"):
 		return int(sim.call("get_protocol_version"))
-	return 16
+	return 17
 
 
 func get_local_core_build_hash() -> String:
@@ -3208,6 +3231,23 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 			sim.call("cmd_create_trade_route", cid, int(cmd.get("ship_id", 0)), int(cmd.get("port_a", 0)), int(cmd.get("port_b", 0)))
 		"cancel_trade_route":
 			sim.call("cmd_cancel_trade_route", cid, int(cmd.get("route_id", 0)))
+		"declare_war_goal":
+			var dw_tid := int(cmd.get("target_id", 0))
+			var dw_type := int(cmd.get("goal_type", 0))
+			var dw_ben := int(cmd.get("beneficiary_id", 0))
+			var dw_rids_raw: Array = cmd.get("target_region_ids", [])
+			var dw_rids := PackedInt32Array()
+			for r_v in dw_rids_raw:
+				dw_rids.append(int(r_v))
+			if sim.has_method("cmd_declare_war_with_goal"):
+				var dwr: Dictionary = sim.call("cmd_declare_war_with_goal", cid, dw_tid, dw_type, dw_rids, dw_ben)
+				cmd_fb = {
+					"kind": "diplo",
+					"ok": bool(dwr.get("ok", false)),
+					"msg": str(dwr.get("message", "")),
+					"dtype": "declare_war",
+					"tid": dw_tid,
+				}
 		"diplomacy":
 			var d_tid := int(cmd.get("target_id", 0))
 			var d_type := str(cmd.get("diplo_type", ""))
@@ -3523,7 +3563,7 @@ func execute_authoritative_command(cmd: Dictionary, peer_id: int) -> void:
 				var fb_kind := str(cmd_fb.get("kind", ""))
 				var is_structural_cmd := (
 					fb_kind == "geo" or fb_kind == "transfer" or fb_kind == "un" or fb_kind == "diplo" or fb_kind == "territory_deal"
-					or action == "diplomacy" or action == "sign_peace_treaty" or action == "sign_peace_treaty_ex"
+					or action == "diplomacy" or action == "declare_war_goal" or action == "sign_peace_treaty" or action == "sign_peace_treaty_ex"
 					or action == "execute_territory_deal" or action == "update_passport" or action == "move_capital"
 					or action == "proclaim_formable" or action == "law_change" or action == "create_alliance"
 					or action == "create_union" or action == "update_union" or action == "transfer_union_leader" or action == "dissolve_union"

@@ -92,6 +92,11 @@ var _wars_box: Control
 var _wars_lbl: Label
 var _date_cell: PanelContainer
 var _date_lbl: Label
+var _time_lbl: Label
+var _season_ic: TextureRect
+var _weather_ic: TextureRect
+var _weather_lbl: Label
+var _last_hov_cell: Vector2i = Vector2i(-1, -1)
 var _ping_box: Control
 var _ping_lbl: Label
 var _coop_btn: Button
@@ -268,6 +273,7 @@ var _sel_bar_panel: PanelContainer
 var _sel_title_lbl: Label
 var _sel_branches_lbl: Label
 var _sel_stats_lbl: Label
+var _sel_env_lbl: RichTextLabel
 var _sel_hint_lbl: Label
 var _sel_extra_row: HBoxContainer
 var _sel_cur_units: Array = []
@@ -647,15 +653,49 @@ func _build_ui() -> void:
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tb.add_child(spacer)
 
-	# Right: Mechanical time switches + recessed mono date + Save & Menu
+	# Right: Mechanical time switches + recessed mono date/hour/season/weather + Save & Menu
 	_date_cell = PanelContainer.new()
 	_date_cell.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(7, 3))
 	tb.add_child(_date_cell)
 
+	var dt_hb := HBoxContainer.new()
+	dt_hb.add_theme_constant_override("separation", 5)
+	dt_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	_date_cell.add_child(dt_hb)
+
+	_season_ic = TextureRect.new()
+	_season_ic.texture = IconLibrary.get_icon("season_winter")
+	_season_ic.custom_minimum_size = Vector2(14, 14)
+	_season_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_season_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_season_ic.modulate = DesignTokens.ACCENT_AMBER
+	dt_hb.add_child(_season_ic)
+
 	_date_lbl = Label.new()
 	_date_lbl.text = "01.01.2026"
 	DesignTokens.apply_mono(_date_lbl, 12, true, DesignTokens.TEXT_PRIMARY)
-	_date_cell.add_child(_date_lbl)
+	dt_hb.add_child(_date_lbl)
+
+	_time_lbl = Label.new()
+	_time_lbl.text = "12:00"
+	DesignTokens.apply_mono(_time_lbl, 11, false, DesignTokens.ACCENT_AMBER)
+	dt_hb.add_child(_time_lbl)
+
+	var wsep := VSeparator.new()
+	dt_hb.add_child(wsep)
+
+	_weather_ic = TextureRect.new()
+	_weather_ic.texture = IconLibrary.get_icon("weather_cloud")
+	_weather_ic.custom_minimum_size = Vector2(14, 14)
+	_weather_ic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_weather_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_weather_ic.modulate = DesignTokens.TEXT_SECONDARY
+	dt_hb.add_child(_weather_ic)
+
+	_weather_lbl = Label.new()
+	_weather_lbl.text = "0°C"
+	DesignTokens.apply_mono(_weather_lbl, 11, false, DesignTokens.TEXT_SECONDARY)
+	dt_hb.add_child(_weather_lbl)
 
 	_speed_wrap = PanelContainer.new()
 	_speed_wrap.add_theme_stylebox_override("panel", DesignTokens.make_flat(DesignTokens.BG_RECESSED, DesignTokens.BORDER_GRID, 1, 1, 2, 2))
@@ -1845,6 +1885,18 @@ func _build_ui() -> void:
 	_sel_stats_lbl = Label.new()
 	DesignTokens.apply_mono(_sel_stats_lbl, 11, true, DesignTokens.ACCENT_GREEN)
 	sb_top.add_child(_sel_stats_lbl)
+
+	_sel_env_lbl = RichTextLabel.new()
+	_sel_env_lbl.bbcode_enabled = true
+	_sel_env_lbl.fit_content = true
+	_sel_env_lbl.scroll_active = false
+	_sel_env_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_sel_env_lbl.clip_contents = true
+	_sel_env_lbl.custom_minimum_size = Vector2(0, 16)
+	_sel_env_lbl.add_theme_font_override("normal_font", IconLibrary.get_mono_font(false))
+	_sel_env_lbl.add_theme_font_size_override("normal_font_size", 10)
+	_sel_env_lbl.visible = false
+	sb_vb.add_child(_sel_env_lbl)
 
 	var sb_bot := HBoxContainer.new()
 	sb_bot.add_theme_constant_override("separation", 5)
@@ -3786,6 +3838,7 @@ func _on_selection_changed(selected_units: Array) -> void:
 	if _ctx_sel_hint_lbl != null:
 		_ctx_sel_hint_lbl.text = "[%d див.]" % cnt
 
+	_refresh_selected_unit_env_strip()
 	_rebuild_selection_extra_actions(selected_units)
 
 	# Automatically open contextual Army sub-bar when units are selected
@@ -3793,6 +3846,88 @@ func _on_selection_changed(selected_units: Array) -> void:
 		_set_contextual_mode("army")
 	if _lasso_panel == null or not _lasso_panel.visible:
 		_sel_bar_panel.visible = true
+
+
+func _season_icon_name(season_key: String) -> String:
+	match season_key:
+		"winter": return "season_winter"
+		"spring": return "season_spring"
+		"autumn": return "season_autumn"
+		_: return "season_summer"
+
+
+func _weather_icon_name(w_type: int) -> String:
+	match w_type:
+		0: return "season_summer"
+		1: return "weather_cloud"
+		2: return "weather_rain"
+		3: return "weather_storm"
+		4, 5: return "weather_snow"
+		6: return "weather_fog"
+		7: return "weather_heat"
+		_: return "weather_cloud"
+
+
+func _fmt_env_chip_bb(label: String, pct: int) -> String:
+	if pct == 0:
+		return "[color=#9BA398]%s: 0%%[/color]" % label
+	var col := "#58B872" if pct > 0 else ("#E05252" if pct <= -20 else "#E09C28")
+	return "[color=%s]%s: %+d%%[/color]" % [col, label, pct]
+
+
+func _format_env_bbcode_compact(env: Dictionary) -> String:
+	var parts: Array[String] = []
+	parts.append(_fmt_env_chip_bb(str(env.get("terrain_ru", "Рельеф")), int(env.get("terrain_atk_pct", 0))))
+	parts.append(_fmt_env_chip_bb(str(env.get("weather_ru", "Погода")), int(env.get("weather_atk_pct", 0))))
+	parts.append(_fmt_env_chip_bb(str(env.get("season_ru", "Сезон")), int(env.get("season_atk_pct", 0))))
+	parts.append(_fmt_env_chip_bb(str(env.get("day_phase_ru", "Время")), int(env.get("time_atk_pct", 0))))
+	var wms := float(env.get("wind_ms", 0.0))
+	var wcol := "#E09C28" if wms >= 10.0 else "#9BA398"
+	parts.append("[color=%s]Ветер: %.0f м/с[/color]" % [wcol, wms])
+	return "  |  ".join(parts)
+
+
+func _format_env_tooltip_lines(env: Dictionary) -> String:
+	var t_atk := int(env.get("terrain_atk_pct", 0))
+	var t_def := int(env.get("terrain_def_pct", 0))
+	var t_spd := int(env.get("terrain_spd_pct", 0))
+	var w_atk := int(env.get("weather_atk_pct", 0))
+	var w_spd := int(env.get("weather_spd_pct", 0))
+	var s_atk := int(env.get("season_atk_pct", 0))
+	var s_spd := int(env.get("season_spd_pct", 0))
+	var d_atk := int(env.get("time_atk_pct", 0))
+	var d_def := int(env.get("time_def_pct", 0))
+	var atk_m := int(round(float(env.get("atk_mult", 1.0)) * 100.0))
+	var def_m := int(round(float(env.get("def_mult", 1.0)) * 100.0))
+	var spd_m := int(round(float(env.get("spd_mult", 1.0)) * 100.0))
+	var sup_m := int(round(float(env.get("supply_drain_mult", 1.0)) * 100.0))
+	var attr := float(env.get("attrition_hp_tick", 0.0))
+	var attr_s := ("  |  Истощение: %.2f HP/тик" % attr) if attr > 0.001 else ""
+	return "Рельеф (%s): Атк %+d%% / Защ %+d%% / Скор %+d%%\nПогода (%s, %.0f°C): Атк %+d%% / Скор %+d%% | Ветер: %.1f м/с\nСезон (%s): Атк %+d%% / Скор %+d%%\nВремя суток (%s, %02d:00): Атк %+d%% / Защ %+d%%\nИтог для войск: Атака %d%% | Оборона %d%% | Скорость %d%% | Расход снабжения %d%%%s" % [
+		str(env.get("terrain_ru", "")), t_atk, t_def, t_spd,
+		str(env.get("weather_ru", "")), float(env.get("temp_c", 0.0)), w_atk, w_spd, float(env.get("wind_ms", 0.0)),
+		str(env.get("season_ru", "")), s_atk, s_spd,
+		str(env.get("day_phase_ru", "")), int(floor(float(env.get("local_hour", 12.0)))) % 24, d_atk, d_def,
+		atk_m, def_m, spd_m, sup_m, attr_s
+	]
+
+
+func _refresh_selected_unit_env_strip() -> void:
+	if _sel_env_lbl == null or GameBridge.sim == null or _sel_cur_units.is_empty():
+		if _sel_env_lbl != null:
+			_sel_env_lbl.visible = false
+		return
+	var lead_uid := int(_sel_cur_units[0].get("id", 0))
+	if lead_uid <= 0 or not GameBridge.sim.has_method("get_unit_env_modifiers"):
+		_sel_env_lbl.visible = false
+		return
+	var env: Dictionary = GameBridge.sim.call("get_unit_env_modifiers", lead_uid)
+	if env.is_empty():
+		_sel_env_lbl.visible = false
+		return
+	_sel_env_lbl.text = _format_env_bbcode_compact(env)
+	_sel_env_lbl.tooltip_text = _format_env_tooltip_lines(env)
+	_sel_env_lbl.visible = true
 
 
 func _air_mission_name_ru(m: int) -> String:
@@ -4020,6 +4155,8 @@ func _update_sel_bar_height() -> void:
 	if _sel_bar_panel == null:
 		return
 	var h := 94.0 if (_sel_extra_row != null and _sel_extra_row.visible) else 64.0
+	if _sel_env_lbl != null and _sel_env_lbl.visible:
+		h += 22.0
 	_sel_bar_panel.offset_bottom = -92.0
 	_sel_bar_panel.offset_top = -92.0 - h
 
@@ -4145,22 +4282,42 @@ func _show_toast(msg: String, is_warning: bool = true) -> void:
 	_toast_tween.tween_callback(func(): _toast_panel.visible = false)
 
 
-func _on_map_cell_hovered(cid: int, rid: int, _cell: Vector2i) -> void:
-	if cid == _last_hov_cid and rid == _last_hov_rid:
+func _on_map_cell_hovered(cid: int, rid: int, cell: Vector2i) -> void:
+	if cid == _last_hov_cid and rid == _last_hov_rid and _last_hov_cell.distance_squared_to(cell) < 64:
 		return
 	_last_hov_cid = cid
 	_last_hov_rid = rid
+	_last_hov_cell = cell
+	var env: Dictionary = {}
+	if GameBridge.sim != null and GameBridge.sim.has_method("get_env_modifiers_at_cell") and cell.x >= 0 and cell.y >= 0:
+		env = GameBridge.sim.call("get_env_modifiers_at_cell", float(cell.x), float(cell.y), 0, false, false, _cur_attack_mode, true, 100.0)
+	if not env.is_empty():
+		if _weather_ic != null:
+			_weather_ic.texture = IconLibrary.get_icon(_weather_icon_name(int(env.get("weather_type", 0))))
+		if _weather_lbl != null:
+			_weather_lbl.text = "%s %+d°C" % [str(env.get("weather_ru", "")).get_slice(" ", 0), int(round(float(env.get("temp_c", 0.0))))]
+		if _hover_cell != null:
+			_hover_cell.tooltip_text = _format_env_tooltip_lines(env)
+	var env_short := ""
+	if not env.is_empty():
+		env_short = "  |  %s, %s %+d°C, %.0f м/с (%s)" % [
+			str(env.get("terrain_ru", "")),
+			str(env.get("weather_ru", "")),
+			int(round(float(env.get("temp_c", 0.0)))),
+			float(env.get("wind_ms", 0.0)),
+			str(env.get("day_phase_ru", "")),
+		]
 	if GameBridge.sim == null or cid <= 0:
-		_hover_lbl.text = "Океан / Международные воды"
+		_hover_lbl.text = "Океан / Международные воды" + env_short
 		return
 	var hinfo: Dictionary = GameBridge.sim.get_country_hover_info(cid, rid)
 	if hinfo.is_empty():
-		_hover_lbl.text = "Океан / Международные воды"
+		_hover_lbl.text = "Океан / Международные воды" + env_short
 		return
-	_hover_lbl.text = "%s  |  %s (г. %s)  |  Нас.: %s  |  Бункеры: %d  ПВО: %d" % [
+	_hover_lbl.text = "%s  |  %s (г. %s)  |  Нас.: %s%s" % [
 		str(hinfo.get("country_name", "")), str(hinfo.get("region_name", "")), str(hinfo.get("city", "")),
 		IconLibrary.format_int(int(hinfo.get("population", 0))),
-		int(hinfo.get("bunkers", 0)), int(hinfo.get("aa_batteries", 0))
+		env_short
 	]
 
 
@@ -4175,6 +4332,7 @@ func _on_tool_changed(t: String) -> void:
 			_tool_lbl.text = "Стрела"
 			if _ctx_mode != "army": _set_contextual_mode("army")
 		"pick_spawn": _tool_lbl.text = "Точка спавна"
+		"pick_war_goal_region": _tool_lbl.text = "Цель войны (регион)"
 		"build_base":
 			_tool_lbl.text = "Военная база"
 			if _ctx_mode != "build": _set_contextual_mode("build")
@@ -4468,6 +4626,31 @@ func refresh_hud() -> void:
 		_wars_box.tooltip_text = "Активные войны вашей страны:\n- " + "\n- ".join(wlines)
 
 	_date_lbl.text = str(c.get("date", "01.01.2026"))
+	var lh_str := str(c.get("local_hour_str", "12:00"))
+	var dp_ru := str(c.get("day_phase_ru", "День"))
+	var sea_ru := str(c.get("season_ru", "Зима"))
+	var sea_idx := int(c.get("season", 0))
+	var sea_keys := ["winter", "spring", "summer", "autumn", "summer", "spring"]
+	var sea_k: String = sea_keys[clampi(sea_idx, 0, sea_keys.size() - 1)]
+	var cw_type := int(c.get("cap_weather", 0))
+	var cw_ru := str(c.get("cap_weather_ru", "Ясно"))
+	var cw_temp := float(c.get("cap_temp_c", 0.0))
+	var cw_wind := float(c.get("cap_wind_ms", 0.0))
+	if _time_lbl != null:
+		_time_lbl.text = lh_str
+	if _season_ic != null:
+		_season_ic.texture = IconLibrary.get_icon(_season_icon_name(sea_k))
+	if _last_hov_cell.x < 0:
+		if _weather_ic != null:
+			_weather_ic.texture = IconLibrary.get_icon(_weather_icon_name(cw_type))
+		if _weather_lbl != null:
+			_weather_lbl.text = "%+d°C" % int(round(cw_temp))
+	if _date_cell != null:
+		_date_cell.tooltip_text = "Дата: %s | Время (столица): %s (%s)\nСезон: %s\nПогода в столице: %s, %+d°C, ветер %.1f м/с\nНаведите курсор на любой регион для детальной сводки модификаторов боя." % [
+			_date_lbl.text, lh_str, dp_ru, sea_ru, cw_ru, int(round(cw_temp)), cw_wind
+		]
+	if _sel_bar_panel != null and _sel_bar_panel.visible and not _sel_cur_units.is_empty():
+		_refresh_selected_unit_env_strip()
 
 	_ping_box.visible = GameBridge.is_multiplayer and GameBridge.net != null
 	if _ping_box.visible:
@@ -6160,6 +6343,12 @@ func _apply_responsive_layout() -> void:
 		_income_lbl.add_theme_font_size_override("font_size", 10)
 	if _date_lbl != null:
 		_date_lbl.add_theme_font_size_override("font_size", 12 if top_tier == 0 else (11 if top_tier == 1 else 10))
+	if _time_lbl != null:
+		_time_lbl.add_theme_font_size_override("font_size", 11 if top_tier == 0 else 10)
+		_time_lbl.visible = (top_tier <= 1)
+	if _weather_lbl != null:
+		_weather_lbl.add_theme_font_size_override("font_size", 11 if top_tier == 0 else 10)
+		_weather_lbl.visible = (top_tier == 0)
 	if _date_cell != null:
 		_date_cell.add_theme_stylebox_override("panel", DesignTokens.make_recessed_cell(7 if top_tier == 0 else 5, 3))
 

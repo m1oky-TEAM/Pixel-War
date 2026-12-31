@@ -1,12 +1,12 @@
 {
   "manifest_version": 2,
   "min_launcher_version": "2.1.0",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "channel": "stable",
   "commit_sha": "",
   "build_number": 0,
-  "published_at": "2026-12-30T15:03:42Z",
-  "release_base_url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0",
+  "published_at": "2026-12-31T13:10:51Z",
+  "release_base_url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.6.0",
   "engine": {
     "version": "4.5.1-stable",
     "archive_name": "Godot_v4.5.1-stable_win64.exe.zip",
@@ -18,27 +18,27 @@
   "game_pck": {
     "path": "game.pck",
     "asset_name": "game.pck",
-    "size": 11294876,
-    "sha256": "2803940b4f7faeddcc45d5c7b6856131db8ca0880670d8b49c1953bb3f4039d0",
-    "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/game.pck"
+    "size": 12157572,
+    "sha256": "16cc9e8ac3486a252b43bfd8f07fa83ca90ec76cce114e3e9a7561dd28c5833f",
+    "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.6.0/game.pck"
   },
   "native": {
-    "core_build_hash": "efd0dbb491d5",
+    "core_build_hash": "3095ce615c35",
     "platforms": {
       "windows": [
         {
           "path": "bin/libpixelwar_core.windows.template_release.x86_64.dll",
           "asset_name": "libpixelwar_core.windows.template_release.x86_64.dll",
-          "size": 6290944,
-          "sha256": "efd0dbb491d5b4028a0454585adae1a100bf3c5f72330bbb51136f28e33449dc",
-          "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/libpixelwar_core.windows.template_release.x86_64.dll"
+          "size": 3287040,
+          "sha256": "3095ce615c35024fdae6b3558afbe51194a51f576217838c55df9e55f134cfbb",
+          "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.6.0/libpixelwar_core.windows.template_release.x86_64.dll"
         },
         {
           "path": "pixelwar_core.gdextension",
           "asset_name": "pixelwar_core.gdextension",
           "size": 306,
           "sha256": "d7997f5a65cf4c1cb339b486c7df450fb13e34bfd5b2288f7759f6b84ab71b25",
-          "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/pixelwar_core.gdextension"
+          "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.6.0/pixelwar_core.gdextension"
         }
       ],
       "linux": []
@@ -47,9 +47,9 @@
   "launcher": {
     "version": "2.1.0",
     "asset_name": "Pixel-War-Launcher.exe",
-    "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0/Pixel-War-Launcher.exe",
-    "size": 946688,
-    "sha256": "5fae5cfce4eca1dc437b6b4f6c0711abe7c9417921f8d69bb408bbe021b55eb3"
+    "url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.6.0/Pixel-War-Launcher.exe",
+    "size": 953856,
+    "sha256": "4a0dfcc9e83cba4f0f2503eeba75cc7991e890935bf255839dcca87f7560b374"
   },
   "files": [],
   "changelog": [

@@ -271,11 +271,13 @@ static std::string color_hex_u32(uint32_t rgb) {
 }
 
 static std::string war_goal_ru_local(const std::string &g) {
-    if (g == "annex") return "Полная аннексия";
-    if (g == "puppet" || g == "colony") return "Подчинение (колония)";
-    if (g == "liberate") return "Освобождение";
+    if (g == "annex_all" || g == "annex") return "Полная аннексия";
+    if (g == "puppet" || g == "colony") return "Вассализация";
+    if (g == "reparations") return "Репарации и унижение";
+    if (g == "liberate_cores" || g == "liberate") return "Освобождение территорий";
+    if (g == "conquer_region" || g == "conquest") return "Завоевание региона";
     if (g == "regime") return "Смена режима";
-    return "Захват территорий";
+    return "Завоевание региона";
 }
 
 } // namespace
@@ -552,9 +554,21 @@ Dictionary PixelWarSim::get_hud_fast_snapshot(int32_t country_id) const {
         Dictionary wd;
         wd[k_id] = w;
         wd[k_name] = String::utf8(wcp->name.c_str());
-        auto git = c.war_goals.find(w);
-        std::string g = (git != c.war_goals.end()) ? git->second : "conquest";
-        wd[k_goal_ru] = String::utf8(war_goal_ru_local(g).c_str());
+        const WarRecord *wr = find_war_between(c.id, w);
+        if (wr) {
+            wd["war_id"] = wr->id;
+            wd[k_goal_ru] = String::utf8(format_war_goal_short_ru(wr->goal_data).c_str());
+            wd["goal_type"] = static_cast<int32_t>(wr->goal_data.type);
+            wd["goal_progress"] = std::round(wr->goal_data.war_goal_progress * 10.0f) / 10.0f;
+            wd["required_warscore"] = wr->goal_data.required_warscore;
+            PackedInt32Array trids;
+            for (int32_t rid : wr->goal_data.target_region_ids) trids.append(rid);
+            wd["target_region_ids"] = trids;
+        } else {
+            auto git = c.war_goals.find(w);
+            std::string g = (git != c.war_goals.end()) ? git->second : "conquer_region";
+            wd[k_goal_ru] = String::utf8(war_goal_ru_local(g).c_str());
+        }
         war_details.append(wd);
     }
     d[k_war_det] = war_details;
@@ -562,6 +576,37 @@ Dictionary PixelWarSim::get_hud_fast_snapshot(int32_t country_id) const {
     char date_buf[32];
     std::snprintf(date_buf, sizeof(date_buf), "%02d.%02d.%04d", game_day, game_month, game_year);
     d[k_date] = String::utf8(date_buf);
+
+    // Deterministic sub-day time, season & capital weather summary for compact HUD strip
+    float cap_lh = 12.0f;
+    const DayPhase cap_dp = compute_day_phase_at(c.cap_x, c.cap_y, &cap_lh, nullptr);
+    const SeasonType cap_sn = compute_season_at_lat(compute_latitude_deg(c.cap_y), game_month, game_day);
+    const WeatherCell &cap_wc = get_weather_cell_at(c.cap_x, c.cap_y);
+    char hr_buf[16];
+    const int32_t lh_i = std::clamp(static_cast<int32_t>(std::floor(cap_lh)), 0, 23);
+    std::snprintf(hr_buf, sizeof(hr_buf), "%02d:00", lh_i);
+    static const char *kPhaseKeys[] = {"dawn", "day", "dusk", "night"};
+    static const char *kPhaseRu[] = {"Утро", "День", "Вечер", "Ночь"};
+    static const char *kSeasonKeys[] = {"winter", "spring", "summer", "autumn", "dry_tropic", "wet_tropic"};
+    static const char *kSeasonRu[] = {"Зима", "Весна", "Лето", "Осень", "Сухой сезон", "Сезон дождей"};
+    static const char *kWeatherKeys[] = {"clear", "cloudy", "rain", "storm", "snow", "blizzard", "fog", "dust_heat"};
+    static const char *kWeatherRu[] = {"Ясно", "Облачно", "Дождь", "Гроза", "Снег", "Метель", "Туман", "Жара/Пыль"};
+    const size_t dp_i = std::min<size_t>(static_cast<size_t>(cap_dp), 3u);
+    const size_t sn_i = std::min<size_t>(static_cast<size_t>(cap_sn), 5u);
+    const size_t wt_i = std::min<size_t>(static_cast<size_t>(cap_wc.weather_type), 7u);
+    const float wx_ms = static_cast<float>(cap_wc.wind_x_q) * 0.25f;
+    const float wy_ms = static_cast<float>(cap_wc.wind_y_q) * 0.25f;
+    d["world_hour"] = static_cast<int32_t>(world_hour);
+    d["local_hour"] = lh_i;
+    d["local_hour_str"] = String::utf8(hr_buf);
+    d["day_phase"] = String(kPhaseKeys[dp_i]);
+    d["day_phase_ru"] = String::utf8(kPhaseRu[dp_i]);
+    d["season"] = String(kSeasonKeys[sn_i]);
+    d["season_ru"] = String::utf8(kSeasonRu[sn_i]);
+    d["cap_weather"] = String(kWeatherKeys[wt_i]);
+    d["cap_weather_ru"] = String::utf8(kWeatherRu[wt_i]);
+    d["cap_temp_c"] = static_cast<int32_t>(cap_wc.temp_c);
+    d["cap_wind_ms"] = std::round(std::sqrt(wx_ms * wx_ms + wy_ms * wy_ms) * 10.0f) / 10.0f;
 
     int32_t war_pairs = 0;
     for (const CountryData *oc : countries_dense) {
@@ -1826,6 +1871,40 @@ PackedFloat32Array PixelWarSim::render_step_and_draw_tactical(const RID &canvas_
     rb_sel_set.clear();
     for (int64_t i = 0; i < selected_unit_ids.size(); ++i) {
         if (selected_unit_ids[i] > 0) rb_sel_set.insert(static_cast<uint64_t>(selected_unit_ids[i]));
+    }
+
+    // 5a. Subtle Warm-Amber Night City Lights (client-only visual when Day/Night terminator is active, 0 extra draw calls!)
+    if (render_day_night_enabled && z >= 0.25f) {
+        if (render_megacities_ver != regions_version) {
+            rebuild_render_megacities();
+        }
+        const float doy_f = static_cast<float>(compute_day_of_year());
+        const float decl = 0.4091f * std::sin(kTau * (doy_f - 80.0f) / 365.0f);
+        const float sin_d = std::sin(decl);
+        const float cos_d = std::cos(decl);
+        const float gw_f = static_cast<float>(std::max(1, grid_w));
+        const float hr_shift = render_visual_hour / 24.0f - 0.5f;
+        int drawn_lights = 0;
+        for (const auto &mc : render_megacities) {
+            if (drawn_lights >= 180) break;
+            const float wx = wrap_x(mc.x) * map_scale;
+            const float wy = mc.y * map_scale;
+            if (!cam_has_wrap(wx, wy, 12.0f * inv_z)) continue;
+            const float u = wrap_x(mc.x) / gw_f;
+            const float lat_rad = compute_latitude_deg(mc.y) * (kPi / 180.0f);
+            const float h_ang = (u + hr_shift) * kTau;
+            const float sin_alt = std::sin(lat_rad) * sin_d + std::cos(lat_rad) * cos_d * std::cos(h_ang);
+            if (sin_alt >= 0.04f) continue;
+            const float night_k = std::clamp((-sin_alt + 0.04f) / 0.24f, 0.0f, 1.0f);
+            drawn_lights++;
+            const float pop_k = mc.is_capital ? 1.15f : std::clamp(static_cast<float>(mc.pop) / 6000000.0f, 0.65f, 1.25f);
+            const float r_halo = (2.6f + 1.8f * pop_k) * inv_z;
+            const float r_core = (1.1f + 0.7f * pop_k) * inv_z;
+            batch_circle_filled(rb_pts_ground, rb_col_ground, rb_idx_ground, wx, wy, r_halo, 8,
+                                Color(0.92f, 0.64f, 0.22f, 0.24f * night_k));
+            batch_circle_filled(rb_pts_ground, rb_col_ground, rb_idx_ground, wx, wy, r_core, 6,
+                                Color(1.0f, 0.86f, 0.54f, 0.76f * night_k));
+        }
     }
 
     // 5. Layer 1: Megacities & Capitals ONLY at strong zoom (z >= 2.60)

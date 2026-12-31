@@ -7,6 +7,9 @@ uniform sampler2D palette_tex : filter_nearest, repeat_disable;
 uniform sampler2D relief_tex : filter_linear_mipmap, repeat_enable;
 uniform sampler2D relief_extra_tex : filter_linear_mipmap, repeat_enable;
 uniform sampler2D sea_noise_tex : filter_linear, repeat_enable;
+uniform sampler2D cloud_noise_tex : filter_linear_mipmap, repeat_enable;
+uniform sampler2D weather_tex : filter_linear, repeat_enable;
+uniform sampler2D weather_climate_tex : filter_linear, repeat_enable;
 uniform sampler2D map_flag_atlas_tex : filter_linear_mipmap, repeat_disable;
 uniform sampler2D flag_bounds_tex : filter_nearest, repeat_disable;
 uniform sampler2D flag_uv_tex : filter_nearest, repeat_disable;
@@ -25,6 +28,11 @@ global uniform int pw_relief_quality; // 0=Off (flat), 1=Normal (normal+AO), 2=H
 global uniform int pw_sea_quality;    // 0=Off, 1=Normal (waves+coastal foam), 2=High (+capillary shimmer & sun glints)
 global uniform int pw_global_flag_fill; // 0=Per-country flag toggle only, 1=All countries flag background
 global uniform float pw_camera_zoom;
+global uniform int pw_weather_quality;  // 0=Off, 1=Normal (clouds+seasons), 2=High (+rain/snow/wind+lightning)
+global uniform int pw_day_night_enabled;// 0=Off, 1=On (client-only visual terminator)
+global uniform float pw_visual_world_hour;
+global uniform float pw_solar_decl_rad;
+global uniform float pw_season_year_frac;
 
 // Pre-normalized NW tactical HQ sun vector L = normalize(-0.68, -0.52, 0.515) & half-vector H = normalize(L + (0,0,1))
 const vec3 SUN_L = vec3(-0.6798806, -0.5199087, 0.5149096);
@@ -32,6 +40,88 @@ const vec3 SUN_H = vec3(-0.3913984, -0.2993047, 0.8701869);
 
 int decode_id(vec4 s) {
 	return int(round(s.r * 255.0)) + int(round(s.g * 255.0)) * 256;
+}
+
+vec3 apply_atmosphere_and_clouds(vec3 col, vec2 terrain_uv, float lat_deg, vec4 wdata, vec4 wclim) {
+	vec3 out_col = col;
+	float day_lit = 1.0;
+
+	// 1. Optional Client-Only Day/Night Terminator (exact spherical astronomy, 100% wrap-safe across x=0/5760)
+	if (pw_day_night_enabled > 0) {
+		float lat_r = radians(lat_deg);
+		float h_ang = (terrain_uv.x + pw_visual_world_hour / 24.0 - 0.5) * 6.28318530718;
+		float sin_alt = sin(lat_r) * sin(pw_solar_decl_rad) + cos(lat_r) * cos(pw_solar_decl_rad) * cos(h_ang);
+		float night_f = smoothstep(0.10, -0.18, sin_alt);
+		float dusk_band = exp(-pow((sin_alt + 0.01) * 9.5, 2.0));
+		day_lit = 1.0 - night_f * 0.55;
+		// Subtle warm-amber twilight along terminator + cool readable graphite-navy night shade (never crushes ocean/labels to black!)
+		out_col = mix(out_col, out_col * vec3(1.10, 0.91, 0.76) + vec3(0.030, 0.014, 0.004), dusk_band * 0.24);
+		vec3 night_col = max(out_col * vec3(0.58, 0.64, 0.78) + vec3(0.010, 0.016, 0.030), vec3(0.022, 0.036, 0.060));
+		out_col = mix(out_col, night_col, night_f * 0.56);
+	}
+
+	// 2. HoI4-Style 2-Layer Wind-Advected Clouds + Offset Cloud Shadows (GPU-light, 0 wrap seam!)
+	if (pw_weather_quality > 0) {
+		float cloud_cov = wdata.r;
+		float precip = wdata.g;
+		// Close-zoom smart transparency: gently parts clouds when zoomed in so units, labels, flags & arrows stay crisp
+		float zoom_cloud_vis = 1.0 - smoothstep(1.55, 3.60, pw_camera_zoom) * 0.74;
+		if (cloud_cov > 0.06 && zoom_cloud_vis > 0.02) {
+			vec2 wind_ms = (wdata.ba - vec2(128.0 / 255.0)) * 64.0;
+			// Flow vector in cloud-tile UV units per cycle (~31s cross-fade period)
+			vec2 flow_v = clamp(wind_ms * vec2(0.014, 0.010), vec2(-0.42), vec2(0.42));
+			if (length(flow_v) < 0.04) {
+				flow_v = vec2(0.06, 0.01);
+			}
+			float p0 = fract(TIME * 0.032);
+			float p1 = fract(TIME * 0.032 + 0.5);
+			float w_blend = abs(2.0 * p0 - 1.0);
+			float cloud_lod = clamp(log2(max(1.0, 0.75 / max(0.24, pw_camera_zoom))), 0.0, 2.5);
+
+			// Exact integer X repeat frequencies (8.0 along X) over periodic 512x512 tile -> ZERO seam at x=0/5760!
+			// .r holds large billow deck, .g holds secondary stratus wisps, .b holds fine edge detail (3 fetches total!)
+			vec2 base_uv1 = vec2(terrain_uv.x * 8.0, terrain_uv.y * 4.0);
+			vec4 c0 = textureLod(cloud_noise_tex, base_uv1 - flow_v * p0, cloud_lod);
+			vec4 c1 = textureLod(cloud_noise_tex, base_uv1 - flow_v * p1 + vec2(0.37, 0.61), cloud_lod);
+			vec4 cn = mix(c0, c1, w_blend);
+
+			float shape = clamp(cn.r * 0.64 + cn.g * 0.36 + (cn.b - 0.5) * 0.14, 0.0, 1.0);
+
+			// Coverage-driven threshold with organic noise-feathered cloud-front boundary (0 coarse-grid scalloping!)
+			float cov_soft = smoothstep(0.06, 0.88, cloud_cov + (cn.b - 0.5) * 0.26);
+			float thresh = mix(0.84, 0.24, cov_soft);
+			float c_alpha = smoothstep(thresh, min(0.99, thresh + 0.34), shape) * smoothstep(0.05, 0.42, cov_soft);
+
+			// Soft offset cloud shadow onto land & sea (HoI4 depth signature — 1 single texture fetch!)
+			vec2 sh_uv = base_uv1 + vec2(0.038, 0.034) - flow_v * mix(p0, p1, w_blend);
+			float sh_shape = textureLod(cloud_noise_tex, sh_uv, cloud_lod + 0.75).r;
+			float sh_alpha = smoothstep(thresh + 0.03, min(0.99, thresh + 0.36), sh_shape) * smoothstep(0.06, 0.46, cov_soft);
+			out_col *= (1.0 - sh_alpha * 0.24 * zoom_cloud_vis * day_lit);
+
+			// Cloud lighting: sunlit ivory-silver tops vs darker slate storm/blizzard fronts
+			float storminess = clamp(precip * 0.85 + smoothstep(0.68, 0.96, cloud_cov) * 0.35, 0.0, 1.0);
+			float is_cold = smoothstep(2.0, -3.0, wclim.b * 105.0 - 50.0);
+			vec3 cloud_light = mix(vec3(0.93, 0.95, 0.98), vec3(0.64, 0.68, 0.74), storminess * 0.75);
+			vec3 cloud_core = mix(vec3(0.70, 0.74, 0.80), vec3(0.34, 0.38, 0.44), storminess);
+			cloud_core = mix(cloud_core, vec3(0.74, 0.80, 0.88), is_cold * 0.45);
+			vec3 cloud_rgb = mix(cloud_core, cloud_light, smoothstep(0.25, 0.82, cn.r * 0.7 + (1.0 - cn.b) * 0.3));
+			cloud_rgb *= mix(0.50, 1.0, day_lit);
+
+			// Subtle deep-cloud sheet lightning pulse ONLY in High quality (smooth radial bell inside cloud — ZERO square grid cells!)
+			if (pw_weather_quality >= 2 && precip > 0.72 && is_cold < 0.35) {
+				vec2 lgrid = terrain_uv * vec2(96.0, 48.0);
+				float cell_hash = fract(sin(dot(floor(lgrid), vec2(12.9898, 78.233))) * 43758.5453);
+				float radial = smoothstep(0.46, 0.06, length(fract(lgrid) - vec2(0.5)));
+				float flash_t = fract(TIME * 0.22 + cell_hash * 7.0);
+				float flash = exp(-pow((flash_t - 0.5) * 42.0, 2.0)) * step(0.72, cell_hash);
+				cloud_rgb += vec3(0.24, 0.28, 0.36) * flash * radial * c_alpha * c_alpha * 0.48;
+			}
+
+			float max_op = mix(0.46, 0.66, storminess) * zoom_cloud_vis;
+			out_col = mix(out_col, cloud_rgb, clamp(c_alpha * max_op, 0.0, 0.72));
+		}
+	}
+	return out_col;
 }
 
 void fragment() {
@@ -44,6 +134,14 @@ void fragment() {
 
 	vec2 global_px = chunk_origin_px + (local_px - vec2(1.0));
 	vec2 terrain_uv = vec2(fract((global_px.x + 0.5) / full_map_size.x), clamp((global_px.y + 0.5) / full_map_size.y, 0.0, 1.0));
+	float lat_deg = 82.0 - terrain_uv.y * 142.0;
+	vec2 weather_uv = vec2(terrain_uv.x, clamp(terrain_uv.y, 0.5 / 48.0, 47.5 / 48.0));
+	vec4 wdata = vec4(0.0, 0.0, 128.0 / 255.0, 128.0 / 255.0);
+	vec4 wclim = vec4(0.0, 0.0, 0.62, 0.0);
+	if (pw_weather_quality > 0) {
+		wdata = textureLod(weather_tex, weather_uv, 0.0);
+		wclim = textureLod(weather_climate_tex, weather_uv, 0.0);
+	}
 
 	vec4 own_c = texture(ownership_tex, uv_c);
 	vec4 ter_c = texture(terrain_tex, terrain_uv);
@@ -66,6 +164,7 @@ void fragment() {
 	int cid_u = decode_id(texture(ownership_tex, uv_c - vec2(0.0, step_uv.y)));
 	int cid_d = decode_id(texture(ownership_tex, uv_c + vec2(0.0, step_uv.y)));
 
+	vec3 out_rgb = vec3(0.0);
 	if (cid == 0) {
 		// Ocean bathymetry + wrap-safe LUT waves, precomputed coastal surf foam & subtle sun shimmer
 		// (Zero regions_tex fetches and zero 8-tap terrain_tex coast probes on ocean pixels!)
@@ -133,7 +232,7 @@ void fragment() {
 			vec3 f_col = mix(vec3(0.32, 0.35, 0.22), vec3(0.46, 0.42, 0.22), fallout_i);
 			water = mix(water, f_col, clamp(fallout_i * (0.34 + 0.14 * f_hatch + 0.08 * f_grain), 0.08, 0.52));
 		}
-		COLOR = vec4(water, 1.0);
+		out_rgb = water;
 	} else {
 		// Region IDs fetched ONLY for land pixels (saves 3 texture fetches per ocean pixel!)
 		int rid = decode_id(texture(regions_tex, uv_c));
@@ -262,6 +361,38 @@ void fragment() {
 			base_col = clamp(base_col, vec3(0.0), vec3(1.0));
 		}
 
+		// Delicate Seasonal Land Modulation (winter frost/snow edge, autumn ochre, spring fresh/mud, summer sun; preserves flags & country readability!)
+		if (pw_weather_quality > 0 && (pw_map_mode == 0 || pw_map_mode == 2)) {
+			float s_damp = (pw_map_mode == 2) ? 1.0 : (flag_fill_active ? 0.44 : 0.72);
+			float snow_cov = wclim.r;
+			float mud_cov = wclim.g;
+			float abs_lat = abs(lat_deg);
+			float hemi_ph = (lat_deg >= 0.0) ? pw_season_year_frac : fract(pw_season_year_frac + 0.5);
+			float temp_zone = smoothstep(14.0, 32.0, abs_lat);
+			float autumn_k = exp(-pow((hemi_ph - 0.78) * 7.2, 2.0)) * temp_zone * (1.0 - snow_cov);
+			float spring_k = exp(-pow((hemi_ph - 0.30) * 7.2, 2.0)) * temp_zone * (1.0 - snow_cov);
+			float summer_k = exp(-pow((hemi_ph - 0.54) * 6.2, 2.0)) * temp_zone * (1.0 - snow_cov);
+
+			// Warm autumn ochre-amber & fresh spring-green subtle tints
+			base_col = mix(base_col, base_col * vec3(1.08, 0.96, 0.82) + vec3(0.030, 0.016, 0.002), autumn_k * 0.28 * s_damp);
+			base_col = mix(base_col, base_col * vec3(0.94, 1.05, 0.94) + vec3(0.004, 0.014, 0.006), spring_k * 0.22 * s_damp);
+			base_col = mix(base_col, base_col * vec3(1.03, 1.01, 0.95), summer_k * 0.16 * s_damp);
+
+			// Damp rasputitsa mud darkening in wet spring/autumn zones
+			if (mud_cov > 0.18) {
+				float m_k = smoothstep(0.18, 0.82, mud_cov) * (1.0 - snow_cov);
+				base_col = mix(base_col, base_col * vec3(0.84, 0.80, 0.73), m_k * 0.24 * s_damp);
+			}
+
+			// Organic winter snow cover & crisp frost edge (integer X repeat 20.0 -> 0 seam!)
+			if (snow_cov > 0.08) {
+				float sn_break = textureLod(cloud_noise_tex, vec2(terrain_uv.x * 20.0, terrain_uv.y * 10.0), 1.0).b;
+				float sn_edge = smoothstep(0.16, 0.76, snow_cov + (sn_break - 0.5) * 0.24);
+				vec3 frost_col = mix(vec3(0.84, 0.89, 0.95), base_col * 0.35 + vec3(0.58, 0.63, 0.69), 0.32);
+				base_col = mix(base_col, frost_col, sn_edge * 0.44 * s_damp);
+			}
+		}
+
 		bool is_nat_border = (cid != cid_l || cid != cid_r || cid != cid_u || cid != cid_d);
 		bool is_coast = (cid_l == 0 || cid_r == 0 || cid_u == 0 || cid_d == 0);
 		bool is_reg_border = (rid != rid_r || rid != rid_d) && !is_nat_border;
@@ -328,6 +459,11 @@ void fragment() {
 			}
 		}
 
-		COLOR = vec4(base_col, 1.0);
+		out_rgb = base_col;
 	}
+	// Single shared atmosphere/clouds call site (halves GPU VGPR pressure on AMD/NVIDIA/Intel!)
+	if (pw_weather_quality > 0 || pw_day_night_enabled > 0) {
+		out_rgb = apply_atmosphere_and_clouds(out_rgb, terrain_uv, lat_deg, wdata, wclim);
+	}
+	COLOR = vec4(out_rgb, 1.0);
 }
