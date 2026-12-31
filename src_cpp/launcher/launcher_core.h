@@ -712,6 +712,56 @@ inline fs::path get_saves_dir(const fs::path &install_dir) {
     return !gd.empty() ? gd : local;
 }
 
+// ============================================================================
+// Windows Per-User Autostart Registry Helper (HKCU\...\Run, zero UAC needed!)
+// Synchronized identically with installer/Pixel-War.iss
+// ============================================================================
+constexpr const wchar_t *kAutostartRegSubKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr const wchar_t *kAutostartRegValueName = L"Pixel-War Launcher";
+
+inline bool is_windows_autostart_enabled() {
+    HKEY hkey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kAutostartRegSubKey, 0, KEY_READ, &hkey) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD type = 0;
+    DWORD cb = 0;
+    LONG rc = RegQueryValueExW(hkey, kAutostartRegValueName, nullptr, &type, nullptr, &cb);
+    RegCloseKey(hkey);
+    return (rc == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && cb > sizeof(wchar_t));
+}
+
+inline bool set_windows_autostart_enabled(bool enable, const fs::path &exe_path, std::string &out_err) {
+    HKEY hkey = nullptr;
+    LONG rc = RegCreateKeyExW(HKEY_CURRENT_USER, kAutostartRegSubKey, 0, nullptr, 0,
+                              KEY_SET_VALUE, nullptr, &hkey, nullptr);
+    if (rc != ERROR_SUCCESS) {
+        out_err = "Не удалось открыть ветку реестра HKCU автозапуска (код " + std::to_string(rc) + ")";
+        return false;
+    }
+    bool ok = false;
+    if (enable) {
+        std::wstring cmd = L"\"" + exe_path.wstring() + L"\" --tray";
+        DWORD bytes = static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t));
+        rc = RegSetValueExW(hkey, kAutostartRegValueName, 0, REG_SZ,
+                            reinterpret_cast<const BYTE *>(cmd.c_str()), bytes);
+        if (rc == ERROR_SUCCESS) {
+            ok = true;
+        } else {
+            out_err = "Не удалось записать автозапуск в реестр HKCU (код " + std::to_string(rc) + ")";
+        }
+    } else {
+        rc = RegDeleteValueW(hkey, kAutostartRegValueName);
+        if (rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND) {
+            ok = true;
+        } else {
+            out_err = "Не удалось удалить запись автозапуска из реестра HKCU (код " + std::to_string(rc) + ")";
+        }
+    }
+    RegCloseKey(hkey);
+    return ok;
+}
+
 inline void load_settings(const fs::path &settings_path, LauncherSettings &s) {
     pw_json::Value v;
     if (!pw_json::parse(read_file_str(settings_path), v) || !v.is_object()) return;

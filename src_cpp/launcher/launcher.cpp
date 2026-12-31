@@ -100,6 +100,7 @@ struct CliOptions {
     bool no_launch = false;
     bool no_auto_retry = false;
     bool test_minimize_tray = false;
+    bool start_minimized_tray = false;
     bool force_reimport = false;
     bool print_version = false;
 };
@@ -161,12 +162,13 @@ enum ButtonId : int {
     BTN_SET_CHK_AUTOLAUNCH = 35,
     BTN_SET_CHK_MINTRAY = 36,
     BTN_SET_CHK_CLOSELAUNCH = 37,
-    BTN_SET_VERIFY = 38,
-    BTN_SET_SAFE_LAUNCH = 39,
-    BTN_SET_OPEN_GAME = 40,
-    BTN_SET_OPEN_SAVES = 41,
-    BTN_SET_CLEAR_CACHE = 42,
-    BTN_SET_COLLECT_LOGS = 43,
+    BTN_SET_CHK_AUTOSTART = 38,
+    BTN_SET_VERIFY = 39,
+    BTN_SET_SAFE_LAUNCH = 40,
+    BTN_SET_OPEN_GAME = 41,
+    BTN_SET_OPEN_SAVES = 42,
+    BTN_SET_CLEAR_CACHE = 43,
+    BTN_SET_COLLECT_LOGS = 44,
     // Close confirmation modal (60..69)
     BTN_CONFIRM_TRAY = 60,
     BTN_CONFIRM_EXIT = 61,
@@ -273,9 +275,11 @@ public:
         }
 
         g_log_path = fs::path(settings_.install_dir) / L"user_data" / L"launcher.log";
+        start_with_windows_ = is_windows_autostart_enabled();
         log_line(std::string("Launcher v") + kLauncherVersion + " started. install_dir=" +
                  wide_u8(settings_.install_dir) + " channel=" + settings_.channel +
-                 " allow_http=" + (cli_.dev_allow_http ? "1" : "0"));
+                 " allow_http=" + (cli_.dev_allow_http ? "1" : "0") +
+                 " start_tray=" + (cli_.start_minimized_tray ? "1" : "0"));
 
         // Clean up lingering .old binary after self-update or normal start
         if (cleanup_old_launcher_binary(exe_path_)) {
@@ -371,6 +375,7 @@ public:
             nullptr, nullptr, hinst_, this
         );
         if (!hwnd_) return 1;
+        msg_taskbar_created_ = RegisterWindowMessageW(L"TaskbarCreated");
 
         SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hicon_big_));
         SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hicon_small_));
@@ -395,10 +400,16 @@ public:
 
         if (cli_.capture_view == "settings") {
             settings_open_ = true;
+            start_with_windows_ = is_windows_autostart_enabled();
         }
 
-        ShowWindow(hwnd_, SW_SHOW);
-        UpdateWindow(hwnd_);
+        if (cli_.start_minimized_tray && cli_.capture_ui_path.empty()) {
+            // Start strictly in the system tray without flashing a visible window!
+            hide_to_tray();
+        } else {
+            ShowWindow(hwnd_, SW_SHOW);
+            UpdateWindow(hwnd_);
+        }
         SetTimer(hwnd_, kAnimTimerId, 50, nullptr);
 
         // Start initial background task
@@ -421,6 +432,8 @@ public:
         }
 
         stop_worker_join();
+        remove_tray_icon();
+        if (taskbar_) { taskbar_->Release(); taskbar_ = nullptr; }
         if (com_init_) { CoUninitialize(); com_init_ = false; }
         return exit_code_;
     }
@@ -525,8 +538,11 @@ private:
     JobKind last_retryable_job_ = JobKind::SyncAndUpdate;
 
     bool settings_open_ = false;
+    bool start_with_windows_ = false;
     bool close_confirm_open_ = false;
     bool tray_added_ = false;
+    bool tray_err_logged_ = false;
+    UINT msg_taskbar_created_ = 0;
     bool hidden_to_tray_ = false;
     bool toast_visible_ = false;
     bool toast_is_error_ = false;
@@ -729,7 +745,14 @@ private:
         nid.hIcon = hicon_small_ ? hicon_small_ : LoadIconW(nullptr, IDI_APPLICATION);
         wcsncpy_s(nid.szTip, tip.c_str(), _TRUNCATE);
         if (!tray_added_) {
-            if (Shell_NotifyIconW(NIM_ADD, &nid)) tray_added_ = true;
+            if (Shell_NotifyIconW(NIM_ADD, &nid)) {
+                tray_added_ = true;
+                tray_err_logged_ = false;
+            } else if (!tray_err_logged_) {
+                tray_err_logged_ = true;
+                DWORD err = GetLastError();
+                log_line("Shell_NotifyIconW(NIM_ADD) returned FALSE (err=" + std::to_string(err) + ")");
+            }
         } else {
             Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
@@ -1445,6 +1468,7 @@ private:
         if (cli_.dev_allow_http) relaunch += L" --dev-allow-http";
         if (cli_.no_launch) relaunch += L" --no-launch";
         if (cli_.auto_sync_exit) relaunch += L" --auto-sync-exit";
+        if (cli_.start_minimized_tray || hidden_to_tray_) relaunch += L" --tray";
         if (!cli_.test_result_path.empty()) {
             relaunch += L" --test-result \"" + cli_.test_result_path + L"\"";
         }
@@ -2066,19 +2090,20 @@ private:
             std::wstring res_lbl = (settings_.resolution == "auto") ? L"Разрешение: Авто" : (L"Разрешение: " + utf8_w(settings_.resolution));
             buttons_.push_back({BTN_SET_RES_CYCLE, SR(108, 462, 518, 494), res_lbl, L"", true, true, false, false});
 
-            // Right Column: x 548..972
-            buttons_.push_back({BTN_SET_CHK_AUTOCHECK,   SR(548, 152, 972, 180), L"Автопроверка обновлений при старте", L"", true, true, false, settings_.auto_check_updates});
-            buttons_.push_back({BTN_SET_CHK_AUTOLAUNCH,  SR(548, 186, 972, 214), L"Автозапуск игры после обновления", L"", true, true, false, settings_.auto_launch_after_update});
-            buttons_.push_back({BTN_SET_CHK_MINTRAY,     SR(548, 220, 972, 248), L"Сворачивать в трей при запуске игры", L"", true, true, false, settings_.minimize_to_tray_on_launch});
-            buttons_.push_back({BTN_SET_CHK_CLOSELAUNCH, SR(548, 254, 972, 282), L"Закрывать лаунчер после запуска игры", L"", true, true, false, settings_.close_on_launch});
+            // Right Column: x 548..972 (5 behavior toggles cleanly spaced above maintenance grid)
+            buttons_.push_back({BTN_SET_CHK_AUTOCHECK,   SR(548, 152, 972, 178), L"Автопроверка обновлений при старте", L"", true, true, false, settings_.auto_check_updates});
+            buttons_.push_back({BTN_SET_CHK_AUTOLAUNCH,  SR(548, 184, 972, 210), L"Автозапуск игры после обновления", L"", true, true, false, settings_.auto_launch_after_update});
+            buttons_.push_back({BTN_SET_CHK_MINTRAY,     SR(548, 216, 972, 242), L"Сворачивать в трей при запуске игры", L"", true, true, false, settings_.minimize_to_tray_on_launch});
+            buttons_.push_back({BTN_SET_CHK_CLOSELAUNCH, SR(548, 248, 972, 274), L"Закрывать лаунчер после запуска игры", L"", true, true, false, settings_.close_on_launch});
+            buttons_.push_back({BTN_SET_CHK_AUTOSTART,   SR(548, 280, 972, 306), L"Запускать при старте Windows (в трее)", L"", true, true, false, start_with_windows_});
 
-            // Maintenance 2x3 Grid (y: 326..446)
-            buttons_.push_back({BTN_SET_VERIFY,       SR(548, 326, 754, 360), L"Проверить файлы", L"", !snap.job_active, true, false, false});
-            buttons_.push_back({BTN_SET_SAFE_LAUNCH,  SR(766, 326, 972, 360), L"Безопасный запуск", L"", !snap.job_active, true, false, false});
-            buttons_.push_back({BTN_SET_OPEN_GAME,    SR(548, 368, 754, 402), L"Открыть папку игры", L"", true, true, false, false});
-            buttons_.push_back({BTN_SET_OPEN_SAVES,   SR(766, 368, 972, 402), L"Папка сохранений", L"", true, true, false, false});
-            buttons_.push_back({BTN_SET_CLEAR_CACHE,  SR(548, 410, 754, 444), L"Очистить кэш загрузок", L"", !snap.job_active, true, false, false});
-            buttons_.push_back({BTN_SET_COLLECT_LOGS, SR(766, 410, 972, 444), L"Собрать логи (.zip)", L"", true, true, false, false});
+            // Maintenance 2x3 Grid (y: 348..466)
+            buttons_.push_back({BTN_SET_VERIFY,       SR(548, 348, 754, 382), L"Проверить файлы", L"", !snap.job_active, true, false, false});
+            buttons_.push_back({BTN_SET_SAFE_LAUNCH,  SR(766, 348, 972, 382), L"Безопасный запуск", L"", !snap.job_active, true, false, false});
+            buttons_.push_back({BTN_SET_OPEN_GAME,    SR(548, 390, 754, 424), L"Открыть папку игры", L"", true, true, false, false});
+            buttons_.push_back({BTN_SET_OPEN_SAVES,   SR(766, 390, 972, 424), L"Папка сохранений", L"", true, true, false, false});
+            buttons_.push_back({BTN_SET_CLEAR_CACHE,  SR(548, 432, 754, 466), L"Очистить кэш загрузок", L"", !snap.job_active, true, false, false});
+            buttons_.push_back({BTN_SET_COLLECT_LOGS, SR(766, 432, 972, 466), L"Собрать логи (.zip)", L"", true, true, false, false});
         }
 
         // Non-blocking Close Confirmation Modal during active download
@@ -2157,7 +2182,7 @@ private:
         const bool hov = (hover_btn_ == b.id && b.enabled);
         const bool is_cta = (b.id == BTN_CTA);
         const bool is_danger = (b.id == BTN_CLOSE || b.id == BTN_CONFIRM_EXIT);
-        const bool is_chk = (b.id >= BTN_SET_CHK_AUTOCHECK && b.id <= BTN_SET_CHK_CLOSELAUNCH);
+        const bool is_chk = (b.id >= BTN_SET_CHK_AUTOCHECK && b.id <= BTN_SET_CHK_AUTOSTART);
 
         if (is_chk) {
             if (hov) fill_rect(dc, b.rc, RGB(28, 36, 48));
@@ -2657,16 +2682,16 @@ private:
 
             // Right column headings
             draw_lbl(548, 130, L"ПОВЕДЕНИЕ ЛАУНЧЕРА");
-            draw_lbl(548, 304, L"ОБСЛУЖИВАНИЕ И ДИАГНОСТИКА");
+            draw_lbl(548, 326, L"ОБСЛУЖИВАНИЕ И ДИАГНОСТИКА");
 
             // Settings feedback line
             if (!settings_feedback_.empty()) {
-                RECT fb = SR(548, 458, 972, 494);
+                RECT fb = SR(548, 478, 972, 514);
                 fill_rect(dc, fb, COL_BG_CARD);
                 frame_rect(dc, fb, COL_BORDER_HI);
                 SelectObject(dc, f_mono_);
                 SetTextColor(dc, COL_GREEN);
-                RECT fbt = SR(558, 460, 964, 492);
+                RECT fbt = SR(558, 480, 964, 512);
                 DrawTextW(dc, settings_feedback_.c_str(), -1, &fbt, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
 
@@ -2730,6 +2755,9 @@ private:
                 break;
             case BTN_SETTINGS:
                 settings_open_ = !settings_open_;
+                if (settings_open_) {
+                    start_with_windows_ = is_windows_autostart_enabled();
+                }
                 settings_feedback_.clear();
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 break;
@@ -2883,6 +2911,22 @@ private:
                 save_settings(settings_path_, settings_);
                 InvalidateRect(hwnd_, nullptr, FALSE);
                 break;
+            case BTN_SET_CHK_AUTOSTART: {
+                bool want = !start_with_windows_;
+                std::string rerr;
+                if (set_windows_autostart_enabled(want, exe_path_, rerr)) {
+                    start_with_windows_ = is_windows_autostart_enabled();
+                    settings_feedback_ = start_with_windows_
+                                         ? L"Автозапуск при входе в Windows включён (в трее)"
+                                         : L"Автозапуск при входе в Windows отключён";
+                    log_line(std::string("Windows HKCU autostart set to ") + (start_with_windows_ ? "1" : "0"));
+                } else {
+                    settings_feedback_ = utf8_w(rerr);
+                    show_toast(settings_feedback_, true);
+                }
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                break;
+            }
 
             case BTN_SET_VERIFY:
                 settings_open_ = false;
@@ -3058,6 +3102,10 @@ private:
         v.obj["after_self_update_cleaned_old"] = pw_json::Value::make_bool(after_self_update_cleaned_old_);
         v.obj["test_min_passed"] = pw_json::Value::make_bool(test_min_passed_);
         v.obj["test_pause_resumed"] = pw_json::Value::make_bool(test_pause_resumed_);
+        v.obj["started_in_tray"] = pw_json::Value::make_bool(hidden_to_tray_);
+        v.obj["tray_icon_active"] = pw_json::Value::make_bool(tray_added_);
+        v.obj["window_visible"] = pw_json::Value::make_bool(hwnd_ ? (IsWindowVisible(hwnd_) != FALSE) : false);
+        v.obj["autostart_enabled"] = pw_json::Value::make_bool(is_windows_autostart_enabled());
         v.obj["news_count"] = pw_json::Value::make_int(static_cast<int64_t>(snap.news.size()));
         v.obj["status_text"] = pw_json::Value::make_string(wide_u8(snap.status_text));
         v.obj["detail_text"] = pw_json::Value::make_string(wide_u8(snap.detail_text));
@@ -3355,6 +3403,12 @@ private:
             }
 
             default:
+                if (msg_taskbar_created_ != 0 && msg == msg_taskbar_created_ && hidden_to_tray_) {
+                    tray_added_ = false;
+                    tray_err_logged_ = false;
+                    ensure_tray_icon(L"Pixel-War — Центр запуска");
+                    return 0;
+                }
                 return DefWindowProcW(hwnd, msg, wp, lp);
         }
     }
@@ -3386,6 +3440,7 @@ CliOptions parse_cli(int argc, wchar_t **argv) {
         else if (a == L"--no-launch") o.no_launch = true;
         else if (a == L"--no-auto-retry") o.no_auto_retry = true;
         else if (a == L"--test-minimize-tray") o.test_minimize_tray = true;
+        else if (a == L"--start-minimized" || a == L"--tray") o.start_minimized_tray = true;
         else if (a == L"--reimport" || a == L"--clean-cache") o.force_reimport = true;
         else if (a == L"--version") o.print_version = true;
     }

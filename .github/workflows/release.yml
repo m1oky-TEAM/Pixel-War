@@ -13,10 +13,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.5.0)"
+        description: "Release version (e.g. 0.6.0)"
         required: true
         type: string
-        default: "0.5.0"
+        default: "0.6.0"
       channel:
         description: "Release channel"
         required: true
@@ -78,7 +78,7 @@ jobs:
             $lver = $defaultLver
             $changelog = (git log -n 5 --pretty=format:"- %s") -join "`n"
           } elseif ("${{ github.event_name }}" -eq "push") {
-            $ver = "0.5.0-dev.${{ github.run_number }}"
+            $ver = "0.6.0-dev.${{ github.run_number }}"
             $channel = "dev"
             $tag = "dev-latest"
             $publishDev = $true
@@ -103,7 +103,7 @@ jobs:
           if ("${{ vars.PUBLIC_RELEASES_REPO }}") {
             $targetRepo = "${{ vars.PUBLIC_RELEASES_REPO }}"
           }
-          $stableTag = if ($publishStable -and $tag -eq "dev-latest") { "v0.5.0-b${{ github.run_number }}" } else { $tag }
+          $stableTag = if ($publishStable -and $tag -eq "dev-latest") { "v0.6.0-b${{ github.run_number }}" } else { $tag }
           $devBaseUrl = "https://github.com/$targetRepo/releases/download/dev-latest"
           $stableBaseUrl = "https://github.com/$targetRepo/releases/download/$stableTag"
 
@@ -264,6 +264,26 @@ jobs:
             python tools/build_release_manifest.py --validate-only (Join-Path $stageStable "release_manifest.json")
           }
 
+      - name: Build Pixel-War-Setup.exe (Inno Setup 6)
+        shell: pwsh
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $iscc -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") -and -not (Test-Path "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+          $instOut = Join-Path $env:RUNNER_TEMP "release_stage_installer"
+          .\tools\build_installer.ps1 -Version "${{ steps.meta.outputs.version }}" -OutputDir $instOut
+          $setupExe = Join-Path $instOut "Pixel-War-Setup.exe"
+          if (-not (Test-Path $setupExe)) {
+            throw "Pixel-War-Setup.exe was not created"
+          }
+          if ("${{ steps.meta.outputs.publish_dev }}" -eq "true") {
+            Copy-Item $setupExe -Destination (Join-Path $env:RUNNER_TEMP "release_stage_dev\Pixel-War-Setup.exe") -Force
+          }
+          if ("${{ steps.meta.outputs.publish_stable }}" -eq "true") {
+            Copy-Item $setupExe -Destination (Join-Path $env:RUNNER_TEMP "release_stage_stable\Pixel-War-Setup.exe") -Force
+          }
+
       - name: Move floating dev-latest tag to current commit (current repository)
         if: ${{ vars.PUBLIC_RELEASES_REPO == '' && steps.meta.outputs.publish_dev == 'true' }}
         shell: pwsh
@@ -288,6 +308,7 @@ jobs:
             ${{ runner.temp }}\release_stage_dev\libpixelwar_core.windows.template_release.x86_64.dll
             ${{ runner.temp }}\release_stage_dev\pixelwar_core.gdextension
             ${{ runner.temp }}\release_stage_dev\Pixel-War-Launcher.exe
+            ${{ runner.temp }}\release_stage_dev\Pixel-War-Setup.exe
             ${{ runner.temp }}\release_stage_dev\launcher_config.json
 
       - name: Publish Stable Release (current repository)
@@ -305,6 +326,7 @@ jobs:
             ${{ runner.temp }}\release_stage_stable\libpixelwar_core.windows.template_release.x86_64.dll
             ${{ runner.temp }}\release_stage_stable\pixelwar_core.gdextension
             ${{ runner.temp }}\release_stage_stable\Pixel-War-Launcher.exe
+            ${{ runner.temp }}\release_stage_stable\Pixel-War-Setup.exe
             ${{ runner.temp }}\release_stage_stable\launcher_config.json
 
       # ========================================================================
@@ -328,6 +350,7 @@ jobs:
             ${{ runner.temp }}\release_stage_dev\libpixelwar_core.windows.template_release.x86_64.dll
             ${{ runner.temp }}\release_stage_dev\pixelwar_core.gdextension
             ${{ runner.temp }}\release_stage_dev\Pixel-War-Launcher.exe
+            ${{ runner.temp }}\release_stage_dev\Pixel-War-Setup.exe
             ${{ runner.temp }}\release_stage_dev\launcher_config.json
 
       - name: Publish Stable Release (separate public releases repo)
@@ -347,4 +370,5 @@ jobs:
             ${{ runner.temp }}\release_stage_stable\libpixelwar_core.windows.template_release.x86_64.dll
             ${{ runner.temp }}\release_stage_stable\pixelwar_core.gdextension
             ${{ runner.temp }}\release_stage_stable\Pixel-War-Launcher.exe
+            ${{ runner.temp }}\release_stage_stable\Pixel-War-Setup.exe
             ${{ runner.temp }}\release_stage_stable\launcher_config.json

@@ -1,7 +1,7 @@
 {
-  "version": "0.5.0",
+  "version": "0.6.0",
   "build_label": "Цифровой штаб",
-  "release_base_url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.5.0",
+  "release_base_url": "https://github.com/m1oky-TEAM/Pixel-War/releases/download/v0.6.0",
   "manifest_url": "https://github.com/m1oky-TEAM/Pixel-War/releases/latest/download/release_manifest.json",
   "news_url": "",
   "engine": {

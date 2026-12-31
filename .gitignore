@@ -32,6 +32,8 @@ user_data/
 cache/
 runtime/
 dist/
+Output/
+Pixel-War-Setup.exe
 launcher_override.json
 *.log
 *.tmp
